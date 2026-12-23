@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust-core-and-bridge:
+    name: Rust Core, 500-Clip Bench, AAF Shim & Resolve Bridge
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust workspace unit tests
+        run: cargo test --workspace
+
+      - name: Run 500-clip synthetic wedding benchmark
+        run: cargo run --release -p sync-bench
+
+      - name: Build and test C++ AAF shim
+        run: |
+          cmake -S native/aaf-shim -B native/aaf-shim/build
+          cmake --build native/aaf-shim/build
+          ctest --test-dir native/aaf-shim/build --output-on-failure
+
+      - name: Run DaVinci Resolve Studio Python bridge unit tests
+        run: python3 -m unittest scripts/test_resolve_bridge.py -v
+
+  macos-universal-build:
+    name: macOS Universal (arm64 + x86_64) Swift App Build
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build universal Rust XCFramework & Swift bindings
+        run: |
+          chmod +x macos/scripts/build_rust_xcframework.sh
+          ./macos/scripts/build_rust_xcframework.sh
+
+      - name: Generate Xcode project and compile Release universal app
+        run: |
+          cd macos
+          xcodegen generate
+          xcodebuild \
+            -project ResolveSync.xcodeproj \
+            -scheme ResolveSync \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build

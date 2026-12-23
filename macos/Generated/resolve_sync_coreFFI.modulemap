@@ -1,0 +1,7 @@
+module resolve_sync_coreFFI {
+    header "resolve_sync_coreFFI.h"
+    export *
+    use "Darwin"
+    use "_Builtin_stdbool"
+    use "_Builtin_stdint"
+}

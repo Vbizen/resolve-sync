@@ -1,0 +1,473 @@
+import AVKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct ResolveSyncApp: App {
+    @State private var vm = SyncWorkspaceViewModel()
+
+    var body: some Scene {
+        WindowGroup {
+            MainWorkspaceView(vm: vm)
+                .frame(minWidth: 1120, minHeight: 720)
+                .onAppear {
+                    vm.refreshResolveStatus()
+                }
+                .sheet(isPresented: $vm.showLicenseSheet) {
+                    LicenseSheetView(vm: vm)
+                }
+        }
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("Open Project (.syncproj)...") {
+                    presentOpenProjectPanel(vm: vm)
+                }
+                .keyboardShortcut("o", modifiers: [.command])
+
+                Button("Save Project (.syncproj)...") {
+                    presentSaveProjectPanel(vm: vm)
+                }
+                .keyboardShortcut("s", modifiers: [.command])
+
+                Divider()
+
+                Button("Import Camera / Audio Folders...") {
+                    presentImportPanel(vm: vm)
+                }
+                .keyboardShortcut("i", modifiers: [.command])
+
+                Divider()
+
+                Button("Export FCPXML for DaVinci Resolve...") {
+                    presentExportFcpxmlPanel(vm: vm)
+                }
+                .keyboardShortcut("e", modifiers: [.command])
+
+                Button("Export Linked-Media AAF Plan...") {
+                    presentExportAafPanel(vm: vm)
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+            CommandMenu("Sync") {
+                Button("Sync All Clips") { vm.runSync() }
+                    .keyboardShortcut("r", modifiers: [.command])
+                    .disabled(vm.isSyncing)
+
+                Button("Lock / Unlock Selected Clip") { vm.toggleLockSelectedClip() }
+                    .keyboardShortcut("l", modifiers: [.command])
+                    .disabled(vm.selectedClipId == nil)
+
+                Divider()
+
+                Button("Nudge Left (-10 ms)") { vm.nudgeSelectedClip(deltaSeconds: -0.010) }
+                    .keyboardShortcut(.leftArrow, modifiers: [.option])
+                Button("Nudge Right (+10 ms)") { vm.nudgeSelectedClip(deltaSeconds: 0.010) }
+                    .keyboardShortcut(.rightArrow, modifiers: [.option])
+
+                Divider()
+
+                Button("Manage License...") { vm.showLicenseSheet = true }
+            }
+        }
+    }
+}
+
+struct MainWorkspaceView: View {
+    @Bindable var vm: SyncWorkspaceViewModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbarHeader
+            if !vm.snapshot.islands.isEmpty || !vm.unmatchedClips.isEmpty {
+                Divider()
+                islandNavigationBar
+            }
+            Divider()
+
+            HSplitView {
+                trackHeaderSidebar
+                    .frame(minWidth: 220, idealWidth: 250, maxWidth: 320)
+
+                VSplitView {
+                    topPreviewPane
+                        .frame(minHeight: 180, idealHeight: 230)
+
+                    WaveformTimelineView(
+                        snapshot: vm.snapshot,
+                        mipmaps: vm.mipmaps,
+                        playheadSeconds: vm.playheadSeconds,
+                        pixelsPerSecond: vm.pixelsPerSecond,
+                        selectedClipId: vm.selectedClipId,
+                        scrollToRequest: vm.scrollToRequest,
+                        onScrub: { vm.scrub(to: $0) },
+                        onSelectClip: { vm.selectedClipId = $0 },
+                        onDragClip: { vm.moveClip($0, to: $1) },
+                        onZoomChange: { vm.pixelsPerSecond = $0 }
+                    )
+                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                        handleDrop(providers: providers)
+                    }
+                }
+
+                if vm.showUnmatchedDrawer {
+                    unmatchedDrawer
+                        .frame(minWidth: 220, idealWidth: 250, maxWidth: 300)
+                }
+            }
+
+            Divider()
+            statusFooter
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var toolbarHeader: some View {
+        HStack(spacing: 10) {
+            Button(action: { presentImportPanel(vm: vm) }) {
+                Label("Add Folders", systemImage: "folder.badge.plus")
+            }
+
+            Button(action: { vm.pullFromResolveStudio() }) {
+                Label("Pull Resolve", systemImage: "arrow.down.doc")
+            }
+
+            Divider().frame(height: 18)
+
+            if vm.isSyncing {
+                Button(role: .destructive, action: { vm.cancelSync() }) {
+                    Label("Cancel", systemImage: "xmark.circle")
+                }
+                ProgressView(value: vm.progressFraction)
+                    .frame(width: 130)
+            } else {
+                Button(action: { vm.runSync() }) {
+                    Label("Sync", systemImage: "waveform.path.ecg")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                Slider(value: $vm.pixelsPerSecond, in: 0.5...200.0)
+                    .frame(width: 110)
+            }
+
+            Menu {
+                Button("Export FCPXML v1.10 (Resolve Free & Studio)...") {
+                    presentExportFcpxmlPanel(vm: vm)
+                }
+                Button("Export Linked-Media AAF Plan...") {
+                    presentExportAafPanel(vm: vm)
+                }
+                Divider()
+                Button("Save Project (.syncproj)...") {
+                    presentSaveProjectPanel(vm: vm)
+                }
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+
+            Button(action: { vm.pushToResolveStudio() }) {
+                Label("Push Resolve", systemImage: "paperplane.fill")
+            }
+
+            licenseBadgeButton
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    @ViewBuilder
+    private var licenseBadgeButton: some View {
+        Button(action: { vm.showLicenseSheet = true }) {
+            switch vm.entitlement {
+            case .licensed:
+                Label("Pro", systemImage: "checkmark.seal.fill")
+                    .foregroundStyle(.green)
+            case .trialActive(let days, _):
+                Label("Trial: \(days)d", systemImage: "clock")
+                    .foregroundStyle(.blue)
+            case .trialExpired:
+                Label("Activate", systemImage: "key.fill")
+                    .foregroundStyle(.orange)
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    private var islandNavigationBar: some View {
+        HStack(spacing: 8) {
+            Text("Sync Groups:")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(vm.snapshot.islands, id: \.id) { island in
+                        Button("\(island.name) (\(island.clipIds.count))") {
+                            vm.jumpToTime(island.startSeconds)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+            }
+
+            Spacer()
+
+            if !vm.unmatchedClips.isEmpty {
+                Button(action: { vm.showUnmatchedDrawer.toggle() }) {
+                    Label("Unmatched (\(vm.unmatchedClips.count))", systemImage: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: NSColor(calibratedWhite: 0.13, alpha: 1.0)))
+    }
+
+    private var unmatchedDrawer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Unmatched Clips (\(vm.unmatchedClips.count))")
+                    .font(.caption.bold())
+                    .foregroundStyle(.red)
+                Spacer()
+                Button(action: { vm.showUnmatchedDrawer = false }) {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(10)
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(vm.unmatchedClips, id: \.id) { clip in
+                        Button(action: {
+                            vm.jumpToTime(clip.timelineOffsetSeconds, selectClipId: clip.id)
+                        }) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(clip.name)
+                                    .font(.caption.bold())
+                                    .lineLimit(1)
+                                Text(String(format: "Tail @ %.1fs • %.1fs dur", clip.timelineOffsetSeconds, clip.media.durationSeconds))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(Color.red.opacity(0.12))
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(8)
+            }
+        }
+    }
+
+    private var topPreviewPane: some View {
+        HStack(spacing: 16) {
+            VideoPlayer(player: vm.videoController.player)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .background(Color.black)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Lip-Sync & Clip Inspector")
+                    .font(.headline)
+
+                HStack(spacing: 8) {
+                    Button(action: { vm.togglePlayback() }) {
+                        Label(vm.isPlaying ? "Pause" : "Play", systemImage: vm.isPlaying ? "pause.fill" : "play.fill")
+                    }
+                    .keyboardShortcut(.space, modifiers: [])
+
+                    Button("-1f") { vm.nudgeSelectedClip(deltaSeconds: -1.0 / 23.976) }
+                        .disabled(vm.selectedClipId == nil)
+                    Button("+1f") { vm.nudgeSelectedClip(deltaSeconds: 1.0 / 23.976) }
+                        .disabled(vm.selectedClipId == nil)
+                    Button("Lock") { vm.toggleLockSelectedClip() }
+                        .disabled(vm.selectedClipId == nil)
+                }
+
+                if let cid = vm.selectedClipId,
+                   let clip = vm.snapshot.clips.first(where: { $0.id == cid })
+                {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(clip.name).font(.subheadline.bold())
+                        Text(String(format: "Offset: %.4fs  |  Duration: %.2fs", clip.timelineOffsetSeconds, clip.media.durationSeconds))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if let dw = clip.driftWarning {
+                            Text(String(format: "⚠️ Clock drift: %+.1f ppm (~%.1f ms / %.2f frames)", dw.ppm, dw.estimatedSlipMs, dw.estimatedSlipFrames))
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
+                    }
+                } else {
+                    Text("Drop camera/recorder folders onto the timeline or click a clip to inspect, lock, or nudge.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .frame(maxWidth: 340, alignment: .leading)
+        }
+        .padding(12)
+        .background(Color(nsColor: NSColor(calibratedWhite: 0.09, alpha: 1.0)))
+    }
+
+    private var trackHeaderSidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Tracks (\(vm.snapshot.tracks.count))")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(vm.snapshot.tracks, id: \.id) { track in
+                        HStack(spacing: 6) {
+                            Image(systemName: track.kind == .camera ? "video.fill" : "waveform")
+                                .foregroundStyle(track.kind == .camera ? .blue : .teal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.name)
+                                    .font(.caption.bold())
+                                    .lineLimit(1)
+                                if track.kind == .camera {
+                                    Toggle("Mute Export", isOn: Binding(
+                                        get: { track.muteScratchAudioOnExport },
+                                        set: { _ in vm.toggleScratchAudioMuteOnExport(trackId: track.id) }
+                                    ))
+                                    .toggleStyle(.checkbox)
+                                    .font(.caption2)
+                                }
+                            }
+                            Spacer()
+                            Button("M") {
+                                vm.audioEngine.setTrackMuted(
+                                    track.id,
+                                    muted: !vm.audioEngine.isTrackMuted(track.id)
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+
+                            Button("S") {
+                                vm.audioEngine.setTrackSoloed(
+                                    track.id,
+                                    soloed: !vm.audioEngine.isTrackSoloed(track.id)
+                                )
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 68)
+                        .background(Color(nsColor: NSColor(calibratedWhite: 0.14, alpha: 1.0)))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                .padding(6)
+            }
+        }
+    }
+
+    private var statusFooter: some View {
+        HStack {
+            Text(vm.progressText)
+                .font(.caption)
+            if let banner = vm.statusBanner {
+                Text("•  \(banner)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(vm.resolveStatusText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var collected: [URL] = []
+        let group = DispatchGroup()
+        for provider in providers {
+            group.enter()
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                if let url { collected.append(url) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            if !collected.isEmpty { vm.importURLs(collected) }
+        }
+        return true
+    }
+}
+
+@MainActor
+private func presentImportPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = true
+    panel.allowsMultipleSelection = true
+    panel.prompt = "Import Media"
+    if panel.runModal() == .OK { vm.importURLs(panel.urls) }
+}
+
+@MainActor
+private func presentOpenProjectPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [UTType(filenameExtension: "syncproj") ?? .json]
+    if panel.runModal() == .OK, let url = panel.url {
+        try? vm.openProject(from: url)
+    }
+}
+
+@MainActor
+private func presentSaveProjectPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [UTType(filenameExtension: "syncproj") ?? .json]
+    panel.nameFieldStringValue = "\(vm.snapshot.name).syncproj"
+    if panel.runModal() == .OK, let url = panel.url {
+        try? vm.saveProject(to: url)
+    }
+}
+
+@MainActor
+private func presentExportFcpxmlPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_Synced.fcpxml"
+    if panel.runModal() == .OK, let url = panel.url {
+        try? vm.exportFcpxml(to: url)
+    }
+}
+
+@MainActor
+private func presentExportAafPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.json]
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_LinkedAAF.aaf.json"
+    if panel.runModal() == .OK, let url = panel.url {
+        try? vm.exportAafPlan(to: url)
+    }
+}

@@ -1,0 +1,9 @@
+[package]
+name = "sync-dsp"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rayon.workspace = true
+rustfft.workspace = true
+serde.workspace = true

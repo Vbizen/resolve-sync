@@ -1,0 +1,11 @@
+[package]
+name = "sync-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+clap.workspace = true
+sync-model.workspace = true
+sync-cache.workspace = true
+sync-engine.workspace = true
+sync-interchange.workspace = true

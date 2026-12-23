@@ -1,0 +1,21 @@
+[package]
+name = "sync-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "resolve_sync_core"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+
+[dependencies]
+thiserror.workspace = true
+uniffi.workspace = true
+sync-model.workspace = true
+sync-cache.workspace = true
+sync-engine.workspace = true
+sync-interchange.workspace = true
+sync-license.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "sync-bench"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+rand.workspace = true
+rayon.workspace = true
+sync-model.workspace = true
+sync-cache.workspace = true
+sync-dsp.workspace = true
+sync-solver.workspace = true
+sync-engine.workspace = true

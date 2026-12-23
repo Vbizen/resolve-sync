@@ -1,0 +1,14 @@
+pub mod drift;
+pub mod envelope;
+pub mod fingerprint;
+pub mod gcc_phat;
+pub mod resample;
+
+pub use drift::{measure_clock_drift, DriftMeasurement};
+pub use envelope::{find_envelope_offsets, EnvelopeMatch};
+pub use fingerprint::{
+    extract_fingerprint, CandidatePair, ClipFingerprint, FingerprintIndex, Landmark, FP_FFT_SIZE,
+    FP_HOP_SIZE,
+};
+pub use gcc_phat::{fine_align_pair, gcc_phat_window, GccPhatResult};
+pub use resample::{mixdown_and_resample, resample_mono};

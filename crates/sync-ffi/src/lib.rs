@@ -1,0 +1,1005 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use sync_cache::{compute_file_content_hash, DiskCache, WaveformMipmaps};
+use sync_engine::{DecodeError, MediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress};
+use sync_interchange::{
+    build_aaf_export_plan, export_fcpxml, parse_fcpxml, AafExportOptions, FcpXmlExportOptions,
+};
+use sync_license::{EntitlementState, LicenseEdition, LicenseStore};
+use sync_model::{
+    Clip, DriftWarning, FrameRate, MediaMetadata, Project, RationalTime, SyncConfidence,
+    SyncIsland, SyncStatus, Track, TrackId, TrackKind,
+};
+use thiserror::Error;
+
+uniffi::setup_scaffolding!();
+
+#[derive(Debug, Error, uniffi::Error)]
+pub enum FfiError {
+    #[error("I/O error: {message}")]
+    Io { message: String },
+    #[error("Decode error: {message}")]
+    Decode { message: String },
+    #[error("Sync error: {message}")]
+    Sync { message: String },
+    #[error("Interchange error: {message}")]
+    Interchange { message: String },
+    #[error("Invalid argument: {message}")]
+    InvalidArgument { message: String },
+    #[error("Cancelled")]
+    Cancelled,
+}
+
+impl From<std::io::Error> for FfiError {
+    fn from(err: std::io::Error) -> Self {
+        FfiError::Io {
+            message: err.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiFrameRate {
+    Fps23_976,
+    Fps24,
+    Fps25,
+    Fps29_97,
+    Fps30,
+    Fps50,
+    Fps59_94,
+    Fps60,
+}
+
+impl From<FfiFrameRate> for FrameRate {
+    fn from(v: FfiFrameRate) -> Self {
+        match v {
+            FfiFrameRate::Fps23_976 => FrameRate::Fps23_976,
+            FfiFrameRate::Fps24 => FrameRate::Fps24,
+            FfiFrameRate::Fps25 => FrameRate::Fps25,
+            FfiFrameRate::Fps29_97 => FrameRate::Fps29_97,
+            FfiFrameRate::Fps30 => FrameRate::Fps30,
+            FfiFrameRate::Fps50 => FrameRate::Fps50,
+            FfiFrameRate::Fps59_94 => FrameRate::Fps59_94,
+            FfiFrameRate::Fps60 => FrameRate::Fps60,
+        }
+    }
+}
+
+impl From<FrameRate> for FfiFrameRate {
+    fn from(v: FrameRate) -> Self {
+        match v {
+            FrameRate::Fps23_976 => FfiFrameRate::Fps23_976,
+            FrameRate::Fps24 => FfiFrameRate::Fps24,
+            FrameRate::Fps25 => FfiFrameRate::Fps25,
+            FrameRate::Fps29_97 => FfiFrameRate::Fps29_97,
+            FrameRate::Fps30 => FfiFrameRate::Fps30,
+            FrameRate::Fps50 => FfiFrameRate::Fps50,
+            FrameRate::Fps59_94 => FfiFrameRate::Fps59_94,
+            FrameRate::Fps60 => FfiFrameRate::Fps60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTrackKind {
+    Camera,
+    ExternalAudio,
+}
+
+impl From<FfiTrackKind> for TrackKind {
+    fn from(v: FfiTrackKind) -> Self {
+        match v {
+            FfiTrackKind::Camera => TrackKind::Camera,
+            FfiTrackKind::ExternalAudio => TrackKind::ExternalAudio,
+        }
+    }
+}
+
+impl From<TrackKind> for FfiTrackKind {
+    fn from(v: TrackKind) -> Self {
+        match v {
+            TrackKind::Camera => FfiTrackKind::Camera,
+            TrackKind::ExternalAudio => FfiTrackKind::ExternalAudio,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncConfidence {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
+pub enum FfiSyncStatus {
+    Pending,
+    Synced {
+        confidence: FfiSyncConfidence,
+        z_score: f32,
+    },
+    Locked,
+    Unmatched,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncPhase {
+    Ingesting,
+    Indexing,
+    FineAligning,
+    Rescuing,
+    Solving,
+    Complete,
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiSyncProgress {
+    pub phase: FfiSyncPhase,
+    pub completed: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiMediaMetadata {
+    pub path: String,
+    pub file_size: u64,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub duration_seconds: f64,
+    pub frame_rate: Option<FfiFrameRate>,
+    pub start_timecode_seconds: Option<f64>,
+    pub creation_timestamp_unix: Option<i64>,
+}
+
+impl From<FfiMediaMetadata> for MediaMetadata {
+    fn from(m: FfiMediaMetadata) -> Self {
+        Self {
+            path: PathBuf::from(m.path),
+            file_size: m.file_size,
+            sample_rate: m.sample_rate,
+            channels: m.channels,
+            duration_seconds: m.duration_seconds,
+            frame_rate: m.frame_rate.map(Into::into),
+            start_timecode: m
+                .start_timecode_seconds
+                .map(|s| RationalTime::from_seconds_quantized(s, 48_000)),
+            creation_timestamp_unix: m.creation_timestamp_unix,
+        }
+    }
+}
+
+impl From<&MediaMetadata> for FfiMediaMetadata {
+    fn from(m: &MediaMetadata) -> Self {
+        Self {
+            path: m.path.to_string_lossy().into_owned(),
+            file_size: m.file_size,
+            sample_rate: m.sample_rate,
+            channels: m.channels,
+            duration_seconds: m.duration_seconds,
+            frame_rate: m.frame_rate.map(Into::into),
+            start_timecode_seconds: m.start_timecode.map(|rt| rt.to_seconds()),
+            creation_timestamp_unix: m.creation_timestamp_unix,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiDriftWarning {
+    pub ppm: f64,
+    pub estimated_slip_ms: f64,
+    pub estimated_slip_frames: f64,
+    pub reference_clip_id: u32,
+}
+
+impl From<DriftWarning> for FfiDriftWarning {
+    fn from(d: DriftWarning) -> Self {
+        Self {
+            ppm: d.ppm,
+            estimated_slip_ms: d.estimated_slip_ms,
+            estimated_slip_frames: d.estimated_slip_frames,
+            reference_clip_id: d.reference_clip_id.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTrack {
+    pub id: u32,
+    pub name: String,
+    pub kind: FfiTrackKind,
+    pub mute_scratch_audio_on_export: bool,
+}
+
+impl From<&Track> for FfiTrack {
+    fn from(t: &Track) -> Self {
+        Self {
+            id: t.id.0,
+            name: t.name.clone(),
+            kind: t.kind.into(),
+            mute_scratch_audio_on_export: t.mute_scratch_audio_on_export,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiClip {
+    pub id: u32,
+    pub track_id: u32,
+    pub name: String,
+    pub media: FfiMediaMetadata,
+    pub content_hash: String,
+    pub timeline_offset_seconds: f64,
+    pub island_id: Option<u32>,
+    pub status: FfiSyncStatus,
+    pub locked: bool,
+    pub drift_warning: Option<FfiDriftWarning>,
+}
+
+impl From<&Clip> for FfiClip {
+    fn from(c: &Clip) -> Self {
+        let status = match c.status {
+            SyncStatus::Pending => FfiSyncStatus::Pending,
+            SyncStatus::Locked => FfiSyncStatus::Locked,
+            SyncStatus::Unmatched => FfiSyncStatus::Unmatched,
+            SyncStatus::Synced {
+                confidence,
+                z_score,
+            } => FfiSyncStatus::Synced {
+                confidence: match confidence {
+                    SyncConfidence::High => FfiSyncConfidence::High,
+                    SyncConfidence::Medium => FfiSyncConfidence::Medium,
+                    SyncConfidence::Low => FfiSyncConfidence::Low,
+                },
+                z_score,
+            },
+        };
+        Self {
+            id: c.id.0,
+            track_id: c.track_id.0,
+            name: c.name.clone(),
+            media: (&c.media).into(),
+            content_hash: c.content_hash.clone(),
+            timeline_offset_seconds: c.timeline_offset_seconds,
+            island_id: c.island_id.map(|i| i.0),
+            status,
+            locked: c.locked,
+            drift_warning: c.drift_warning.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSyncIsland {
+    pub id: u32,
+    pub name: String,
+    pub clip_ids: Vec<u32>,
+    pub start_seconds: f64,
+    pub duration_seconds: f64,
+    pub estimated_wall_time_unix: Option<i64>,
+}
+
+impl From<&SyncIsland> for FfiSyncIsland {
+    fn from(i: &SyncIsland) -> Self {
+        Self {
+            id: i.id.0,
+            name: i.name.clone(),
+            clip_ids: i.clip_ids.iter().map(|c| c.0).collect(),
+            start_seconds: i.start_seconds,
+            duration_seconds: i.duration_seconds,
+            estimated_wall_time_unix: i.estimated_wall_time_unix,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiProjectSnapshot {
+    pub name: String,
+    pub timeline_fps: FfiFrameRate,
+    pub tracks: Vec<FfiTrack>,
+    pub clips: Vec<FfiClip>,
+    pub islands: Vec<FfiSyncIsland>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiSyncMetrics {
+    pub ingest_ms: u64,
+    pub index_ms: u64,
+    pub fine_align_ms: u64,
+    pub rescue_ms: u64,
+    pub solve_ms: u64,
+    pub total_ms: u64,
+    pub cache_hits: u32,
+    pub cache_misses: u32,
+    pub synced_clips: u32,
+    pub locked_clips: u32,
+    pub unmatched_clips: u32,
+    pub islands_found: u32,
+    pub drift_warnings: u32,
+}
+
+impl From<SyncMetrics> for FfiSyncMetrics {
+    fn from(m: SyncMetrics) -> Self {
+        Self {
+            ingest_ms: m.ingest_ms as u64,
+            index_ms: m.index_ms as u64,
+            fine_align_ms: m.fine_align_ms as u64,
+            rescue_ms: m.rescue_ms as u64,
+            solve_ms: m.solve_ms as u64,
+            total_ms: m.total_ms as u64,
+            cache_hits: m.cache_hits as u32,
+            cache_misses: m.cache_misses as u32,
+            synced_clips: m.synced_clips as u32,
+            locked_clips: m.locked_clips as u32,
+            unmatched_clips: m.unmatched_clips as u32,
+            islands_found: m.islands_found as u32,
+            drift_warnings: m.drift_warnings as u32,
+        }
+    }
+}
+
+/// Flat min/max peak arrays for direct GPU/Metal vertex upload on macOS.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWaveformLevel {
+    pub samples_per_bucket: u32,
+    pub mins: Vec<f32>,
+    pub maxs: Vec<f32>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWaveformMipmaps {
+    pub sample_rate: u32,
+    pub total_samples: u64,
+    pub levels: Vec<FfiWaveformLevel>,
+}
+
+impl From<WaveformMipmaps> for FfiWaveformMipmaps {
+    fn from(mm: WaveformMipmaps) -> Self {
+        Self {
+            sample_rate: mm.sample_rate,
+            total_samples: mm.total_samples,
+            levels: mm
+                .levels
+                .into_iter()
+                .map(|lvl| {
+                    let mut mins = Vec::with_capacity(lvl.peaks.len());
+                    let mut maxs = Vec::with_capacity(lvl.peaks.len());
+                    for [lo, hi] in lvl.peaks {
+                        mins.push(lo);
+                        maxs.push(hi);
+                    }
+                    FfiWaveformLevel {
+                        samples_per_bucket: lvl.samples_per_bucket,
+                        mins,
+                        maxs,
+                    }
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiFcpXmlExportOptions {
+    pub event_name: String,
+    pub width: u32,
+    pub height: u32,
+    pub start_timecode_seconds: f64,
+    pub drop_frame: bool,
+    pub include_island_markers: bool,
+    pub include_drift_markers: bool,
+    pub include_unmatched_markers: bool,
+}
+
+/// Callback implemented in Swift via `AVFoundation` / `CoreAudio` on macOS.
+#[uniffi::export(callback_interface)]
+pub trait ForeignMediaDecoder: Send + Sync {
+    fn probe(&self, path: String) -> Result<FfiMediaMetadata, FfiError>;
+    fn decode_mono_pcm(&self, path: String, target_sample_rate: u32)
+        -> Result<Vec<f32>, FfiError>;
+}
+
+/// Optional progress listener invoked from worker threads during `run_sync`.
+#[uniffi::export(callback_interface)]
+pub trait ForeignProgressListener: Send + Sync {
+    fn on_progress(&self, progress: FfiSyncProgress);
+}
+
+struct DecoderAdapter {
+    inner: Box<dyn ForeignMediaDecoder>,
+}
+
+impl MediaDecoder for DecoderAdapter {
+    fn probe(&self, path: &Path) -> Result<MediaMetadata, DecodeError> {
+        self.inner
+            .probe(path.to_string_lossy().into_owned())
+            .map(Into::into)
+            .map_err(|e| DecodeError::Unsupported {
+                path: path.to_path_buf(),
+                reason: e.to_string(),
+            })
+    }
+
+    fn decode_mono_pcm(
+        &self,
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<Vec<f32>, DecodeError> {
+        self.inner
+            .decode_mono_pcm(path.to_string_lossy().into_owned(), target_sample_rate)
+            .map_err(|e| DecodeError::Unsupported {
+                path: path.to_path_buf(),
+                reason: e.to_string(),
+            })
+    }
+}
+
+/// Thread-safe session handle owned by the Swift macOS app.
+#[derive(uniffi::Object)]
+pub struct SyncSession {
+    project: Mutex<Project>,
+    cache: Option<DiskCache>,
+    cancel_flag: AtomicBool,
+}
+
+#[uniffi::export]
+impl SyncSession {
+    #[uniffi::constructor]
+    pub fn new(
+        name: String,
+        fps: FfiFrameRate,
+        cache_dir: Option<String>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let cache = open_opt_cache(cache_dir)?;
+        Ok(Arc::new(Self {
+            project: Mutex::new(Project::new(name, fps.into())),
+            cache,
+            cancel_flag: AtomicBool::new(false),
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_project(
+        project_path: String,
+        cache_dir: Option<String>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let project = Project::load_from_file(Path::new(&project_path)).map_err(|e| {
+            FfiError::Io {
+                message: e.to_string(),
+            }
+        })?;
+        let cache = open_opt_cache(cache_dir)?;
+        Ok(Arc::new(Self {
+            project: Mutex::new(project),
+            cache,
+            cancel_flag: AtomicBool::new(false),
+        }))
+    }
+
+    #[uniffi::constructor]
+    pub fn import_fcpxml(
+        fcpxml_path: String,
+        cache_dir: Option<String>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let xml = std::fs::read_to_string(&fcpxml_path)?;
+        let project = parse_fcpxml(&xml).map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
+        let cache = open_opt_cache(cache_dir)?;
+        Ok(Arc::new(Self {
+            project: Mutex::new(project),
+            cache,
+            cancel_flag: AtomicBool::new(false),
+        }))
+    }
+
+    pub fn save_project(&self, project_path: String) -> Result<(), FfiError> {
+        let guard = self.project.lock().unwrap();
+        guard
+            .save_to_file(Path::new(&project_path))
+            .map_err(|e| FfiError::Io {
+                message: e.to_string(),
+            })
+    }
+
+    pub fn set_timeline_fps(&self, fps: FfiFrameRate) {
+        let mut guard = self.project.lock().unwrap();
+        guard.timeline_fps = fps.into();
+    }
+
+    pub fn add_track(&self, name: String, kind: FfiTrackKind) -> u32 {
+        let mut guard = self.project.lock().unwrap();
+        guard.add_track(name, kind.into()).0
+    }
+
+    pub fn set_track_mute_scratch(&self, track_id: u32, muted: bool) -> Result<(), FfiError> {
+        let mut guard = self.project.lock().unwrap();
+        let track = guard
+            .tracks
+            .get_mut(track_id as usize)
+            .ok_or_else(|| FfiError::InvalidArgument {
+                message: format!("Unknown track_id {track_id}"),
+            })?;
+        track.mute_scratch_audio_on_export = muted;
+        Ok(())
+    }
+
+    pub fn add_clip_with_decoder(
+        &self,
+        track_id: u32,
+        file_path: String,
+        decoder: Box<dyn ForeignMediaDecoder>,
+    ) -> Result<u32, FfiError> {
+        let path = Path::new(&file_path);
+        let meta: MediaMetadata = decoder.probe(file_path.clone())?.into();
+        let hash = compute_file_content_hash(path)?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(file_path);
+
+        let mut guard = self.project.lock().unwrap();
+        if (track_id as usize) >= guard.tracks.len() {
+            return Err(FfiError::InvalidArgument {
+                message: format!("Unknown track_id {track_id}"),
+            });
+        }
+        let cid = guard.add_clip(TrackId(track_id), name, meta, hash);
+        Ok(cid.0)
+    }
+
+    /// Re-probe imported FCPXML clips via native AVFoundation decoder and compute BLAKE3 hashes.
+    pub fn refresh_imported_clips(
+        &self,
+        decoder: Box<dyn ForeignMediaDecoder>,
+    ) -> Result<u32, FfiError> {
+        let paths: Vec<String> = {
+            let guard = self.project.lock().unwrap();
+            guard
+                .clips
+                .iter()
+                .map(|c| c.media.path.to_string_lossy().into_owned())
+                .collect()
+        };
+
+        let mut refreshed = 0u32;
+        let mut updates: Vec<(usize, MediaMetadata, String)> = Vec::new();
+        for (idx, p) in paths.into_iter().enumerate() {
+            let path = Path::new(&p);
+            if path.is_file() {
+                if let Ok(hash) = compute_file_content_hash(path) {
+                    if let Ok(meta) = decoder.probe(p) {
+                        updates.push((idx, meta.into(), hash));
+                        refreshed += 1;
+                    }
+                }
+            }
+        }
+
+        let mut guard = self.project.lock().unwrap();
+        for (idx, meta, hash) in updates {
+            if let Some(clip) = guard.clips.get_mut(idx) {
+                clip.media = meta;
+                clip.content_hash = hash;
+            }
+        }
+        Ok(refreshed)
+    }
+
+    pub fn set_clip_offset(&self, clip_id: u32, offset_seconds: f64) -> Result<(), FfiError> {
+        let mut guard = self.project.lock().unwrap();
+        let clip = guard
+            .clips
+            .get_mut(clip_id as usize)
+            .ok_or_else(|| FfiError::InvalidArgument {
+                message: format!("Unknown clip_id {clip_id}"),
+            })?;
+        clip.timeline_offset_seconds = offset_seconds.max(0.0);
+        Ok(())
+    }
+
+    pub fn set_clip_locked(&self, clip_id: u32, locked: bool) -> Result<(), FfiError> {
+        let mut guard = self.project.lock().unwrap();
+        let clip = guard
+            .clips
+            .get_mut(clip_id as usize)
+            .ok_or_else(|| FfiError::InvalidArgument {
+                message: format!("Unknown clip_id {clip_id}"),
+            })?;
+        clip.locked = locked;
+        if locked {
+            clip.status = SyncStatus::Locked;
+        }
+        Ok(())
+    }
+
+    pub fn cancel_sync(&self) {
+        self.cancel_flag.store(true, Ordering::Relaxed);
+    }
+
+    pub fn run_sync(
+        &self,
+        decoder: Box<dyn ForeignMediaDecoder>,
+        progress: Option<Box<dyn ForeignProgressListener>>,
+    ) -> Result<FfiSyncMetrics, FfiError> {
+        self.cancel_flag.store(false, Ordering::Relaxed);
+        let adapter = DecoderAdapter { inner: decoder };
+        let engine = SyncEngine::new(self.cache.clone());
+
+        let mut guard = self.project.lock().unwrap();
+        let res = engine.sync_project(&mut guard, &adapter, &self.cancel_flag, |p: SyncProgress| {
+            if let Some(listener) = &progress {
+                listener.on_progress(FfiSyncProgress {
+                    phase: match p.phase {
+                        SyncPhase::Ingesting => FfiSyncPhase::Ingesting,
+                        SyncPhase::Indexing => FfiSyncPhase::Indexing,
+                        SyncPhase::FineAligning => FfiSyncPhase::FineAligning,
+                        SyncPhase::Rescuing => FfiSyncPhase::Rescuing,
+                        SyncPhase::Solving => FfiSyncPhase::Solving,
+                        SyncPhase::Complete => FfiSyncPhase::Complete,
+                    },
+                    completed: p.completed as u32,
+                    total: p.total as u32,
+                });
+            }
+        });
+
+        match res {
+            Ok(metrics) => Ok(metrics.into()),
+            Err(sync_engine::SyncError::Cancelled) => Err(FfiError::Cancelled),
+            Err(e) => Err(FfiError::Sync {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    pub fn snapshot(&self) -> FfiProjectSnapshot {
+        let guard = self.project.lock().unwrap();
+        FfiProjectSnapshot {
+            name: guard.name.clone(),
+            timeline_fps: guard.timeline_fps.into(),
+            tracks: guard.tracks.iter().map(Into::into).collect(),
+            clips: guard.clips.iter().map(Into::into).collect(),
+            islands: guard.islands.iter().map(Into::into).collect(),
+        }
+    }
+
+    pub fn load_waveform_mipmaps(&self, clip_id: u32) -> Result<Option<FfiWaveformMipmaps>, FfiError> {
+        let Some(cache) = &self.cache else {
+            return Ok(None);
+        };
+        let (hash, sr) = {
+            let guard = self.project.lock().unwrap();
+            let clip = guard
+                .clips
+                .get(clip_id as usize)
+                .ok_or_else(|| FfiError::InvalidArgument {
+                    message: format!("Unknown clip_id {clip_id}"),
+                })?;
+            (clip.content_hash.clone(), guard.config.analysis_sample_rate)
+        };
+        let mm = cache.get_mipmaps(&hash, sr).map_err(|e| FfiError::Io {
+            message: e.to_string(),
+        })?;
+        Ok(mm.map(Into::into))
+    }
+
+    pub fn export_fcpxml_to_file(
+        &self,
+        out_path: String,
+        opts: FfiFcpXmlExportOptions,
+    ) -> Result<(), FfiError> {
+        let guard = self.project.lock().unwrap();
+        let xml = export_fcpxml(
+            &guard,
+            &FcpXmlExportOptions {
+                event_name: opts.event_name,
+                width: opts.width,
+                height: opts.height,
+                start_timecode_seconds: opts.start_timecode_seconds,
+                drop_frame: opts.drop_frame,
+                include_island_markers: opts.include_island_markers,
+                include_drift_markers: opts.include_drift_markers,
+                include_unmatched_markers: opts.include_unmatched_markers,
+            },
+        )
+        .map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
+        std::fs::write(out_path, xml)?;
+        Ok(())
+    }
+
+    pub fn export_aaf_plan_to_file(
+        &self,
+        out_path: String,
+        include_video: bool,
+    ) -> Result<(), FfiError> {
+        let guard = self.project.lock().unwrap();
+        let plan = build_aaf_export_plan(
+            &guard,
+            &AafExportOptions {
+                include_video_tracks: include_video,
+                ..Default::default()
+            },
+        );
+        plan.write_plan_json(Path::new(&out_path))
+            .map_err(|e| FfiError::Interchange {
+                message: e.to_string(),
+            })
+    }
+
+    pub fn prune_cache(&self, max_bytes: u64) -> Result<u64, FfiError> {
+        match &self.cache {
+            Some(cache) => cache.prune_to_max_bytes(max_bytes).map_err(|e| FfiError::Io {
+                message: e.to_string(),
+            }),
+            None => Ok(0),
+        }
+    }
+}
+
+fn open_opt_cache(cache_dir: Option<String>) -> Result<Option<DiskCache>, FfiError> {
+    match cache_dir {
+        Some(dir) => DiskCache::open(dir).map(Some).map_err(|e| FfiError::Io {
+            message: e.to_string(),
+        }),
+        None => Ok(None),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiLicenseEdition {
+    PerpetualV1,
+    StudioPro,
+}
+
+impl From<LicenseEdition> for FfiLicenseEdition {
+    fn from(e: LicenseEdition) -> Self {
+        match e {
+            LicenseEdition::PerpetualV1 => FfiLicenseEdition::PerpetualV1,
+            LicenseEdition::StudioPro => FfiLicenseEdition::StudioPro,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiEntitlementState {
+    Licensed {
+        license_id: String,
+        customer_name: String,
+        customer_email: String,
+        edition: FfiLicenseEdition,
+    },
+    TrialActive {
+        days_remaining: u32,
+        trial_ends_unix: i64,
+    },
+    TrialExpired {
+        expired_at_unix: i64,
+        clock_tampered: bool,
+    },
+}
+
+impl From<EntitlementState> for FfiEntitlementState {
+    fn from(st: EntitlementState) -> Self {
+        match st {
+            EntitlementState::Licensed {
+                license_id,
+                customer_name,
+                customer_email,
+                edition,
+            } => FfiEntitlementState::Licensed {
+                license_id,
+                customer_name,
+                customer_email,
+                edition: edition.into(),
+            },
+            EntitlementState::TrialActive {
+                days_remaining,
+                trial_ends_unix,
+            } => FfiEntitlementState::TrialActive {
+                days_remaining,
+                trial_ends_unix,
+            },
+            EntitlementState::TrialExpired {
+                expired_at_unix,
+                clock_tampered,
+            } => FfiEntitlementState::TrialExpired {
+                expired_at_unix,
+                clock_tampered,
+            },
+        }
+    }
+}
+
+/// Offline Ed25519 license & 14-day trial manager exposed to macOS Swift UI.
+#[derive(uniffi::Object)]
+pub struct LicenseManager {
+    store: LicenseStore,
+}
+
+#[uniffi::export]
+impl LicenseManager {
+    #[uniffi::constructor]
+    pub fn open_default(state_path: String) -> Result<Arc<Self>, FfiError> {
+        let store = LicenseStore::with_default_vendor_key(state_path).map_err(|e| FfiError::Io {
+            message: e.to_string(),
+        })?;
+        Ok(Arc::new(Self { store }))
+    }
+
+    pub fn evaluate(&self) -> Result<FfiEntitlementState, FfiError> {
+        self.store
+            .evaluate_now()
+            .map(Into::into)
+            .map_err(|e| FfiError::Io {
+                message: e.to_string(),
+            })
+    }
+
+    pub fn can_export(&self) -> Result<bool, FfiError> {
+        self.store
+            .evaluate_now()
+            .map(|st| st.can_export())
+            .map_err(|e| FfiError::Io {
+                message: e.to_string(),
+            })
+    }
+
+    pub fn activate_key(&self, key: String) -> Result<FfiEntitlementState, FfiError> {
+        self.store
+            .activate_key(&key)
+            .map(Into::into)
+            .map_err(|e| FfiError::InvalidArgument {
+                message: e.to_string(),
+            })
+    }
+
+    pub fn deactivate(&self) -> Result<FfiEntitlementState, FfiError> {
+        self.store
+            .deactivate()
+            .map(Into::into)
+            .map_err(|e| FfiError::Io {
+                message: e.to_string(),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    struct DummyForeignDecoder {
+        sr: u32,
+        samples: Vec<f32>,
+    }
+
+    impl ForeignMediaDecoder for DummyForeignDecoder {
+        fn probe(&self, path: String) -> Result<FfiMediaMetadata, FfiError> {
+            Ok(FfiMediaMetadata {
+                path,
+                file_size: 4096,
+                sample_rate: self.sr,
+                channels: 1,
+                duration_seconds: self.samples.len() as f64 / self.sr as f64,
+                frame_rate: Some(FfiFrameRate::Fps23_976),
+                start_timecode_seconds: None,
+                creation_timestamp_unix: Some(1_750_000_000),
+            })
+        }
+
+        fn decode_mono_pcm(
+            &self,
+            path: String,
+            _target_sample_rate: u32,
+        ) -> Result<Vec<f32>, FfiError> {
+            if path.ends_with("cam.mov") {
+                let shift = (2.0 * self.sr as f32) as usize;
+                Ok(self.samples[shift..].to_vec())
+            } else {
+                Ok(self.samples.clone())
+            }
+        }
+    }
+
+    #[test]
+    fn ffi_session_syncs_caches_mipmaps_and_exports_fcpxml() {
+        let tmp = std::env::temp_dir().join(format!("resolve_sync_ffi_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let rec_path = tmp.join("zoom.wav");
+        let cam_path = tmp.join("cam.mov");
+        std::fs::write(&rec_path, b"rec-bytes-unique").unwrap();
+        std::fs::write(&cam_path, b"cam-bytes-unique").unwrap();
+
+        let sr = 8_000u32;
+        let mut seed = 1337u64;
+        let master: Vec<f32> = (0..(sr as usize * 15))
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let white = ((seed >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0;
+                let env = (0.5 + 0.5 * (2.0 * PI * 2.7 * t).sin()).powf(2.0);
+                let tone = 0.4 * (2.0 * PI * (550.0 + 300.0 * (2.0 * PI * 0.9 * t).sin()) * t).sin();
+                (0.45 * white * env + 0.35 * tone).clamp(-0.95, 0.95)
+            })
+            .collect();
+
+        let cache_dir = tmp.join("cache").to_string_lossy().into_owned();
+        let session = SyncSession::new(
+            "FFI Session".into(),
+            FfiFrameRate::Fps23_976,
+            Some(cache_dir),
+        )
+        .unwrap();
+
+        let t_rec = session.add_track("Zoom".into(), FfiTrackKind::ExternalAudio);
+        let t_cam = session.add_track("Cam A".into(), FfiTrackKind::Camera);
+        session.set_track_mute_scratch(t_cam, true).unwrap();
+
+        let c_rec = session
+            .add_clip_with_decoder(
+                t_rec,
+                rec_path.to_string_lossy().into_owned(),
+                Box::new(DummyForeignDecoder {
+                    sr,
+                    samples: master.clone(),
+                }),
+            )
+            .unwrap();
+        let c_cam = session
+            .add_clip_with_decoder(
+                t_cam,
+                cam_path.to_string_lossy().into_owned(),
+                Box::new(DummyForeignDecoder {
+                    sr,
+                    samples: master.clone(),
+                }),
+            )
+            .unwrap();
+
+        let metrics = session
+            .run_sync(
+                Box::new(DummyForeignDecoder {
+                    sr,
+                    samples: master,
+                }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(metrics.synced_clips, 2);
+
+        let snap = session.snapshot();
+        let delta = snap.clips[c_cam as usize].timeline_offset_seconds
+            - snap.clips[c_rec as usize].timeline_offset_seconds;
+        assert!((delta - 2.0).abs() < 0.005, "got delta {delta}");
+
+        // Verify cached waveform mipmaps are directly readable for Metal UI rendering
+        let mm = session.load_waveform_mipmaps(c_rec).unwrap().unwrap();
+        assert_eq!(mm.levels.len(), 4);
+        assert!(!mm.levels[0].mins.is_empty());
+
+        let fcpxml_path = tmp.join("out.fcpxml");
+        session
+            .export_fcpxml_to_file(
+                fcpxml_path.to_string_lossy().into_owned(),
+                FfiFcpXmlExportOptions {
+                    event_name: "Wedding".into(),
+                    width: 1920,
+                    height: 1080,
+                    start_timecode_seconds: 3600.0,
+                    drop_frame: false,
+                    include_island_markers: true,
+                    include_drift_markers: true,
+                    include_unmatched_markers: true,
+                },
+            )
+            .unwrap();
+        assert!(fcpxml_path.is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

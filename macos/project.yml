@@ -1,0 +1,41 @@
+name: ResolveSync
+options:
+  bundleIdPrefix: com.resolvesync
+  deploymentTarget:
+    macOS: "14.0"
+  xcodeVersion: "16.0"
+
+settings:
+  base:
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    SWIFT_VERSION: "6.0"
+    ARCHS: "arm64 x86_64"
+    ONLY_ACTIVE_ARCH: NO
+    ENABLE_HARDENED_RUNTIME: YES
+
+targets:
+  ResolveSync:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Generated/resolve_sync_core.swift
+      - path: ../scripts/resolve_bridge.py
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.resolvesync.app
+        INFOPLIST_FILE: Config/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Config/ResolveSync.entitlements
+        SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Generated"
+        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Frameworks/ResolveSyncCore.xcframework/macos-arm64_x86_64"
+        OTHER_LDFLAGS: "$(inherited) -lresolve_sync_core"
+    dependencies:
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: CoreAudio.framework
+      - sdk: CoreMedia.framework
+      - sdk: Metal.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - framework: Frameworks/ResolveSyncCore.xcframework
+        embed: false

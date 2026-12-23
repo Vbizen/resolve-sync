@@ -1,0 +1,25 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# CMake / native build outputs
+native/aaf-shim/build/
+
+# macOS / Xcode generated artifacts
+macos/ResolveSync.xcodeproj/
+macos/build/
+macos/Frameworks/
+dist/
+*.dmg
+*.xcworkspace/
+DerivedData/
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Local project test files
+*.syncproj
+*.aaf.json

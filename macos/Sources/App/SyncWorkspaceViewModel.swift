@@ -1,0 +1,406 @@
+import AVFoundation
+import Foundation
+import Observation
+import SwiftUI
+
+private final class ProgressForwarder: ForeignProgressListener, @unchecked Sendable {
+    private let handler: @Sendable (FfiSyncProgress) -> Void
+
+    init(handler: @escaping @Sendable (FfiSyncProgress) -> Void) {
+        self.handler = handler
+    }
+
+    func onProgress(progress: FfiSyncProgress) {
+        handler(progress)
+    }
+}
+
+/// Main view model orchestrating the Rust `SyncSession`, `LicenseManager`,
+/// native `AVFoundationMediaDecoder`, multi-track `AVAudioEngine`, active-track
+/// lip-sync video preview, and DaVinci Resolve Studio bridge.
+@MainActor
+@Observable
+public final class SyncWorkspaceViewModel {
+    public private(set) var snapshot: FfiProjectSnapshot
+    public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
+    public private(set) var entitlement: FfiEntitlementState = .trialActive(daysRemaining: 14, trialEndsUnix: 0)
+    public private(set) var isSyncing: Bool = false
+    public private(set) var progressText: String = "Ready"
+    public private(set) var progressFraction: Double = 0.0
+    public private(set) var lastMetrics: FfiSyncMetrics?
+    public private(set) var statusBanner: String?
+    public private(set) var resolveStatusText: String = "Resolve: Checking..."
+
+    public var playheadSeconds: Double = 0.0
+    public var pixelsPerSecond: CGFloat = 14.0
+    public var selectedClipId: UInt32?
+    public var isPlaying: Bool = false
+    public var showLicenseSheet: Bool = false
+    public var showUnmatchedDrawer: Bool = false
+    public var scrollToRequest: (id: UUID, seconds: Double)?
+
+    public let audioEngine = MultiTrackAudioEngine()
+    public let videoController = LipSyncVideoController()
+
+    private var session: SyncSession
+    private let licenseManager: LicenseManager?
+    private let decoder = AVFoundationMediaDecoder()
+    private let resolveBridge = ResolveBridgeService()
+    private let cacheDirectory: String
+
+    public var unmatchedClips: [FfiClip] {
+        snapshot.clips.filter { $0.status == .unmatched }
+    }
+
+    public var canExport: Bool {
+        switch entitlement {
+        case .licensed, .trialActive: return true
+        case .trialExpired: return false
+        }
+    }
+
+    public init() {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        let appCache = caches.appendingPathComponent("com.resolvesync.app/cache", isDirectory: true)
+        self.cacheDirectory = appCache.path
+
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let licPath = appSupport
+            .appendingPathComponent("com.resolvesync.app", isDirectory: true)
+            .appendingPathComponent("license.json")
+        self.licenseManager = try? LicenseManager.openDefault(statePath: licPath.path)
+        if let evaluated = try? self.licenseManager?.evaluate() {
+            self.entitlement = evaluated
+        }
+
+        self.session = try! SyncSession(name: "Untitled Shoot", fps: .fps23976, cacheDir: appCache.path)
+        self.snapshot = self.session.snapshot()
+
+        audioEngine.onPlayheadTick = { [weak self] t in
+            guard let self else { return }
+            self.playheadSeconds = t
+            self.videoController.syncPreview(
+                snapshot: self.snapshot,
+                playheadSeconds: t,
+                preferredClipId: self.selectedClipId,
+                isPlaying: self.isPlaying
+            )
+        }
+    }
+
+    public func activateLicenseKey(_ key: String) throws {
+        guard let lm = licenseManager else { return }
+        entitlement = try lm.activateKey(key: key)
+        statusBanner = "Perpetual license activated offline."
+    }
+
+    public func deactivateLicense() {
+        if let next = try? licenseManager?.deactivate() {
+            entitlement = next
+            statusBanner = "License removed from this Mac."
+        }
+    }
+
+    public func jumpToTime(_ seconds: Double, selectClipId: UInt32? = nil) {
+        if let cid = selectClipId {
+            selectedClipId = cid
+        }
+        scrub(to: seconds)
+        scrollToRequest = (UUID(), seconds)
+    }
+
+    public func refreshResolveStatus() {
+        Task {
+            do {
+                let info = try await resolveBridge.detect()
+                if info.ok, let proj = info.projectName {
+                    let tier = (info.isStudio ?? false) ? "Studio" : "Free"
+                    resolveStatusText = "Resolve \(tier) \(info.version ?? "") — \(proj)"
+                } else {
+                    resolveStatusText = "Resolve Studio not connected (FCPXML/AAF export always available)"
+                }
+            } catch {
+                resolveStatusText = "Resolve bridge unavailable"
+            }
+        }
+    }
+
+    public func importURLs(_ urls: [URL], defaultKind: FfiTrackKind = .camera) {
+        let fm = FileManager.default
+        var addedCount = 0
+
+        for url in urls {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+
+            if isDir.boolValue {
+                let files = collectSupportedMedia(in: url)
+                guard !files.isEmpty else { continue }
+                let inferredKind: FfiTrackKind = files.allSatisfy {
+                    ["wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"].contains($0.pathExtension.lowercased())
+                } ? .externalAudio : defaultKind
+
+                let tid = session.addTrack(name: url.lastPathComponent, kind: inferredKind)
+                for file in files {
+                    if (try? session.addClipWithDecoder(trackId: tid, filePath: file.path, decoder: decoder)) != nil {
+                        addedCount += 1
+                    }
+                }
+            } else if AVFoundationMediaDecoder.supportedExtensions.contains(url.pathExtension.lowercased()) {
+                let isAudioOnly = ["wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"]
+                    .contains(url.pathExtension.lowercased())
+                let tid = session.addTrack(
+                    name: url.deletingPathExtension().lastPathComponent,
+                    kind: isAudioOnly ? .externalAudio : defaultKind
+                )
+                if (try? session.addClipWithDecoder(trackId: tid, filePath: url.path, decoder: decoder)) != nil {
+                    addedCount += 1
+                }
+            }
+        }
+
+        snapshot = session.snapshot()
+        statusBanner = "Imported \(addedCount) media clip(s)."
+    }
+
+    public func runSync() {
+        guard !isSyncing else { return }
+        stopPlayback()
+        isSyncing = true
+        progressText = "Starting sync..."
+        progressFraction = 0.0
+
+        let activeSession = session
+        let activeDecoder = decoder
+        let listener = ProgressForwarder { [weak self] prog in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let label: String
+                switch prog.phase {
+                case .ingesting: label = "Decoding & Fingerprinting"
+                case .indexing: label = "Matching Acoustic Landmarks"
+                case .fineAligning: label = "Fine-Aligning (GCC-PHAT)"
+                case .rescuing: label = "Rescuing Difficult Clips"
+                case .solving: label = "Solving Global Timeline"
+                case .complete: label = "Complete"
+                }
+                self.progressText = "\(label) (\(prog.completed)/\(prog.total))"
+                self.progressFraction = prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0
+            }
+        }
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let metrics = try activeSession.runSync(decoder: activeDecoder, progress: listener)
+                let newSnapshot = activeSession.snapshot()
+                var loadedMipmaps: [UInt32: FfiWaveformMipmaps] = [:]
+                for clip in newSnapshot.clips {
+                    if let mm = try? activeSession.loadWaveformMipmaps(clipId: clip.id) {
+                        loadedMipmaps[clip.id] = mm
+                    }
+                }
+                let finalMipmaps = loadedMipmaps
+
+                await MainActor.run {
+                    self.snapshot = newSnapshot
+                    self.mipmaps = finalMipmaps
+                    self.lastMetrics = metrics
+                    self.isSyncing = false
+                    self.progressFraction = 1.0
+                    self.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(metrics.totalMs) ms"
+                    if metrics.driftWarnings > 0 {
+                        self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift warnings."
+                    } else if metrics.unmatchedClips > 0 {
+                        self.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
+                    } else {
+                        self.statusBanner = nil
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isSyncing = false
+                    self.progressText = "Sync stopped: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    public func cancelSync() {
+        session.cancelSync()
+    }
+
+    public func togglePlayback() {
+        if isPlaying {
+            stopPlayback()
+        } else {
+            isPlaying = true
+            audioEngine.play(snapshot: snapshot, from: playheadSeconds)
+            videoController.syncPreview(
+                snapshot: snapshot,
+                playheadSeconds: playheadSeconds,
+                preferredClipId: selectedClipId,
+                isPlaying: true
+            )
+        }
+    }
+
+    public func stopPlayback() {
+        audioEngine.stop()
+        isPlaying = false
+        videoController.syncPreview(
+            snapshot: snapshot,
+            playheadSeconds: playheadSeconds,
+            preferredClipId: selectedClipId,
+            isPlaying: false
+        )
+    }
+
+    public func scrub(to seconds: Double) {
+        let wasPlaying = isPlaying
+        if wasPlaying { audioEngine.stop() }
+        playheadSeconds = max(0.0, seconds)
+        videoController.syncPreview(
+            snapshot: snapshot,
+            playheadSeconds: playheadSeconds,
+            preferredClipId: selectedClipId,
+            isPlaying: wasPlaying
+        )
+        if wasPlaying {
+            audioEngine.play(snapshot: snapshot, from: playheadSeconds)
+        }
+    }
+
+    public func moveClip(_ clipId: UInt32, to offsetSeconds: Double) {
+        try? session.setClipOffset(clipId: clipId, offsetSeconds: offsetSeconds)
+        snapshot = session.snapshot()
+    }
+
+    public func nudgeSelectedClip(deltaSeconds: Double) {
+        guard let cid = selectedClipId,
+              let clip = snapshot.clips.first(where: { $0.id == cid })
+        else { return }
+        moveClip(cid, to: max(0.0, clip.timelineOffsetSeconds + deltaSeconds))
+    }
+
+    public func toggleLockSelectedClip() {
+        guard let cid = selectedClipId,
+              let clip = snapshot.clips.first(where: { $0.id == cid })
+        else { return }
+        try? session.setClipLocked(clipId: cid, locked: !clip.locked)
+        snapshot = session.snapshot()
+    }
+
+    public func toggleScratchAudioMuteOnExport(trackId: UInt32) {
+        guard let track = snapshot.tracks.first(where: { $0.id == trackId }) else { return }
+        try? session.setTrackMuteScratch(trackId: trackId, muted: !track.muteScratchAudioOnExport)
+        snapshot = session.snapshot()
+    }
+
+    public func pullFromResolveStudio() {
+        Task {
+            do {
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("resolve_pull_\(UUID().uuidString).fcpxml")
+                let res = try await resolveBridge.pullTimeline(to: tmp)
+                guard res.ok, let fcpxmlPath = res.fcpxmlPath else {
+                    statusBanner = res.error ?? "Failed to pull timeline from Resolve."
+                    return
+                }
+                let imported = try SyncSession.importFcpxml(fcpxmlPath: fcpxmlPath, cacheDir: cacheDirectory)
+                let refreshed = try imported.refreshImportedClips(decoder: decoder)
+                self.session = imported
+                self.snapshot = imported.snapshot()
+                self.mipmaps = [:]
+                self.statusBanner = "Pulled '\(res.timelineName ?? "Timeline")' from Resolve (\(refreshed) clips probed)."
+            } catch {
+                statusBanner = "Resolve pull failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func pushToResolveStudio() {
+        guard ensureExportAllowed() else { return }
+        Task {
+            do {
+                let tmp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("resolve_push_\(UUID().uuidString).fcpxml")
+                try exportFcpxml(to: tmp)
+                let name = "\(snapshot.name) (Synced)"
+                let res = try await resolveBridge.pushTimeline(fcpxmlURL: tmp, timelineName: name)
+                if res.ok {
+                    statusBanner = "Pushed '\(res.timelineName ?? name)' to Resolve Studio (\(res.videoTracks ?? 0)V / \(res.audioTracks ?? 0)A)."
+                } else {
+                    statusBanner = res.error ?? "Resolve rejected synced timeline import."
+                }
+            } catch {
+                statusBanner = "Resolve push failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func exportFcpxml(to url: URL) throws {
+        guard ensureExportAllowed() else { return }
+        let opts = FfiFcpXmlExportOptions(
+            eventName: "Synced Multicam",
+            width: 1920,
+            height: 1080,
+            startTimecodeSeconds: 3600.0,
+            dropFrame: false,
+            includeIslandMarkers: true,
+            includeDriftMarkers: true,
+            includeUnmatchedMarkers: true
+        )
+        try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
+        statusBanner = "Exported FCPXML to \(url.lastPathComponent)"
+    }
+
+    public func exportAafPlan(to url: URL) throws {
+        guard ensureExportAllowed() else { return }
+        try session.exportAafPlanToFile(outPath: url.path, includeVideo: true)
+        statusBanner = "Exported Linked-Media AAF Plan to \(url.lastPathComponent)"
+    }
+
+    public func saveProject(to url: URL) throws {
+        try session.saveProject(projectPath: url.path)
+        statusBanner = "Saved \(url.lastPathComponent)"
+    }
+
+    public func openProject(from url: URL) throws {
+        let loaded = try SyncSession.openProject(projectPath: url.path, cacheDir: cacheDirectory)
+        self.session = loaded
+        self.snapshot = loaded.snapshot()
+        var loadedMipmaps: [UInt32: FfiWaveformMipmaps] = [:]
+        for clip in snapshot.clips {
+            if let mm = try? loaded.loadWaveformMipmaps(clipId: clip.id) {
+                loadedMipmaps[clip.id] = mm
+            }
+        }
+        self.mipmaps = loadedMipmaps
+        statusBanner = "Opened \(url.lastPathComponent)"
+    }
+
+    private func ensureExportAllowed() -> Bool {
+        if let evaluated = try? licenseManager?.evaluate() {
+            entitlement = evaluated
+        }
+        if !canExport {
+            showLicenseSheet = true
+            statusBanner = "Trial expired — activate a perpetual license key to export."
+            return false
+        }
+        return true
+    }
+
+    private func collectSupportedMedia(in folder: URL) -> [URL] {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return items
+            .filter { AVFoundationMediaDecoder.supportedExtensions.contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+    }
+}

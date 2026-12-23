@@ -1,0 +1,10 @@
+[package]
+name = "sync-solver"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+sync-model.workspace = true
+sync-dsp.workspace = true
