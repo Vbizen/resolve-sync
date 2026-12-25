@@ -28,8 +28,7 @@ targets:
         INFOPLIST_FILE: Config/Info.plist
         CODE_SIGN_ENTITLEMENTS: Config/ResolveSync.entitlements
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Generated"
-        LIBRARY_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Frameworks/ResolveSyncCore.xcframework/macos-arm64_x86_64"
-        OTHER_LDFLAGS: "$(inherited) -lresolve_sync_core -lc++"
+        OTHER_LDFLAGS: "$(inherited) -lc++"
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework

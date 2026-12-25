@@ -416,11 +416,12 @@ struct MainWorkspaceView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        let viewModel = vm
         for provider in providers {
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 guard let url else { return }
                 Task { @MainActor in
-                    vm.importURLs([url])
+                    viewModel.importURLs([url])
                 }
             }
         }
