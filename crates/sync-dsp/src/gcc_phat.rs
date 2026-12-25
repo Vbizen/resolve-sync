@@ -33,14 +33,36 @@ pub struct GccPhatResult {
     pub window_center_a_seconds: f64,
 }
 
-/// Evaluate band-limited regularized GCC-PHAT across up to 3 compact windows (4s -> 65,536 FFT)
-/// spanning the predicted overlap, with early exit once a strong lock is achieved.
+/// Evaluate band-limited regularized GCC-PHAT across speech-active windows spanning the
+/// predicted overlap, with early exit once a strong lock is achieved.
 pub fn fine_align_pair(
     pcm_a: &[f32],
     pcm_b: &[f32],
     sample_rate: u32,
     coarse_offset_seconds: f64,
     search_radius_seconds: f64,
+) -> Option<GccPhatResult> {
+    fine_align_pair_with_options(
+        pcm_a,
+        pcm_b,
+        sample_rate,
+        coarse_offset_seconds,
+        search_radius_seconds,
+        3,
+        false,
+    )
+}
+
+/// Extended GCC-PHAT alignment with configurable speech-active window budget and optional
+/// per-block soft-AGC + `tanh` leveling for bad audio (wind gusts, quiet vows, clipped DJ feeds).
+pub fn fine_align_pair_with_options(
+    pcm_a: &[f32],
+    pcm_b: &[f32],
+    sample_rate: u32,
+    coarse_offset_seconds: f64,
+    search_radius_seconds: f64,
+    max_windows: usize,
+    use_agc_fallback: bool,
 ) -> Option<GccPhatResult> {
     let sr = sample_rate as f64;
     let dur_a = pcm_a.len() as f64 / sr;
@@ -55,21 +77,20 @@ pub fn fine_align_pair(
 
     // 4.0 s window at 8 kHz = 32,000 samples => 65,536-point FFT (~1.5 ms per window)
     let win_sec = overlap_len.min(4.0);
-    let centers: Vec<f64> = if overlap_len <= 8.0 {
-        vec![overlap_start_a + overlap_len * 0.5]
-    } else {
-        let margin = win_sec * 0.6;
-        let span = (overlap_end_a - margin) - (overlap_start_a + margin);
-        vec![
-            overlap_start_a + margin + span * 0.50, // check middle first for fast early-exit
-            overlap_start_a + margin + span * 0.20,
-            overlap_start_a + margin + span * 0.80,
-        ]
-    };
+    let centers = select_active_window_centers(
+        pcm_a,
+        pcm_b,
+        sample_rate,
+        overlap_start_a,
+        overlap_end_a,
+        coarse_offset_seconds,
+        win_sec,
+        max_windows.max(1),
+    );
 
     let mut best: Option<GccPhatResult> = None;
-    for center_a in centers {
-        if let Some(res) = gcc_phat_window(
+    for &center_a in &centers {
+        if let Some(res) = gcc_phat_window_internal(
             pcm_a,
             pcm_b,
             sample_rate,
@@ -77,6 +98,7 @@ pub fn fine_align_pair(
             coarse_offset_seconds,
             win_sec,
             search_radius_seconds,
+            false,
         ) {
             let replace = match best {
                 None => true,
@@ -85,13 +107,147 @@ pub fn fine_align_pair(
             if replace {
                 best = Some(res);
             }
-            // Early exit on unambiguous lock
             if res.z_score >= 16.0 && res.psr >= 2.2 {
+                return best;
+            }
+        }
+    }
+
+    // If standard GCC-PHAT didn't achieve a confident lock and AGC leveling is enabled,
+    // re-evaluate the top speech-active windows with block AGC + soft clipping to equalize
+    // whisper-quiet scratch mics and heavily clipped wedding DJ speakers.
+    let needs_agc = use_agc_fallback
+        && best
+            .map(|r| r.z_score < 11.0 || r.psr < 1.7)
+            .unwrap_or(true);
+    if needs_agc {
+        for &center_a in centers.iter().take(3) {
+            if let Some(res) = gcc_phat_window_internal(
+                pcm_a,
+                pcm_b,
+                sample_rate,
+                center_a,
+                coarse_offset_seconds,
+                win_sec,
+                search_radius_seconds,
+                true,
+            ) {
+                let replace = match best {
+                    None => true,
+                    Some(prev) => res.z_score > prev.z_score,
+                };
+                if replace {
+                    best = Some(res);
+                }
+                if res.z_score >= 15.0 && res.psr >= 2.0 {
+                    break;
+                }
+            }
+        }
+    }
+
+    best
+}
+
+/// Scan the overlap in 0.5 s blocks and pick up to `max_windows` well-separated centers
+/// with the highest combined high-pass speech/transient modulation activity (rejecting
+/// steady wind rumble and silent pauses).
+#[allow(clippy::too_many_arguments)]
+fn select_active_window_centers(
+    pcm_a: &[f32],
+    pcm_b: &[f32],
+    sample_rate: u32,
+    overlap_start_a: f64,
+    overlap_end_a: f64,
+    coarse_offset_seconds: f64,
+    win_sec: f64,
+    max_windows: usize,
+) -> Vec<f64> {
+    let overlap_len = overlap_end_a - overlap_start_a;
+    if overlap_len <= win_sec * 1.5 || max_windows <= 1 {
+        return vec![overlap_start_a + overlap_len * 0.5];
+    }
+
+    let margin = win_sec * 0.52;
+    let lo = overlap_start_a + margin;
+    let hi = overlap_end_a - margin;
+    if hi <= lo {
+        return vec![overlap_start_a + overlap_len * 0.5];
+    }
+
+    let sr = sample_rate as f64;
+    // Sample up to ~120 evenly spaced candidate centers across long clips so scanning stays < 0.2 ms
+    let step = ((hi - lo) / 120.0).max(0.5);
+    let block_half = ((0.5 * sr).round() as usize).max(64);
+    let mut scored: Vec<(f64, f32)> = Vec::new();
+
+    let mut t = lo;
+    while t <= hi + 1e-6 {
+        let ca = (t * sr).round() as isize;
+        let cb = ((t - coarse_offset_seconds) * sr).round() as isize;
+        let score_a = highpass_modulation_score(pcm_a, ca, block_half);
+        let score_b = highpass_modulation_score(pcm_b, cb, block_half);
+        // Geometric mean requires BOTH clips to have speech/transient activity in this window
+        let combined = (score_a * score_b).sqrt();
+        scored.push((t, combined));
+        t += step;
+    }
+
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let min_sep = (win_sec * 0.75).max(2.0);
+    let mut selected: Vec<f64> = Vec::with_capacity(max_windows);
+    for (center, score) in &scored {
+        if *score <= 1e-6 {
+            break;
+        }
+        if selected.iter().all(|&prev| (prev - *center).abs() >= min_sep) {
+            selected.push(*center);
+            if selected.len() >= max_windows {
                 break;
             }
         }
     }
-    best
+
+    // Fallback to midpoint / 20% / 80% if signal was uniformly quiet
+    if selected.is_empty() {
+        let span = hi - lo;
+        for frac in [0.50, 0.20, 0.80] {
+            selected.push(lo + span * frac);
+            if selected.len() >= max_windows {
+                break;
+            }
+        }
+    }
+    selected
+}
+
+/// Fast high-pass transient activity proxy: RMS of first-order difference `x[i] - x[i-1]`,
+/// which suppresses low-frequency wind/rumble while peaking sharply on speech & music attacks.
+fn highpass_modulation_score(pcm: &[f32], center: isize, half_len: usize) -> f32 {
+    if pcm.len() < 4 || center < 0 {
+        return 0.0;
+    }
+    let start = (center - half_len as isize).max(1) as usize;
+    let end = ((center + half_len as isize) as usize).min(pcm.len());
+    if end <= start + 8 {
+        return 0.0;
+    }
+    // Stride by 2 samples for speed while preserving speech consonant band energy
+    let mut sum_sq = 0.0f32;
+    let mut count = 0u32;
+    let mut i = start;
+    while i < end {
+        let d = pcm[i] - pcm[i - 1];
+        sum_sq += d * d;
+        count += 1;
+        i += 2;
+    }
+    if count == 0 {
+        0.0
+    } else {
+        (sum_sq / count as f32).sqrt()
+    }
 }
 
 /// Core regularized band-limited GCC-PHAT on a specific window centered at `center_a_seconds`
@@ -104,6 +260,29 @@ pub fn gcc_phat_window(
     coarse_offset_seconds: f64,
     window_seconds: f64,
     search_radius_seconds: f64,
+) -> Option<GccPhatResult> {
+    gcc_phat_window_internal(
+        pcm_a,
+        pcm_b,
+        sample_rate,
+        center_a_seconds,
+        coarse_offset_seconds,
+        window_seconds,
+        search_radius_seconds,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gcc_phat_window_internal(
+    pcm_a: &[f32],
+    pcm_b: &[f32],
+    sample_rate: u32,
+    center_a_seconds: f64,
+    coarse_offset_seconds: f64,
+    window_seconds: f64,
+    search_radius_seconds: f64,
+    apply_agc: bool,
 ) -> Option<GccPhatResult> {
     let sr = sample_rate as f64;
     let half_win = ((window_seconds * 0.5) * sr).round() as isize;
@@ -140,8 +319,14 @@ pub fn gcc_phat_window(
     let mut buf_a = vec![Complex::new(0.0f32, 0.0f32); fft_len];
     let mut buf_b = vec![Complex::new(0.0f32, 0.0f32); fft_len];
 
-    fill_tapered_zero_mean(seg_a, &mut buf_a);
-    fill_tapered_zero_mean(seg_b, &mut buf_b);
+    if apply_agc {
+        let block_len = ((sample_rate as usize) / 5).max(128); // 200 ms AGC blocks
+        fill_agc_tapered_zero_mean(seg_a, block_len, &mut buf_a);
+        fill_agc_tapered_zero_mean(seg_b, block_len, &mut buf_b);
+    } else {
+        fill_tapered_zero_mean(seg_a, &mut buf_a);
+        fill_tapered_zero_mean(seg_b, &mut buf_b);
+    }
 
     let (fft_fwd, fft_inv) = plan_fft_pair(fft_len);
     let mut scratch = vec![
@@ -290,6 +475,44 @@ fn fill_tapered_zero_mean(src: &[f32], dst: &mut [Complex<f32>]) {
     }
 }
 
+/// First-order high-pass + per-block RMS AGC + `tanh` soft-limiter for bad/windy/clipped audio.
+fn fill_agc_tapered_zero_mean(src: &[f32], block_len: usize, dst: &mut [Complex<f32>]) {
+    let n = src.len();
+    if n < 2 {
+        return;
+    }
+    // High-pass pre-emphasis (y[i] = x[i] - 0.92 * x[i-1]) strips low-end wind & DJ sub-bass
+    let mut hp = Vec::with_capacity(n);
+    hp.push(0.0f32);
+    for i in 1..n {
+        hp.push(src[i] - 0.92 * src[i - 1]);
+    }
+
+    let taper = (n / 20).max(1);
+    for block_start in (0..n).step_by(block_len) {
+        let block_end = (block_start + block_len).min(n);
+        let blk = &hp[block_start..block_end];
+        let rms = (blk.iter().map(|&x| x * x).sum::<f32>() / blk.len() as f32).sqrt();
+        // Clamp gain so pure silence isn't amplified into loud noise
+        let gain = if rms > 1e-4 {
+            (0.25 / rms).clamp(0.1, 25.0)
+        } else {
+            0.0
+        };
+        for i in block_start..block_end {
+            let leveled = (hp[i] * gain).tanh();
+            let mut w = 1.0f32;
+            if i < taper {
+                w = 0.5 * (1.0 - (PI * i as f32 / taper as f32).cos());
+            } else if i >= n - taper {
+                let k = n - 1 - i;
+                w = 0.5 * (1.0 - (PI * k as f32 / taper as f32).cos());
+            }
+            dst[i] = Complex::new(leveled * w, 0.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,5 +551,38 @@ mod tests {
         assert!(err_ms < 0.5, "expected < 0.5 ms error, got {err_ms:.3} ms");
         assert!(res.z_score > 15.0, "low z_score {}", res.z_score);
         assert!(res.psr > 2.0, "low psr {}", res.psr);
+    }
+
+    #[test]
+    fn speech_active_window_picking_rescues_clip_buried_in_wind_and_silence() {
+        let sr = 8_000u32;
+        let dur_sec = 40usize;
+        let n = sr as usize * dur_sec;
+
+        // 85% silent / low-frequency wind rumble; clean speech burst ONLY at 13s..17s (~35% mark,
+        // avoiding fixed 20% = 8s, 50% = 20s, 80% = 32s windows!).
+        let speech = prng_audio(sr as usize * 4, 777);
+        let mut clip_a = vec![0.0f32; n];
+        let mut clip_b = vec![0.0f32; n];
+
+        // Add strong 40 Hz wind rumble everywhere in clip B
+        for (i, sample) in clip_b.iter_mut().enumerate() {
+            *sample = 0.6 * (2.0 * PI * 40.0 * i as f32 / sr as f32).sin();
+        }
+
+        let speech_start_a = 13 * sr as usize;
+        let offset_samples = (1.234 * sr as f64).round() as usize;
+        for (k, &s) in speech.iter().enumerate() {
+            clip_a[speech_start_a + k] += s * 0.8;
+            clip_b[speech_start_a - offset_samples + k] += s * 0.15; // quiet scratch mic
+        }
+
+        let res = fine_align_pair_with_options(&clip_a, &clip_b, sr, 1.30, 0.75, 3, true).unwrap();
+        let err_ms = (res.offset_seconds - 1.234).abs() * 1000.0;
+        assert!(
+            err_ms < 1.0,
+            "expected < 1.0 ms error on windy quiet clip, got {err_ms:.3} ms"
+        );
+        assert!(res.z_score > 12.0, "low z_score {}", res.z_score);
     }
 }

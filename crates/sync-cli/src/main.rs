@@ -10,7 +10,7 @@ use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, export_xmeml, parse_resolve_timeline_xml,
     AafExportOptions, FcpXmlExportOptions, FcpXmlTimelineMode, XmemlExportOptions,
 };
-use sync_model::{FrameRate, Project, TrackKind};
+use sync_model::{FrameRate, Project, SyncMode, TrackKind};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -48,6 +48,9 @@ enum Commands {
         /// Optional path to export a linked-media AAF plan JSON manifest.
         #[arg(long)]
         aaf_plan: Option<PathBuf>,
+        /// Optional path to export a real binary linked-media .aaf file (via scripts/aaf_exporter.py).
+        #[arg(long)]
+        aaf: Option<PathBuf>,
         /// Optional persistent disk cache directory.
         #[arg(long)]
         cache: Option<PathBuf>,
@@ -63,6 +66,9 @@ enum Commands {
         /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
         #[arg(long)]
         correct_drift: bool,
+        /// Enable Deep Bad-Audio Rescue mode (wider speech-active AGC windows + 4-band zero-phase reverb fallback).
+        #[arg(long)]
+        bad_audio: bool,
     },
     /// Import a Resolve-exported FCPXML or FCP7 XML timeline, sync its clips by audio, and write a synced timeline.
     Roundtrip {
@@ -78,6 +84,9 @@ enum Commands {
         /// Optional path to export a linked-media AAF plan JSON manifest.
         #[arg(long)]
         aaf_plan: Option<PathBuf>,
+        /// Optional path to export a real binary linked-media .aaf file (via scripts/aaf_exporter.py).
+        #[arg(long)]
+        aaf: Option<PathBuf>,
         /// Optional persistent disk cache directory.
         #[arg(long)]
         cache: Option<PathBuf>,
@@ -93,6 +102,9 @@ enum Commands {
         /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
         #[arg(long)]
         correct_drift: bool,
+        /// Enable Deep Bad-Audio Rescue mode (wider speech-active AGC windows + 4-band zero-phase reverb fallback).
+        #[arg(long)]
+        bad_audio: bool,
     },
     /// Bake a high-precision sinc-resampled drift-corrected 32-bit float WAV from a drifted source WAV.
     ConformDrift {
@@ -125,16 +137,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fps,
             project: project_out,
             aaf_plan,
+            aaf,
             cache: cache_dir,
             mute_scratch,
             multicam,
             xmeml,
             correct_drift,
+            bad_audio,
         } => {
             let timeline_fps = FrameRate::from_approx_fps(fps)
                 .ok_or_else(|| format!("Unsupported timeline frame rate: {fps}"))?;
             let decoder = HybridMediaDecoder::new(WavMediaDecoder);
             let mut project = Project::new(name, timeline_fps);
+            if bad_audio {
+                project.config.sync_mode = SyncMode::DeepBadAudio;
+            }
 
             for spec in cameras {
                 let (track_name, dir) = parse_track_spec(&spec);
@@ -166,6 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &out,
                 project_out.as_deref(),
                 aaf_plan.as_deref(),
+                aaf.as_deref(),
                 cache_dir.as_deref(),
                 multicam,
                 export_as_xmeml,
@@ -177,14 +195,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out,
             project: project_out,
             aaf_plan,
+            aaf,
             cache: cache_dir,
             mute_scratch,
             multicam,
             xmeml,
             correct_drift,
+            bad_audio,
         } => {
             let xml = std::fs::read_to_string(&input)?;
             let mut project = parse_resolve_timeline_xml(&xml)?;
+            if bad_audio {
+                project.config.sync_mode = SyncMode::DeepBadAudio;
+            }
             let decoder = HybridMediaDecoder::new(WavMediaDecoder);
 
             // Refresh accurate metadata & BLAKE3 content hashes from disk for every clip
@@ -221,6 +244,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &out,
                 project_out.as_deref(),
                 aaf_plan.as_deref(),
+                aaf.as_deref(),
                 cache_dir.as_deref(),
                 multicam,
                 export_as_xmeml,
@@ -275,6 +299,7 @@ fn run_sync_and_export(
     out_xml: &Path,
     project_out: Option<&Path>,
     aaf_plan_out: Option<&Path>,
+    aaf_binary_out: Option<&Path>,
     cache_dir: Option<&Path>,
     multicam: bool,
     export_as_xmeml: bool,
@@ -319,6 +344,33 @@ fn run_sync_and_export(
         plan.write_plan_json(aaf_path)?;
     }
 
+    if let Some(aaf_out) = aaf_binary_out {
+        let plan = build_aaf_export_plan(project, &AafExportOptions::default());
+        let tmp_plan = std::env::temp_dir().join(format!(
+            "resolvesync_cli_aaf_{}.json",
+            std::process::id()
+        ));
+        plan.write_plan_json(&tmp_plan)?;
+        let exporter_script = Path::new("scripts/aaf_exporter.py");
+        if !exporter_script.is_file() {
+            let _ = std::fs::remove_file(&tmp_plan);
+            return Err(
+                "scripts/aaf_exporter.py not found in current directory for --aaf export".into(),
+            );
+        }
+        let status = std::process::Command::new("python3")
+            .arg(exporter_script)
+            .arg("--plan")
+            .arg(&tmp_plan)
+            .arg("--out")
+            .arg(aaf_out)
+            .status()?;
+        let _ = std::fs::remove_file(&tmp_plan);
+        if !status.success() {
+            return Err(format!("aaf_exporter.py failed with status {status}").into());
+        }
+    }
+
     println!(
         "Synced {} clips ({} synced, {} unmatched, {} islands, {} drift warnings) in {} ms",
         project.clips.len(),
@@ -334,6 +386,9 @@ fn run_sync_and_export(
     }
     if let Some(a) = aaf_plan_out {
         println!("Wrote AAF Plan: {}", a.display());
+    }
+    if let Some(a) = aaf_binary_out {
+        println!("Wrote Linked-Media AAF: {}", a.display());
     }
     Ok(())
 }

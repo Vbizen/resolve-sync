@@ -42,11 +42,15 @@ jobs:
           cmake --build native/aaf-shim/build
           ctest --test-dir native/aaf-shim/build --output-on-failure
 
-      - name: Run DaVinci Resolve Studio Python bridge unit tests
-        run: python3 -m unittest scripts/test_resolve_bridge.py -v
+      - name: Run DaVinci Resolve Studio Python bridge & native binary AAF exporter unit tests
+        run: |
+          python3 -m pip install --no-deps --target /tmp/pyaaf2_ci pyaaf2==1.7.1
+          python3 -m unittest scripts/test_resolve_bridge.py -v
+          PYTHONPATH=/tmp/pyaaf2_ci python3 -m unittest scripts/test_aaf_exporter.py -v
 
   macos-universal-build:
     name: macOS Universal (arm64 + x86_64) Swift App Build
+    if: github.actor != 'dependabot[bot]'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

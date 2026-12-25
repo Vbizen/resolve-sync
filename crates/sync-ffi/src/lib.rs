@@ -13,7 +13,7 @@ use sync_interchange::{
 };
 use sync_model::{
     Clip, DriftWarning, FrameRate, MediaMetadata, Project, RationalTime, SyncConfidence,
-    SyncIsland, SyncStatus, Track, TrackId, TrackKind,
+    SyncIsland, SyncMode, SyncStatus, Track, TrackId, TrackKind,
 };
 use thiserror::Error;
 
@@ -114,6 +114,30 @@ pub enum FfiSyncConfidence {
     High,
     Medium,
     Low,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSyncMode {
+    Normal,
+    DeepBadAudio,
+}
+
+impl From<FfiSyncMode> for SyncMode {
+    fn from(m: FfiSyncMode) -> Self {
+        match m {
+            FfiSyncMode::Normal => SyncMode::Normal,
+            FfiSyncMode::DeepBadAudio => SyncMode::DeepBadAudio,
+        }
+    }
+}
+
+impl From<SyncMode> for FfiSyncMode {
+    fn from(m: SyncMode) -> Self {
+        match m {
+            SyncMode::Normal => FfiSyncMode::Normal,
+            SyncMode::DeepBadAudio => FfiSyncMode::DeepBadAudio,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -870,6 +894,16 @@ impl SyncSession {
         if !name.trim().is_empty() {
             guard.name = name;
         }
+    }
+
+    pub fn get_sync_mode(&self) -> FfiSyncMode {
+        let guard = self.project.lock().unwrap();
+        guard.config.sync_mode.into()
+    }
+
+    pub fn set_sync_mode(&self, mode: FfiSyncMode) {
+        let mut guard = self.project.lock().unwrap();
+        guard.config.sync_mode = mode.into();
     }
 
     pub fn rename_track(&self, track_id: u32, new_name: String) -> Result<(), FfiError> {

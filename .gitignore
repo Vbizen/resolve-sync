@@ -9,6 +9,7 @@ native/aaf-shim/build/
 macos/ResolveSync.xcodeproj/
 macos/build/
 macos/Frameworks/
+macos/Resources/aaf_vendor/
 dist/
 *.dmg
 *.xcworkspace/

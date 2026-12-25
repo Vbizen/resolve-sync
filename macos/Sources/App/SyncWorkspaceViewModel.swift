@@ -109,6 +109,11 @@ public final class SyncWorkspaceViewModel {
     public var renameTrackDraft: String = ""
     public var applyDriftCorrectionOnExport: Bool = true
     public var pushAsMulticamClip: Bool = false
+    public var syncMode: FfiSyncMode = .normal {
+        didSet {
+            session.setSyncMode(mode: syncMode)
+        }
+    }
     public var scrollToRequest: (id: UUID, seconds: Double)?
 
     public let audioEngine = MultiTrackAudioEngine()
@@ -117,6 +122,7 @@ public final class SyncWorkspaceViewModel {
     private var session: SyncSession
     private let decoder = AVFoundationMediaDecoder()
     private let resolveBridge = ResolveBridgeService()
+    private let aafExporter = AafExportService()
     private let cacheDirectory: String
     private var undoStack: [String] = []
     private var redoStack: [String] = []
@@ -1053,6 +1059,8 @@ public final class SyncWorkspaceViewModel {
         updateLiveSyncProgressText()
 
         let activeSession = session
+        let activeMode = syncMode
+        activeSession.setSyncMode(mode: activeMode)
         let activeDecoder = decoder
         let vmRef = WeakViewModelBox(self)
         let listener = ProgressForwarder { prog in
@@ -1063,8 +1071,8 @@ public final class SyncWorkspaceViewModel {
                     switch prog.phase {
                     case .ingesting: label = "Decoding & Fingerprinting"
                     case .indexing: label = "Matching Acoustic Landmarks"
-                    case .fineAligning: label = "Fine-Aligning (GCC-PHAT)"
-                    case .rescuing: label = "Rescuing Difficult Clips"
+                    case .fineAligning: label = activeMode == .deepBadAudio ? "Aligning (Deep Bad-Audio)" : "Fine-Aligning (GCC-PHAT)"
+                    case .rescuing: label = activeMode == .deepBadAudio ? "Rescuing Bad Audio (4-Band Zero-Phase)" : "Rescuing Difficult Clips"
                     case .solving: label = "Solving Global Timeline"
                     case .complete: label = "Complete"
                     }
@@ -1113,7 +1121,15 @@ public final class SyncWorkspaceViewModel {
                         let matchMs = metrics.indexMs + metrics.fineAlignMs + metrics.rescueMs
                         let matchStr = Self.formatDurationMs(matchMs)
                         let cacheNote = metrics.cacheHits > 0 ? " • \(metrics.cacheHits) cached" : ""
-                        vm.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(totalStr) (decode \(decodeStr), match \(matchStr)\(cacheNote))"
+                        let modeNote = activeMode == .deepBadAudio ? " • Bad-Audio Rescue" : ""
+                        vm.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(totalStr) (decode \(decodeStr), match \(matchStr)\(cacheNote)\(modeNote))"
+
+                        let lowConfCount = newSnapshot.clips.filter { clip in
+                            if case .synced(let confidence, _) = clip.status {
+                                return confidence == .low
+                            }
+                            return false
+                        }.count
 
                         if metrics.driftWarnings > 0 {
                             let suffix = vm.applyDriftCorrectionOnExport
@@ -1122,6 +1138,8 @@ public final class SyncWorkspaceViewModel {
                             vm.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift\(suffix)."
                         } else if metrics.unmatchedClips > 0 {
                             vm.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
+                        } else if lowConfCount > 0 {
+                            vm.statusBanner = "Spot-check \(lowConfCount) amber clip(s) rescued via bad-audio zero-phase mode."
                         } else {
                             vm.statusBanner = nil
                         }
@@ -1231,8 +1249,21 @@ public final class SyncWorkspaceViewModel {
 
     public func exportLinkedAaf(to url: URL) throws {
         guard ensureExportAllowed() else { return }
-        try session.exportLinkedAafToFile(outPath: url.path, includeVideo: true)
-        statusBanner = "Exported Linked-Media AAF to \(url.lastPathComponent)"
+        if session.hasAmwaAafSdk() {
+            try session.exportLinkedAafToFile(outPath: url.path, includeVideo: true)
+            statusBanner = "Exported Linked-Media AAF to \(url.lastPathComponent)"
+            return
+        }
+        let tmpPlan = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpPlan) }
+        try session.exportAafPlanToFile(outPath: tmpPlan.path, includeVideo: true)
+        let summary = try aafExporter.exportLinkedAaf(fromPlanFile: tmpPlan, to: url)
+        statusBanner = "Exported Linked-Media AAF (.aaf) to \(url.lastPathComponent) (\(summary.tracks) tracks, \(summary.clips) clips)"
+    }
+
+    public func reportStatusBanner(_ message: String?) {
+        statusBanner = message
     }
 
     // MARK: - Project Save / Save As / Open / Recent / Relink
@@ -1365,6 +1396,7 @@ public final class SyncWorkspaceViewModel {
         stopPlayback()
         session = nextSession
         snapshot = nextSession.snapshot()
+        syncMode = nextSession.getSyncMode()
         currentProjectURL = projectURL
         hasUnsavedChanges = false
         undoStack.removeAll()

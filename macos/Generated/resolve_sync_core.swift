@@ -688,6 +688,8 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
      */
     func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool) throws 
     
+    func getSyncMode()  -> FfiSyncMode
+    
     func getUiStateJson()  -> String?
     
     func hasAmwaAafSdk()  -> Bool
@@ -729,6 +731,8 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func setClipOffset(clipId: UInt32, offsetSeconds: Double) throws 
     
     func setProjectName(name: String) 
+    
+    func setSyncMode(mode: FfiSyncMode) 
     
     func setTimelineFps(fps: FfiFrameRate) 
     
@@ -928,6 +932,15 @@ open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, drop
 }
 }
     
+open func getSyncMode() -> FfiSyncMode  {
+    return try!  FfiConverterTypeFfiSyncMode_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_get_sync_mode(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func getUiStateJson() -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -1088,6 +1101,15 @@ open func setProjectName(name: String)  {try! rustCall() {
     uniffi_resolve_sync_core_fn_method_syncsession_set_project_name(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(name),uniffiCallStatus
+    )
+}
+}
+    
+open func setSyncMode(mode: FfiSyncMode)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_sync_mode(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiSyncMode_lower(mode),uniffiCallStatus
     )
 }
 }
@@ -2406,6 +2428,72 @@ public func FfiConverterTypeFfiSyncConfidence_lift(_ buf: RustBuffer) throws -> 
 
 
 
+public enum FfiSyncMode: Equatable, Hashable {
+    
+    case normal
+    case deepBadAudio
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiSyncMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiSyncMode: FfiConverterRustBuffer {
+    typealias SwiftType = FfiSyncMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiSyncMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .normal
+        
+        case 2: return .deepBadAudio
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiSyncMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .normal:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .deepBadAudio:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiSyncMode_lift(_ buf: RustBuffer) throws -> FfiSyncMode {
+    return try FfiConverterTypeFfiSyncMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiSyncMode_lower(_ value: FfiSyncMode) -> RustBuffer {
+    return FfiConverterTypeFfiSyncMode.lower(value)
+}
+
+
+
+
 public enum FfiSyncPhase: Equatable, Hashable {
     
     case ingesting
@@ -3368,6 +3456,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 57393) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_get_sync_mode() != 43946) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_get_ui_state_json() != 18463) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3414,6 +3505,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_project_name() != 49745) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_sync_mode() != 50155) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_timeline_fps() != 54675) {

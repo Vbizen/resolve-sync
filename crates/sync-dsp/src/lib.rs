@@ -2,6 +2,7 @@ pub mod drift;
 pub mod envelope;
 pub mod fingerprint;
 pub mod gcc_phat;
+pub mod multiband;
 pub mod resample;
 
 pub use drift::{correct_drift_pcm, measure_clock_drift, DriftMeasurement};
@@ -10,5 +11,8 @@ pub use fingerprint::{
     extract_fingerprint, CandidatePair, ClipFingerprint, FingerprintIndex, Landmark, FP_FFT_SIZE,
     FP_HOP_SIZE,
 };
-pub use gcc_phat::{fine_align_pair, gcc_phat_window, GccPhatResult};
+pub use gcc_phat::{
+    fine_align_pair, fine_align_pair_with_options, gcc_phat_window, GccPhatResult,
+};
+pub use multiband::{align_multiband_envelope, MultiBandResult};
 pub use resample::{mixdown_and_resample, resample_mono};

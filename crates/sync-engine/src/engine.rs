@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use sync_cache::{CacheError, DiskCache, WaveformMipmaps};
 use sync_dsp::{
-    extract_fingerprint, find_envelope_offsets, fine_align_pair, measure_clock_drift,
-    ClipFingerprint, FingerprintIndex, PrecomputedEnvelope,
+    align_multiband_envelope, extract_fingerprint, find_envelope_offsets,
+    fine_align_pair_with_options, measure_clock_drift, ClipFingerprint, FingerprintIndex,
+    PrecomputedEnvelope,
 };
-use sync_model::{Project, SyncStatus};
+use sync_model::{Project, SyncMode, SyncStatus};
 use sync_solver::{solve_global_timeline, MatchEdge};
 use thiserror::Error;
 
@@ -271,7 +272,7 @@ impl SyncEngine {
             total: 1,
         });
 
-        // Stage 2: Parallel Band-Limited GCC-PHAT fine alignment + long-clip drift check
+        // Stage 2: Parallel Band-Limited GCC-PHAT fine alignment (+ zero-phase fallback in DeepBadAudio) + clock drift check
         let t2 = Instant::now();
         let total_cands = candidates.len();
         let align_done = AtomicUsize::new(0);
@@ -282,20 +283,32 @@ impl SyncEngine {
         });
 
         let cfg = &project.config;
+        let is_deep = cfg.sync_mode == SyncMode::DeepBadAudio;
         let fine_results: Result<Vec<Option<MatchEdge>>, SyncError> = candidates
             .par_iter()
             .map(|cand| {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(SyncError::Cancelled);
                 }
-                let edge = verify_pair_gcc(
+                let mut edge = verify_pair_gcc(
                     &pcms,
                     cand.clip_a,
                     cand.clip_b,
                     cand.coarse_offset_seconds,
                     sr,
                     cfg,
+                    is_deep,
                 );
+                if edge.is_none() && is_deep {
+                    edge = verify_pair_multiband(
+                        &pcms,
+                        cand.clip_a,
+                        cand.clip_b,
+                        cand.coarse_offset_seconds,
+                        sr,
+                        cfg,
+                    );
+                }
                 let done = align_done.fetch_add(1, Ordering::Relaxed) + 1;
                 on_progress(SyncProgress {
                     phase: SyncPhase::FineAligning,
@@ -319,107 +332,150 @@ impl SyncEngine {
         );
         let mut solve_ms = t_solve1.elapsed().as_millis();
 
-        // Pass 2: Spectral-Flux Onset-Envelope Rescue for unmatched clips & small detached islands
+        // Pass 2: Spectral-Flux Onset-Envelope + Soft-AGC Rescue (+ 4-Band Zero-Phase in DeepBadAudio)
+        // for unmatched clips, small detached islands, and zero-island bad-audio shoots.
         let t_rescue = Instant::now();
         let mut rescued_edges = 0usize;
 
-        if !solved.islands.is_empty() && !cancel.load(Ordering::Relaxed) {
-            // Select up to 2 longest non-silent anchor clips per island (prioritize largest islands)
-            let mut island_order: Vec<usize> = (0..solved.islands.len()).collect();
-            island_order.sort_by(|&a, &b| {
-                solved.islands[b]
-                    .clip_ids
-                    .len()
-                    .cmp(&solved.islands[a].clip_ids.len())
-            });
-            island_order.truncate(8);
+        let allow_bootstrap_rescue = solved.islands.is_empty()
+            && project.clips.len() >= 2
+            && (is_deep || project.clips.len() <= 64);
 
-            let mut island_anchors: Vec<(usize /*island_idx*/, Vec<usize> /*clip_indices*/)> =
-                Vec::new();
-            for isl_idx in island_order {
-                let isl = &solved.islands[isl_idx];
-                let mut members: Vec<usize> = isl
-                    .clip_ids
-                    .iter()
-                    .map(|c| c.0 as usize)
-                    .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
-                    .collect();
-                members.sort_by(|&a, &b| {
-                    project.clips[b]
-                        .media
-                        .duration_seconds
-                        .total_cmp(&project.clips[a].media.duration_seconds)
-                });
-                members.truncate(2);
-                if !members.is_empty() {
-                    island_anchors.push((isl_idx, members));
-                }
-            }
-
-            // Rescue targets:
-            // 1) All currently Unmatched clips (that actually have decoded audio)
-            // 2) Up to 2 longest clips from any small island (size <= 6) tested against larger islands
+        if (!solved.islands.is_empty() || allow_bootstrap_rescue)
+            && !cancel.load(Ordering::Relaxed)
+        {
             let mut rescue_jobs: Vec<(usize /*ref_clip*/, usize /*query_clip*/)> = Vec::new();
             let mut existing_pairs: HashSet<(usize, usize)> = verified_edges
                 .iter()
                 .map(|e| (e.a.min(e.b), e.a.max(e.b)))
                 .collect();
 
-            // Unmatched clips vs anchors of top islands
-            for p in &solved.placements {
-                if matches!(p.status, SyncStatus::Unmatched) {
-                    let q = p.clip_index;
-                    if fingerprints[q].onset_envelope.is_empty() {
-                        continue;
+            if !solved.islands.is_empty() {
+                // Select up to 2 longest non-silent anchor clips per island (prioritize largest islands)
+                let mut island_order: Vec<usize> = (0..solved.islands.len()).collect();
+                island_order.sort_by(|&a, &b| {
+                    solved.islands[b]
+                        .clip_ids
+                        .len()
+                        .cmp(&solved.islands[a].clip_ids.len())
+                });
+                island_order.truncate(if is_deep { 12 } else { 8 });
+
+                let mut island_anchors: Vec<(usize /*island_idx*/, Vec<usize> /*clip_indices*/)> =
+                    Vec::new();
+                for isl_idx in island_order {
+                    let isl = &solved.islands[isl_idx];
+                    let mut members: Vec<usize> = isl
+                        .clip_ids
+                        .iter()
+                        .map(|c| c.0 as usize)
+                        .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
+                        .collect();
+                    members.sort_by(|&a, &b| {
+                        project.clips[b]
+                            .media
+                            .duration_seconds
+                            .total_cmp(&project.clips[a].media.duration_seconds)
+                    });
+                    members.truncate(if is_deep { 3 } else { 2 });
+                    if !members.is_empty() {
+                        island_anchors.push((isl_idx, members));
                     }
-                    for (_, anchors) in &island_anchors {
-                        for &anchor in anchors {
-                            if project.clips[anchor].track_id == project.clips[q].track_id {
-                                continue;
-                            }
-                            let key = (anchor.min(q), anchor.max(q));
-                            if existing_pairs.insert(key) {
-                                rescue_jobs.push((anchor, q));
+                }
+
+                // 1) All currently Unmatched clips (that actually have decoded audio) vs top island anchors
+                for p in &solved.placements {
+                    if matches!(p.status, SyncStatus::Unmatched) {
+                        let q = p.clip_index;
+                        if fingerprints[q].onset_envelope.is_empty() {
+                            continue;
+                        }
+                        for (_, anchors) in &island_anchors {
+                            for &anchor in anchors {
+                                if project.clips[anchor].track_id == project.clips[q].track_id {
+                                    continue;
+                                }
+                                let key = (anchor.min(q), anchor.max(q));
+                                if existing_pairs.insert(key) {
+                                    rescue_jobs.push((anchor, q));
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Small detached islands vs anchors of larger islands
-            for (small_idx, small_isl) in solved.islands.iter().enumerate() {
-                if small_isl.clip_ids.len() > 6 {
-                    continue;
-                }
-                let mut small_reps: Vec<usize> = small_isl
-                    .clip_ids
-                    .iter()
-                    .map(|c| c.0 as usize)
-                    .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
-                    .collect();
-                small_reps.sort_by(|&a, &b| {
-                    project.clips[b]
-                        .media
-                        .duration_seconds
-                        .total_cmp(&project.clips[a].media.duration_seconds)
-                });
-                small_reps.truncate(2);
-
-                for &(other_idx, ref other_anchors) in &island_anchors {
-                    if other_idx == small_idx
-                        || solved.islands[other_idx].clip_ids.len() < small_isl.clip_ids.len()
-                    {
+                // 2) Small detached islands vs anchors of larger islands
+                for (small_idx, small_isl) in solved.islands.iter().enumerate() {
+                    if small_isl.clip_ids.len() > 6 {
                         continue;
                     }
-                    for &rep in &small_reps {
-                        for &anchor in other_anchors {
-                            if project.clips[anchor].track_id == project.clips[rep].track_id {
-                                continue;
+                    let mut small_reps: Vec<usize> = small_isl
+                        .clip_ids
+                        .iter()
+                        .map(|c| c.0 as usize)
+                        .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
+                        .collect();
+                    small_reps.sort_by(|&a, &b| {
+                        project.clips[b]
+                            .media
+                            .duration_seconds
+                            .total_cmp(&project.clips[a].media.duration_seconds)
+                    });
+                    small_reps.truncate(2);
+
+                    for &(other_idx, ref other_anchors) in &island_anchors {
+                        if other_idx == small_idx
+                            || solved.islands[other_idx].clip_ids.len() < small_isl.clip_ids.len()
+                        {
+                            continue;
+                        }
+                        for &rep in &small_reps {
+                            for &anchor in other_anchors {
+                                if project.clips[anchor].track_id == project.clips[rep].track_id {
+                                    continue;
+                                }
+                                let key = (anchor.min(rep), anchor.max(rep));
+                                if existing_pairs.insert(key) {
+                                    rescue_jobs.push((anchor, rep));
+                                }
                             }
-                            let key = (anchor.min(rep), anchor.max(rep));
-                            if existing_pairs.insert(key) {
-                                rescue_jobs.push((anchor, rep));
-                            }
+                        }
+                    }
+                }
+            } else {
+                // Zero-island bootstrap rescue: when heavy reverb or bad scratch audio prevented
+                // Stage 1 landmarks from forming any islands, pick the longest clips on each track
+                // as provisional anchors and pair all cross-track audio clips against them.
+                let mut by_track: HashMap<u32, Vec<usize>> = HashMap::new();
+                for (i, clip) in project.clips.iter().enumerate() {
+                    if !fingerprints[i].onset_envelope.is_empty() {
+                        by_track.entry(clip.track_id.0).or_default().push(i);
+                    }
+                }
+                let mut provisional_anchors: Vec<usize> = Vec::new();
+                let mut track_keys: Vec<u32> = by_track.keys().copied().collect();
+                track_keys.sort_unstable();
+                for tid in track_keys.into_iter().take(16) {
+                    if let Some(indices) = by_track.get_mut(&tid) {
+                        indices.sort_by(|&a, &b| {
+                            project.clips[b]
+                                .media
+                                .duration_seconds
+                                .total_cmp(&project.clips[a].media.duration_seconds)
+                        });
+                        provisional_anchors.extend(indices.iter().take(2).copied());
+                    }
+                }
+                for &anchor in &provisional_anchors {
+                    for q in 0..project.clips.len() {
+                        if fingerprints[q].onset_envelope.is_empty()
+                            || project.clips[anchor].track_id == project.clips[q].track_id
+                        {
+                            continue;
+                        }
+                        let key = (anchor.min(q), anchor.max(q));
+                        if existing_pairs.insert(key) {
+                            rescue_jobs.push((anchor, q));
                         }
                     }
                 }
@@ -457,6 +513,8 @@ impl SyncEngine {
                     })
                     .collect();
 
+                let top_k = if is_deep { 5 } else { 2 };
+                let clips_ref = &project.clips;
                 let rescue_results: Result<Vec<Option<MatchEdge>>, SyncError> = rescue_jobs
                     .par_iter()
                     .map(|&(ref_idx, q_idx)| {
@@ -469,23 +527,55 @@ impl SyncEngine {
                         let fft_len = (env_ref.len() + env_q.len()).next_power_of_two();
                         let coarse_hits =
                             if let Some(pre) = precomputed_map.get(&(ref_idx, fft_len)) {
-                                pre.find_offsets(env_q, fr, 2)
+                                pre.find_offsets(env_q, fr, top_k)
                             } else {
-                                find_envelope_offsets(env_ref, env_q, fr, 2)
+                                find_envelope_offsets(env_ref, env_q, fr, top_k)
                             };
-                        let mut found = None;
+
+                        let ts_ref = clips_ref[ref_idx].media.creation_timestamp_unix;
+                        let ts_q = clips_ref[q_idx].media.creation_timestamp_unix;
+
+                        let mut best_edge: Option<(f64, MatchEdge)> = None;
                         for hit in coarse_hits {
                             // hit.coarse_offset_seconds = T_q - T_ref
-                            if let Some(edge) = verify_pair_gcc(
+                            let mut candidate_edge = verify_pair_gcc(
                                 &pcms,
                                 ref_idx,
                                 q_idx,
                                 hit.coarse_offset_seconds,
                                 sr,
                                 cfg,
-                            ) {
-                                found = Some(edge);
-                                break;
+                                true,
+                            );
+                            if candidate_edge.is_none() && is_deep {
+                                candidate_edge = verify_pair_multiband(
+                                    &pcms,
+                                    ref_idx,
+                                    q_idx,
+                                    hit.coarse_offset_seconds,
+                                    sr,
+                                    cfg,
+                                );
+                            }
+
+                            if let Some(edge) = candidate_edge {
+                                let score =
+                                    score_edge_with_timestamp(&edge, ts_ref, ts_q);
+                                let replace = match best_edge {
+                                    None => true,
+                                    Some((prev_score, _)) => score > prev_score,
+                                };
+                                if replace {
+                                    best_edge = Some((score, edge));
+                                }
+                                // Early exit if we already have an unmistakable GCC-PHAT lock
+                                // AND there is no creation-timestamp tie to disambiguate.
+                                if edge.z_score >= 22.0
+                                    && edge.psr >= 2.4
+                                    && (ts_ref.is_none() || ts_q.is_none())
+                                {
+                                    break;
+                                }
                             }
                         }
                         let done = rescue_done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -494,7 +584,7 @@ impl SyncEngine {
                             completed: done,
                             total: total_rescue,
                         });
-                        Ok(found)
+                        Ok(best_edge.map(|(_, e)| e))
                     })
                     .collect();
 
@@ -576,7 +666,83 @@ impl SyncEngine {
     }
 }
 
+/// Score a candidate verified edge, applying a chronological creation-timestamp tie-breaker
+/// when both clips carry valid wall-clock timestamps (helps disambiguate repeating DJ beats
+/// or chorus loops without ever hard-rejecting cameras with drifted/unset clocks).
+fn score_edge_with_timestamp(
+    edge: &MatchEdge,
+    ts_a: Option<i64>,
+    ts_b: Option<i64>,
+) -> f64 {
+    let base = (edge.z_score as f64) * (edge.psr as f64).clamp(1.0, 4.0);
+    if let (Some(ta), Some(tb)) = (ts_a, ts_b) {
+        let expected_offset = (tb - ta) as f64;
+        let err = (edge.offset_seconds - expected_offset).abs();
+        // Smooth proximity boost up to +35% for matching wall-clock timestamps:
+        // favors the closer timestamp on repeating loops/choruses while never hard-rejecting
+        // cameras whose clocks are drifted or in a different timezone.
+        let bonus = 0.35 / (1.0 + err / 15.0);
+        return base * (1.0 + bonus);
+    }
+    base
+}
+
 fn verify_pair_gcc(
+    pcms: &[Arc<Vec<f32>>],
+    a: usize,
+    b: usize,
+    coarse_offset_seconds: f64,
+    sr: u32,
+    cfg: &sync_model::SyncConfig,
+    use_agc_fallback: bool,
+) -> Option<MatchEdge> {
+    if pcms[a].is_empty() || pcms[b].is_empty() {
+        return None;
+    }
+    let (search_radius, max_windows) = match cfg.sync_mode {
+        SyncMode::Normal => (0.75, 3),
+        SyncMode::DeepBadAudio => (1.25, 5),
+    };
+    let aligned = fine_align_pair_with_options(
+        &pcms[a],
+        &pcms[b],
+        sr,
+        coarse_offset_seconds,
+        search_radius,
+        max_windows,
+        use_agc_fallback,
+    )?;
+    let min_z = cfg.effective_min_zscore();
+    let min_psr = cfg.effective_min_psr();
+    if aligned.z_score < min_z || aligned.psr < min_psr {
+        return None;
+    }
+    let drift = measure_clock_drift(
+        &pcms[a],
+        &pcms[b],
+        sr,
+        aligned.offset_seconds,
+        cfg.min_drift_overlap_seconds,
+        min_z * 1.05,
+    );
+    Some(MatchEdge {
+        a,
+        b,
+        offset_seconds: aligned.offset_seconds,
+        z_score: aligned.z_score,
+        psr: aligned.psr,
+        drift,
+    })
+}
+
+/// Zero-phase 4-band energy envelope fallback for severe room reverb, distant camera scratch mics,
+/// or phase-scrambled wireless feeds where phase-based GCC-PHAT misses.
+///
+/// Invoked only in `SyncMode::DeepBadAudio` so `Normal` mode maintains 0% false positives on
+/// unrelated B-roll. Caps reported Z-score below `13.0` so the solver always classifies zero-phase
+/// rescued clips as `SyncConfidence::Low` (amber spot-check indicator) and lets any high-confidence
+/// GCC-PHAT lock win precedence in the global graph.
+fn verify_pair_multiband(
     pcms: &[Arc<Vec<f32>>],
     a: usize,
     b: usize,
@@ -587,25 +753,19 @@ fn verify_pair_gcc(
     if pcms[a].is_empty() || pcms[b].is_empty() {
         return None;
     }
-    let aligned = fine_align_pair(&pcms[a], &pcms[b], sr, coarse_offset_seconds, 0.75)?;
-    if aligned.z_score < cfg.min_gcc_zscore || aligned.psr < cfg.min_gcc_psr {
+    let mb = align_multiband_envelope(&pcms[a], &pcms[b], sr, coarse_offset_seconds, 1.5)?;
+    if mb.z_score < 6.8 || mb.psr < 1.45 {
         return None;
     }
-    let drift = measure_clock_drift(
-        &pcms[a],
-        &pcms[b],
-        sr,
-        aligned.offset_seconds,
-        cfg.min_drift_overlap_seconds,
-        cfg.min_gcc_zscore * 1.05,
-    );
+    let solver_min_z = cfg.effective_min_zscore();
+    let solver_min_psr = cfg.effective_min_psr();
     Some(MatchEdge {
         a,
         b,
-        offset_seconds: aligned.offset_seconds,
-        z_score: aligned.z_score,
-        psr: aligned.psr,
-        drift,
+        offset_seconds: mb.offset_seconds,
+        z_score: mb.z_score.clamp(solver_min_z + 0.15, 12.2),
+        psr: mb.psr.max(solver_min_psr + 0.02),
+        drift: None,
     })
 }
 

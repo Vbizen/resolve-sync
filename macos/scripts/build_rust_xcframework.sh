@@ -43,4 +43,9 @@ xcodebuild -create-xcframework \
     -headers "$HEADERS_DIR" \
     -output macos/Frameworks/ResolveSyncCore.xcframework
 
+echo "==> Bundling pure-Python pyaaf2==1.7.1 for native linked-media .aaf export..."
+rm -rf macos/Resources/aaf_vendor
+mkdir -p macos/Resources/aaf_vendor
+python3 -m pip install --no-deps --upgrade --target macos/Resources/aaf_vendor pyaaf2==1.7.1
+
 echo "==> Done! Run 'cd macos && xcodegen generate && open ResolveSync.xcodeproj'"

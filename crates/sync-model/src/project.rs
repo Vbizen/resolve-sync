@@ -125,6 +125,18 @@ pub struct SyncIsland {
     pub estimated_wall_time_unix: Option<i64>,
 }
 
+/// Audio alignment mode controlling how aggressively ResolveSync rescues noisy,
+/// windy, distant, or heavily reverberant scratch audio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SyncMode {
+    /// Fast, precision-first sync (Landmarks -> Speech-Active GCC-PHAT -> Envelope Rescue).
+    #[default]
+    Normal,
+    /// Deeper bad-audio rescue: wider speech-active window search, soft-AGC leveling,
+    /// 4-band zero-phase energy envelope fallback, and relaxed verification thresholds.
+    DeepBadAudio,
+}
+
 /// Configurable parameters for the audio sync pipeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConfig {
@@ -150,6 +162,27 @@ pub struct SyncConfig {
     pub min_landmark_votes: u32,
     /// Tolerance for intra-track overlap checks (seconds).
     pub track_overlap_tolerance_seconds: f64,
+    /// Sync preset mode (`Normal` vs `DeepBadAudio`). Defaults to `Normal` for backward compatibility.
+    #[serde(default)]
+    pub sync_mode: SyncMode,
+}
+
+impl SyncConfig {
+    /// Effective minimum Z-score threshold accounting for `sync_mode`.
+    pub fn effective_min_zscore(&self) -> f32 {
+        match self.sync_mode {
+            SyncMode::Normal => self.min_gcc_zscore,
+            SyncMode::DeepBadAudio => self.min_gcc_zscore * 0.80,
+        }
+    }
+
+    /// Effective minimum PSR threshold accounting for `sync_mode`.
+    pub fn effective_min_psr(&self) -> f32 {
+        match self.sync_mode {
+            SyncMode::Normal => self.min_gcc_psr,
+            SyncMode::DeepBadAudio => self.min_gcc_psr * 0.90,
+        }
+    }
 }
 
 impl Default for SyncConfig {
@@ -166,6 +199,7 @@ impl Default for SyncConfig {
             max_candidates_per_clip: 10,
             min_landmark_votes: 3,
             track_overlap_tolerance_seconds: 0.15,
+            sync_mode: SyncMode::Normal,
         }
     }
 }

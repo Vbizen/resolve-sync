@@ -134,6 +134,12 @@ struct ResolveSyncApp: App {
                     .keyboardShortcut("r", modifiers: [.command])
                     .disabled(vm.isSyncing || vm.snapshot.clips.isEmpty)
 
+                Toggle("Deep Bad-Audio Rescue Mode", isOn: Binding(
+                    get: { vm.syncMode == .deepBadAudio },
+                    set: { vm.syncMode = $0 ? .deepBadAudio : .normal }
+                ))
+                .disabled(vm.isSyncing)
+
                 Divider()
 
                 Button("Zoom to Fit Timeline") { vm.zoomToFitTimeline() }
@@ -421,6 +427,16 @@ struct MainWorkspaceView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(vm.snapshot.clips.isEmpty || vm.isImporting)
+
+                Picker("Sync Mode", selection: $vm.syncMode) {
+                    Text("Normal").tag(FfiSyncMode.normal)
+                    Text("Bad Audio").tag(FfiSyncMode.deepBadAudio)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 148)
+                .help("Normal: fast sample-accurate sync. Bad Audio: speech-window AGC + 4-band zero-phase rescue for heavy reverb, wind, or distant camera mics.")
             }
 
             Spacer()
@@ -432,7 +448,7 @@ struct MainWorkspaceView: View {
                 Button("Export Native Multicam Clip (FCPXML v1.10)...") {
                     presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
                 }
-                Button("Export Linked-Media AAF...") {
+                Button("Export Linked-Media AAF (.aaf)...") {
                     presentExportAafPanel(vm: vm)
                 }
                 Divider()
@@ -1584,17 +1600,13 @@ private func presentConformWavPanel(vm: SyncWorkspaceViewModel, clip: FfiClip) {
 @MainActor
 private func presentExportAafPanel(vm: SyncWorkspaceViewModel) {
     let panel = NSSavePanel()
-    if vm.hasAmwaAafSdk {
-        panel.allowedContentTypes = [UTType(filenameExtension: "aaf") ?? .data]
-        panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.aaf"
-        if panel.runModal() == .OK, let url = panel.url {
-            try? vm.exportLinkedAaf(to: url)
-        }
-    } else {
-        panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = "\(vm.snapshot.name)_aaf_plan.json"
-        if panel.runModal() == .OK, let url = panel.url {
-            try? vm.exportAafPlan(to: url)
+    panel.allowedContentTypes = [UTType(filenameExtension: "aaf") ?? .data]
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.aaf"
+    if panel.runModal() == .OK, let url = panel.url {
+        do {
+            try vm.exportLinkedAaf(to: url)
+        } catch {
+            vm.reportStatusBanner("AAF export failed: \(error.localizedDescription)")
         }
     }
 }

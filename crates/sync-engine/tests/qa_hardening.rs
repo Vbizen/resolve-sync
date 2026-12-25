@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use sync_cache::{compute_bytes_hash, DiskCache};
 use sync_engine::{InMemoryDecoder, MediaDecoder, SyncEngine, SyncError};
-use sync_model::{FrameRate, MediaMetadata, Project, SyncStatus, TrackKind};
+use sync_model::{
+    FrameRate, MediaMetadata, Project, SyncConfidence, SyncMode, SyncStatus, TrackKind,
+};
 
 fn synth_speech_like(sr: u32, dur_sec: f64, seed: u64) -> Vec<f32> {
     let n = (sr as f64 * dur_sec) as usize;
@@ -323,4 +325,203 @@ fn conform_drifted_wav_eliminates_clock_drift_on_disk() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn deep_bad_audio_rescues_phase_scrambled_cathedral_reverb_and_marks_low_confidence() {
+    let sr = 8_000u32;
+    let total_sec = 32.0;
+    let n = (sr as f64 * total_sec) as usize;
+
+    // Synthesize rhythmic speech bursts (clear 4-band energy modulation)
+    let mut seed = 0xCAFE_BABEu64;
+    let mut next_u = || -> f32 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        ((seed >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0
+    };
+    let mut master = vec![0.0f32; n];
+    let mut cursor = 0usize;
+    while cursor < n {
+        let dur = ((next_u() * 0.5 + 0.5) * 0.30 * sr as f32) as usize + (sr as usize / 16);
+        let pause = ((next_u() * 0.5 + 0.5) * 0.25 * sr as f32) as usize + (sr as usize / 20);
+        let f1 = 420.0 + (next_u() * 0.5 + 0.5) * 850.0;
+        let f2 = 1350.0 + (next_u() * 0.5 + 0.5) * 1450.0;
+        let amp = 0.45 + (next_u() * 0.5 + 0.5) * 0.45;
+        let end = (cursor + dur).min(n);
+        for (k, sample) in master[cursor..end].iter_mut().enumerate() {
+            let t = k as f32 / sr as f32;
+            let win = (PI * k as f32 / dur.max(1) as f32).sin();
+            *sample = amp
+                * win
+                * (0.45 * (2.0 * PI * f1 * t).sin()
+                    + 0.35 * (2.0 * PI * f2 * t).sin()
+                    + 0.30 * next_u());
+        }
+        cursor = (end + pause).min(n);
+    }
+
+    // Distant camera scratch mic in a reverberant cathedral:
+    // Independent random-phase carrier modulated by the exact same multi-band speech envelope,
+    // smeared with exponential reverb reflections + room noise. Because sample-level waveform phase
+    // is completely decorrelated, GCC-PHAT cannot lock — 4-band zero-phase envelope rescue must lock it!
+    let true_offset_sec = 5.40;
+    let start_b = (true_offset_sec * sr as f64) as usize;
+    let len_b = (22.0 * sr as f64) as usize;
+    // Measure local RMS envelope of master on a 10 ms sliding window and modulate an independent carrier
+    let mut reverb = vec![0.0f32; len_b];
+    let mut env_smooth = 0.0f32;
+    let mut ph_a = 0.0f32;
+    let mut ph_b = 0.0f32;
+    for i in 0..len_b {
+        let abs_m = master[start_b + i].abs();
+        env_smooth = 0.94 * env_smooth + 0.06 * abs_m;
+        // Independent carrier phase/frequencies (zero phase coherence with master!)
+        ph_a += 2.0 * PI * 710.0 / sr as f32;
+        ph_b += 2.0 * PI * 1890.0 / sr as f32;
+        let diffused = env_smooth * (0.4 * ph_a.sin() + 0.35 * ph_b.sin() + 0.85 * next_u());
+        let tail = if i >= 160 { reverb[i - 160] * 0.32 } else { 0.0 };
+        reverb[i] = (diffused + tail + 0.03 * next_u()).clamp(-0.95, 0.95);
+    }
+
+    let mut p = Project::new("Cathedral Reverb QA", FrameRate::Fps23_976);
+    p.config.sync_mode = SyncMode::DeepBadAudio;
+    let t_rec = p.add_track("Lav Recorder", TrackKind::ExternalAudio);
+    let t_cam = p.add_track("Back-of-Church Cam", TrackKind::Camera);
+    let mut dec = InMemoryDecoder::new();
+
+    let m0 = mem_meta("mem://lav.wav", sr, &master, 10_000);
+    let m1 = mem_meta("mem://reverb_cam.mov", sr, &reverb, 10_005);
+    p.add_clip(t_rec, "lav.wav", m0.clone(), compute_bytes_hash(b"lav_reverb"));
+    p.add_clip(
+        t_cam,
+        "reverb_cam.mov",
+        m1.clone(),
+        compute_bytes_hash(b"reverb_cam"),
+    );
+    dec.insert("mem://lav.wav", m0, master);
+    dec.insert("mem://reverb_cam.mov", m1, reverb);
+
+    let engine = SyncEngine::new(None);
+    let cancel = AtomicBool::new(false);
+    let metrics = engine.sync_project(&mut p, &dec, &cancel, |_| {}).unwrap();
+
+    assert_eq!(metrics.synced_clips, 2, "reverb clip should be rescued");
+    assert_eq!(metrics.unmatched_clips, 0);
+    let offset = p.clips[1].timeline_offset_seconds - p.clips[0].timeline_offset_seconds;
+    let err_ms = (offset - true_offset_sec).abs() * 1000.0;
+    assert!(
+        err_ms < 25.0,
+        "zero-phase reverb sync error too high: {err_ms:.1} ms (got {offset:.4}s vs {true_offset_sec:.4}s)"
+    );
+    // Zero-phase rescued clip must be flagged Low confidence (amber spot-check indicator)
+    assert!(
+        matches!(
+            p.clips[1].status,
+            SyncStatus::Synced {
+                confidence: SyncConfidence::Low,
+                ..
+            }
+        ),
+        "expected SyncConfidence::Low for zero-phase rescued clip, got {:?}",
+        p.clips[1].status
+    );
+}
+
+#[test]
+fn rescues_windy_quiet_scratch_mic_via_speech_active_windows_and_agc() {
+    let sr = 8_000u32;
+    let n_master = sr as usize * 30;
+    // Mostly quiet master with a clean speech burst in the middle (12s..17s)
+    let mut master = vec![0.0f32; n_master];
+    let speech = synth_speech_like(sr, 5.0, 9001);
+    master[12 * sr as usize..17 * sr as usize].copy_from_slice(&speech);
+
+    // Camera clip starts at +3.25s, has -24 dB quiet speech + loud <120 Hz outdoor wind gusts elsewhere
+    let true_offset_sec = 3.25;
+    let start_b = (true_offset_sec * sr as f64) as usize;
+    let len_b = sr as usize * 22;
+    let mut cam = vec![0.0f32; len_b];
+    for i in 0..len_b {
+        let t = i as f32 / sr as f32;
+        let wind = if !(8.5..14.0).contains(&t) {
+            0.70 * (2.0 * PI * 42.0 * t).sin() + 0.35 * (2.0 * PI * 75.0 * t).sin()
+        } else {
+            0.12 * (2.0 * PI * 50.0 * t).sin()
+        };
+        cam[i] = (master[start_b + i] * 0.06 + wind).clamp(-0.95, 0.95);
+    }
+
+    let mut p = Project::new("Windy Vows QA", FrameRate::Fps23_976);
+    let t_rec = p.add_track("Lapel", TrackKind::ExternalAudio);
+    let t_cam = p.add_track("Outdoor Cam", TrackKind::Camera);
+    let mut dec = InMemoryDecoder::new();
+
+    let m0 = mem_meta("mem://lapel.wav", sr, &master, 20_000);
+    let m1 = mem_meta("mem://windy.mov", sr, &cam, 20_003);
+    p.add_clip(t_rec, "lapel.wav", m0.clone(), compute_bytes_hash(b"lapel_wind"));
+    p.add_clip(t_cam, "windy.mov", m1.clone(), compute_bytes_hash(b"windy_cam"));
+    dec.insert("mem://lapel.wav", m0, master);
+    dec.insert("mem://windy.mov", m1, cam);
+
+    let engine = SyncEngine::new(None);
+    let cancel = AtomicBool::new(false);
+    let metrics = engine.sync_project(&mut p, &dec, &cancel, |_| {}).unwrap();
+
+    assert_eq!(metrics.synced_clips, 2, "windy quiet clip should sync cleanly");
+    let offset = p.clips[1].timeline_offset_seconds - p.clips[0].timeline_offset_seconds;
+    let err_ms = (offset - true_offset_sec).abs() * 1000.0;
+    assert!(err_ms < 2.0, "windy scratch mic sync error too high: {err_ms:.3} ms");
+}
+
+#[test]
+fn creation_timestamp_breaks_ties_on_repeating_audio_loops() {
+    let sr = 8_000u32;
+    // Build a 40s master containing an identical 10s audio phrase repeated at t=5s and t=25s
+    let phrase = synth_speech_like(sr, 10.0, 4242);
+    let mut master = vec![0.0f32; sr as usize * 40];
+    master[5 * sr as usize..15 * sr as usize].copy_from_slice(&phrase);
+    master[25 * sr as usize..35 * sr as usize].copy_from_slice(&phrase);
+
+    // Slightly noise-corrupted camera clip matching the SECOND occurrence (t=25s),
+    // with creation timestamp confirming +25s relative to master.
+    let mut seed = 12345u64;
+    let cam: Vec<f32> = phrase
+        .iter()
+        .map(|&x| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let n = ((seed >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0;
+            (x * 0.25 + 0.08 * n).clamp(-0.95, 0.95)
+        })
+        .collect();
+
+    let mut p = Project::new("Repeating Chorus QA", FrameRate::Fps24);
+    // Force Pass 2 rescue to evaluate both repeating occurrences (t=5s and t=25s) and tie-break via timestamp
+    p.config.min_landmark_votes = 9999;
+    let t_rec = p.add_track("DJ Board", TrackKind::ExternalAudio);
+    let t_cam = p.add_track("Dancefloor Cam", TrackKind::Camera);
+    let mut dec = InMemoryDecoder::new();
+
+    let m0 = mem_meta("mem://dj.wav", sr, &master, 30_000);
+    let m1 = mem_meta("mem://cam_repeat.mov", sr, &cam, 30_025);
+    p.add_clip(t_rec, "dj.wav", m0.clone(), compute_bytes_hash(b"dj_repeat"));
+    p.add_clip(
+        t_cam,
+        "cam_repeat.mov",
+        m1.clone(),
+        compute_bytes_hash(b"cam_repeat"),
+    );
+    dec.insert("mem://dj.wav", m0, master);
+    dec.insert("mem://cam_repeat.mov", m1, cam);
+
+    let engine = SyncEngine::new(None);
+    let cancel = AtomicBool::new(false);
+    let metrics = engine.sync_project(&mut p, &dec, &cancel, |_| {}).unwrap();
+
+    assert_eq!(metrics.synced_clips, 2);
+    let offset = p.clips[1].timeline_offset_seconds - p.clips[0].timeline_offset_seconds;
+    let err_ms = (offset - 25.0).abs() * 1000.0;
+    assert!(
+        err_ms < 5.0,
+        "expected timestamp tie-breaker to pick 25.0s occurrence, got {offset:.4}s (err {err_ms:.1} ms)"
+    );
 }

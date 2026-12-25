@@ -14,9 +14,9 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.3.0)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.4.0)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-whats-new-in-v030">What's New</a>
+  <a href="#-whats-new-in-v040">What's New</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-editor-workflow">Workflow</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -29,19 +29,19 @@
 
 <br/>
 
-<img src="docs/assets/hero-banner.svg" alt="ResolveSync v0.3 — 3-Zone DaVinci Resolve Multicam Workspace" width="100%" />
+<img src="docs/assets/hero-banner.svg" alt="ResolveSync — 3-Zone DaVinci Resolve Multicam Workspace" width="100%" />
 
 </div>
 
 ---
 
-## 🆕 What's New in v0.3.0 (Open-Source Launch)
+## 🆕 What's New in v0.4.0
 
-- **100% Free & Open Source (`GPL-3.0`)** — Unlimited clips, unlimited cameras, zero trial limits, zero subscriptions.
-- **DaVinci Resolve 3-Zone Workspace** — Full-width **`1×1` / `2×2` / `3×3` / `4×4` live multicam viewer**, unified transport bar (`Space` / `J-K-L` / stereo dB meter / Snap / Follow / `Shift+Z`), and scroll-locked **`Vn..V1` + `A1..Am`** Resolve track headers with Eye / `M` / `S` toggles, drag-resize heights, and right-click context menus.
-- **Crash-Free Rolling Playback Engine** — Real-time-safe CoreAudio audio mixer with 45s rolling window prep, poly-WAV (>2ch Zoom/MixPre) support, and smooth multicam playback without frame drops.
-- **Save & Reopen Projects (`.syncproj`)** — Full timeline, track heights, grid layout, and manual nudges persist across sessions, with Finder double-click support and 1-click **Offline Media Relink**.
-- **Built-In Auto-Updates (`Sparkle 2`)** — Native `ResolveSync → Check for Updates...` wired straight to public GitHub Releases.
+- **Bad-Audio Rescue Engine (`Normal` / `Bad Audio`)** — Smart speech-active window picking + soft-AGC leveling + **4-band zero-phase energy envelope correlation** rescues heavy cathedral reverb, outdoor wind gusts, distant camera scratch mics, and repeating DJ loops (using chronological creation-timestamp tie-breaking), flagging zero-phase rescues in amber for quick spot-checks.
+- **Native Binary Linked-Media `.AAF` Export Out of the Box** — Writes real SMPTE ST 377-1 `.aaf` files directly alongside **FCP7 XML (`.xml`)** and **FCPXML v1.10 (`.fcpxml`)** for DaVinci Resolve, Avid Media Composer, and Pro Tools — zero extra SDK setup required.
+- **Symphonia + Rubato Pure-Rust Audio Core** — Native pure-Rust multi-codec decoding (`MP4`/`MOV`/`MKV`/`WAV`/`FLAC`/`AAC`/`MP3`) + brick-wall FFT resampling & 128-tap Blackman-Harris sinc drift conform (~30% faster sync).
+- **Smooth MXF / MKV / MTS Preview Cache** — Automatic background lossless remux + Apple VideoToolbox hardware proxy caching for broadcast camera formats.
+- **100% Free & Open Source (`GPL-3.0`)** — Unlimited clips, unlimited cameras, `1×1`–`4×4` live multicam verify grid, `.syncproj` save/reopen, and Sparkle 2 auto-updates.
 
 ---
 
@@ -57,20 +57,20 @@ Drop a **root shoot folder** (auto-detects nested `Cam A`, `Cam B`, `Zoom` subfo
 </td>
 <td width="25%" valign="top">
 
-### 2. Fast Rust DSP Sync
-2-stage **STFT landmark + onset-envelope FFT + GCC-PHAT** aligns **unlimited** stop-start camera & recorder clips in seconds, handles silent/B-roll clips safely, and detects crystal **clock drift (ppm)**.
+### 2. Bulletproof Sync
+Switch between **Normal** (fast sample-accurate **STFT + Speech-Active GCC-PHAT**) and **Bad Audio** (soft-AGC + **4-band zero-phase reverb rescue**) for **unlimited** clips with automatic **clock drift (ppm)** detection.
 
 </td>
 <td width="25%" valign="top">
 
-### 3. Verify in 2×2–4×4
-Play back live with **Spacebar / J-K-L**, toggle per-track **Eye / M / S**, nudge clips ±1 frame (`⌥←/→`), lock anchors (`⌘L`), and save `.syncproj` anytime.
+### 3. Quick Verify
+Play back live in **`1×1`–`4×4`** with **Spacebar / J-K-L**, toggle per-track **Eye / M / S**, spot-check any amber rescued clips, nudge ±1 frame (`⌥←/→`), lock anchors (`⌘L`), and save `.syncproj`.
 
 </td>
 <td width="25%" valign="top">
 
-### 4. Export to Resolve
-Export **Native Multicam Clips (`⌥⌘E`)** with `-96dB` scratch muting and `<timeMap>` drift conform, **Stacked FCPXML**, **Linked-Media AAF**, or **Push directly to Resolve Studio**.
+### 4. Export XML & AAF
+Export **FCP7 XML (`.xml`)**, **Native Multicam FCPXML v1.10 (`.fcpxml`)** with `-96dB` scratch muting & `<timeMap>` drift conform, **Real Binary Linked-Media AAF (`.aaf`)**, or **Push directly to Resolve Studio**.
 
 </td>
 </tr>
@@ -82,7 +82,7 @@ Export **Native Multicam Clips (`⌥⌘E`)** with `-96dB` scratch muting and `<t
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 18–21+ (Free or Studio).
 
-1. Download **`ResolveSync-0.3.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download **`ResolveSync-0.4.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* Run in Terminal if macOS Gatekeeper warns:
    ```bash

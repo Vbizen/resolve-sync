@@ -64,6 +64,8 @@ pub fn solve_global_timeline(
     }
 
     // 1. Filter edges by Stage 2 confidence thresholds and distinct tracks
+    let min_z = config.effective_min_zscore();
+    let min_psr = config.effective_min_psr();
     let mut edges: Vec<MatchEdge> = raw_edges
         .iter()
         .copied()
@@ -72,8 +74,8 @@ pub fn solve_global_timeline(
                 && e.b < n
                 && e.a != e.b
                 && clips[e.a].track_id != clips[e.b].track_id
-                && e.z_score >= config.min_gcc_zscore
-                && e.psr >= config.min_gcc_psr
+                && e.z_score >= min_z
+                && e.psr >= min_psr
         })
         .collect();
 

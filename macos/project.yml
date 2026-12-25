@@ -16,8 +16,8 @@ settings:
     SWIFT_VERSION: "6.0"
     ARCHS: "arm64 x86_64"
     ONLY_ACTIVE_ARCH: NO
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "0.3.0"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "0.4.0"
     # Hardened Runtime is applied explicitly by package_dmg.sh when DEVELOPER_ID_APP
     # is configured so ad-hoc open-source builds can load embedded Sparkle.framework.
     ENABLE_HARDENED_RUNTIME: NO
@@ -31,6 +31,11 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Generated/resolve_sync_core.swift
       - path: ../scripts/resolve_bridge.py
+        buildPhase: resources
+      - path: ../scripts/aaf_exporter.py
+        buildPhase: resources
+      - path: Resources/aaf_vendor
+        type: folder
         buildPhase: resources
     settings:
       base:
