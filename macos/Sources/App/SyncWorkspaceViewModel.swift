@@ -779,7 +779,7 @@ public final class SyncWorkspaceViewModel {
                 if tr.kind == .camera {
                     try? fresh.setTrackMuteScratch(trackId: tid, muted: true)
                 }
-                for url in tr.fileURLs {
+                for url in tr.files {
                     _ = try fresh.addClipWithDecoder(trackId: tid, filePath: url.path, decoder: decoder)
                     clipCount += 1
                 }
@@ -797,7 +797,7 @@ public final class SyncWorkspaceViewModel {
             do {
                 let res = try await resolveBridge.detect()
                 if res.ok {
-                    let ver = res.resolveVersion ?? "Studio"
+                    let ver = res.version ?? "Studio"
                     let proj = res.projectName ?? "Active Project"
                     resolveStatusText = "Resolve \(ver) • \(proj)"
                 } else {
@@ -1628,17 +1628,12 @@ public final class SyncWorkspaceViewModel {
 
     // MARK: - License Management
 
-    public func activateLicense(key: String) {
+    public func activateLicenseKey(_ key: String) throws {
         guard let lm = licenseManager else {
-            statusBanner = "License storage unavailable."
-            return
+            throw FfiError.Io(message: "License storage unavailable.")
         }
-        do {
-            entitlement = try lm.activateKey(licenseKey: key)
-            statusBanner = "Perpetual license activated!"
-        } catch {
-            statusBanner = "License activation failed: \(error.localizedDescription)"
-        }
+        entitlement = try lm.activateKey(key: key.trimmingCharacters(in: .whitespacesAndNewlines))
+        statusBanner = "Perpetual license activated!"
     }
 
     public func deactivateLicense() {

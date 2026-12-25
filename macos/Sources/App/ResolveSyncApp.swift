@@ -1272,7 +1272,7 @@ private struct TrackHeaderRowView: View {
                 // Track Badge (V1 / A1)
                 Text(row.badge)
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundStyle(isDimmed ? .secondary : .white)
+                    .foregroundStyle(isDimmed ? Color.secondary : Color.white)
                     .frame(width: 26, height: 18)
                     .background(accent.opacity(isDimmed ? 0.20 : 0.45))
                     .clipShape(RoundedRectangle(cornerRadius: 3))
