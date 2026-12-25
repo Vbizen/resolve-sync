@@ -5,13 +5,32 @@ import SwiftUI
 
 private final class ProgressForwarder: ForeignProgressListener, @unchecked Sendable {
     private let handler: @Sendable (FfiSyncProgress) -> Void
+    private let lock = NSLock()
+    private var lastPhase: FfiSyncPhase?
+    private var lastEmitUptime: TimeInterval = 0
 
     init(handler: @escaping @Sendable (FfiSyncProgress) -> Void) {
         self.handler = handler
     }
 
     func onProgress(progress: FfiSyncProgress) {
-        handler(progress)
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldEmit: Bool
+        lock.lock()
+        let phaseChanged = lastPhase != progress.phase
+        let isTerminal = progress.completed >= progress.total
+        if phaseChanged || isTerminal || (now - lastEmitUptime) >= 0.05 {
+            lastPhase = progress.phase
+            lastEmitUptime = now
+            shouldEmit = true
+        } else {
+            shouldEmit = false
+        }
+        lock.unlock()
+
+        if shouldEmit {
+            handler(progress)
+        }
     }
 }
 
@@ -33,6 +52,7 @@ public final class SyncWorkspaceViewModel {
     public private(set) var isImporting: Bool = false
     public private(set) var progressText: String = "Ready"
     public private(set) var progressFraction: Double = 0.0
+    public private(set) var syncElapsedSeconds: Double = 0.0
     public private(set) var lastMetrics: FfiSyncMetrics?
     public private(set) var statusBanner: String?
     public private(set) var resolveStatusText: String = "Resolve: Checking..."
@@ -58,6 +78,11 @@ public final class SyncWorkspaceViewModel {
     private var undoStack: [TimelineEditAction] = []
     private var redoStack: [TimelineEditAction] = []
     private var pendingImportBatches: [(urls: [URL], defaultKind: FfiTrackKind)] = []
+    private var syncTimer: Timer?
+    private var syncStartDate: Date?
+    private var activeSyncPhaseLabel: String = "Starting sync..."
+    private var activeSyncCompleted: UInt32 = 0
+    private var activeSyncTotal: UInt32 = 0
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -238,40 +263,47 @@ public final class SyncWorkspaceViewModel {
         let path = url.path
         let fileName = url.lastPathComponent
 
-        Task.detached(priority: .userInitiated) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let imported = try SyncSession.importFcpxml(fcpxmlPath: path, cacheDir: cacheDir)
                 let initialSnap = imported.snapshot()
-                await MainActor.run { [weak self] in
-                    self?.progressText = "Probing \(initialSnap.clips.count) clip(s) from \(fileName)..."
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.progressText = "Probing \(initialSnap.clips.count) clip(s) from \(fileName)..."
+                    }
                 }
                 let refreshed = try imported.refreshImportedClips(decoder: activeDecoder)
                 let finalSnap = imported.snapshot()
 
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.session = imported
-                    self.snapshot = finalSnap
-                    self.mipmaps = [:]
-                    self.undoStack.removeAll()
-                    self.redoStack.removeAll()
-                    self.selectedClipId = nil
-                    self.playheadSeconds = 0.0
-                    self.isImporting = false
-                    self.progressText = "Ready"
-                    let missing = max(0, finalSnap.clips.count - Int(refreshed))
-                    if missing > 0 {
-                        self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed)/\(finalSnap.clips.count) clips probed, \(missing) offline/unreadable)."
-                    } else {
-                        self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed) clips) — click Sync!"
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.session = imported
+                        self.snapshot = finalSnap
+                        self.mipmaps = [:]
+                        self.undoStack.removeAll()
+                        self.redoStack.removeAll()
+                        self.selectedClipId = nil
+                        self.playheadSeconds = 0.0
+                        self.isImporting = false
+                        self.progressText = "Ready"
+                        let missing = max(0, finalSnap.clips.count - Int(refreshed))
+                        if missing > 0 {
+                            self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed)/\(finalSnap.clips.count) clips probed, \(missing) offline/unreadable)."
+                        } else {
+                            self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed) clips) — click Sync!"
+                        }
                     }
                 }
             } catch {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.isImporting = false
-                    self.progressText = "Ready"
-                    self.statusBanner = "Failed to import \(fileName): \(error.localizedDescription)"
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.isImporting = false
+                        self.progressText = "Ready"
+                        self.statusBanner = "Failed to import \(fileName): \(message)"
+                    }
                 }
             }
         }
@@ -289,16 +321,18 @@ public final class SyncWorkspaceViewModel {
         progressText = "Scanning media folders..."
         statusBanner = "Scanning dropped folders..."
 
-        Task.detached(priority: .userInitiated) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let trackGroups = Self.resolveImportGroups(urls: batch.urls, defaultKind: batch.defaultKind)
             let totalFiles = trackGroups.reduce(0) { $0 + $1.files.count }
 
             if totalFiles == 0 {
-                await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    self.progressText = "Ready"
-                    self.statusBanner = "No supported media found (MOV, MP4, M4V, MXF, WAV, MP3, AAC, M4A, AIFF, FLAC)."
-                    self.drainNextImportBatch()
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.progressText = "Ready"
+                        self.statusBanner = "No supported media found (MOV, MP4, M4V, MXF, WAV, MP3, AAC, M4A, AIFF, FLAC)."
+                        self.drainNextImportBatch()
+                    }
                 }
                 return
             }
@@ -315,8 +349,10 @@ public final class SyncWorkspaceViewModel {
                     processed += 1
                     let currentProcessed = processed
                     let fileName = file.lastPathComponent
-                    await MainActor.run { [weak self] in
-                        self?.progressText = "Importing \(currentProcessed)/\(totalFiles): \(fileName)"
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated {
+                            self?.progressText = "Importing \(currentProcessed)/\(totalFiles): \(fileName)"
+                        }
                     }
 
                     // Create track lazily on first readable clip or reuse existing track for this folder
@@ -356,8 +392,10 @@ public final class SyncWorkspaceViewModel {
                 }
 
                 let partialSnap = activeSession.snapshot()
-                await MainActor.run { [weak self] in
-                    self?.snapshot = partialSnap
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        self?.snapshot = partialSnap
+                    }
                 }
             }
 
@@ -367,49 +405,99 @@ public final class SyncWorkspaceViewModel {
             let finalSkipped = skippedCount
             let finalErr = firstError
 
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.snapshot = finalSnap
-                self.progressText = "Ready"
-                if finalAdded == 0 && finalSkipped > 0 {
-                    self.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
-                } else if finalSkipped > 0 {
-                    self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s) (\(finalSkipped) skipped)."
-                } else {
-                    self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)."
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.snapshot = finalSnap
+                    self.progressText = "Ready"
+                    if finalAdded == 0 && finalSkipped > 0 {
+                        self.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
+                    } else if finalSkipped > 0 {
+                        self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s) (\(finalSkipped) skipped)."
+                    } else {
+                        self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)."
+                    }
+                    self.drainNextImportBatch()
                 }
-                self.drainNextImportBatch()
             }
         }
+    }
+
+    private func startSyncTimer() {
+        syncTimer?.invalidate()
+        syncStartDate = Date()
+        syncElapsedSeconds = 0.0
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isSyncing, let start = self.syncStartDate else { return }
+                self.syncElapsedSeconds = Date().timeIntervalSince(start)
+                self.updateLiveSyncProgressText()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        syncTimer = timer
+    }
+
+    private func stopSyncTimer() {
+        syncTimer?.invalidate()
+        syncTimer = nil
+        syncStartDate = nil
+    }
+
+    private func updateLiveSyncProgressText() {
+        let elapsedStr = String(format: "%.1fs", syncElapsedSeconds)
+        if activeSyncTotal > 0 {
+            progressText = "\(activeSyncPhaseLabel) (\(activeSyncCompleted)/\(activeSyncTotal)) • \(elapsedStr)"
+        } else {
+            progressText = "\(activeSyncPhaseLabel) • \(elapsedStr)"
+        }
+    }
+
+    private static func formatDurationMs(_ ms: UInt64) -> String {
+        if ms < 1000 {
+            return "\(ms) ms"
+        }
+        return String(format: "%.2fs", Double(ms) / 1000.0)
     }
 
     public func runSync() {
         guard !isSyncing else { return }
         stopPlayback()
         isSyncing = true
-        progressText = "Starting sync..."
+        activeSyncPhaseLabel = "Decoding audio"
+        activeSyncCompleted = 0
+        activeSyncTotal = UInt32(snapshot.clips.count)
         progressFraction = 0.0
+        startSyncTimer()
+        updateLiveSyncProgressText()
 
         let activeSession = session
         let activeDecoder = decoder
         let listener = ProgressForwarder { [weak self] prog in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let label: String
-                switch prog.phase {
-                case .ingesting: label = "Decoding & Fingerprinting"
-                case .indexing: label = "Matching Acoustic Landmarks"
-                case .fineAligning: label = "Fine-Aligning (GCC-PHAT)"
-                case .rescuing: label = "Rescuing Difficult Clips"
-                case .solving: label = "Solving Global Timeline"
-                case .complete: label = "Complete"
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.isSyncing else { return }
+                    let label: String
+                    switch prog.phase {
+                    case .ingesting: label = "Decoding & Fingerprinting"
+                    case .indexing: label = "Matching Acoustic Landmarks"
+                    case .fineAligning: label = "Fine-Aligning (GCC-PHAT)"
+                    case .rescuing: label = "Rescuing Difficult Clips"
+                    case .solving: label = "Solving Global Timeline"
+                    case .complete: label = "Complete"
+                    }
+                    self.activeSyncPhaseLabel = label
+                    self.activeSyncCompleted = prog.completed
+                    self.activeSyncTotal = prog.total
+                    self.progressFraction = prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0
+                    self.updateLiveSyncProgressText()
                 }
-                self.progressText = "\(label) (\(prog.completed)/\(prog.total))"
-                self.progressFraction = prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0
             }
         }
 
-        Task.detached(priority: .userInitiated) {
+        // Run synchronously on a dedicated GCD OS thread — NEVER on Swift's cooperative pool —
+        // so Rust Rayon workers + AVFoundation track loading can never starve or deadlock.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
                 let metrics = try activeSession.runSync(decoder: activeDecoder, progress: listener)
                 let newSnapshot = activeSession.snapshot()
@@ -421,30 +509,46 @@ public final class SyncWorkspaceViewModel {
                 }
                 let finalMipmaps = loadedMipmaps
 
-                await MainActor.run {
-                    self.snapshot = newSnapshot
-                    self.mipmaps = finalMipmaps
-                    self.lastMetrics = metrics
-                    self.isSyncing = false
-                    self.progressFraction = 1.0
-                    self.undoStack.removeAll()
-                    self.redoStack.removeAll()
-                    self.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(metrics.totalMs) ms"
-                    if metrics.driftWarnings > 0 {
-                        let suffix = self.applyDriftCorrectionOnExport
-                            ? " (auto-conformed on export)"
-                            : ""
-                        self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift\(suffix)."
-                    } else if metrics.unmatchedClips > 0 {
-                        self.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
-                    } else {
-                        self.statusBanner = nil
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.stopSyncTimer()
+                        self.snapshot = newSnapshot
+                        self.mipmaps = finalMipmaps
+                        self.lastMetrics = metrics
+                        self.isSyncing = false
+                        self.progressFraction = 1.0
+                        self.undoStack.removeAll()
+                        self.redoStack.removeAll()
+
+                        let totalStr = Self.formatDurationMs(metrics.totalMs)
+                        let decodeStr = Self.formatDurationMs(metrics.ingestMs)
+                        let matchMs = metrics.indexMs + metrics.fineAlignMs + metrics.rescueMs
+                        let matchStr = Self.formatDurationMs(matchMs)
+                        let cacheNote = metrics.cacheHits > 0 ? " • \(metrics.cacheHits) cached" : ""
+                        self.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(totalStr) (decode \(decodeStr), match \(matchStr)\(cacheNote))"
+
+                        if metrics.driftWarnings > 0 {
+                            let suffix = self.applyDriftCorrectionOnExport
+                                ? " (auto-conformed on export)"
+                                : ""
+                            self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift\(suffix)."
+                        } else if metrics.unmatchedClips > 0 {
+                            self.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
+                        } else {
+                            self.statusBanner = nil
+                        }
                     }
                 }
             } catch {
-                await MainActor.run {
-                    self.isSyncing = false
-                    self.progressText = "Sync stopped: \(error.localizedDescription)"
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.stopSyncTimer()
+                        self.isSyncing = false
+                        self.progressText = "Sync stopped: \(message)"
+                    }
                 }
             }
         }

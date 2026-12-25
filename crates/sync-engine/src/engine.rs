@@ -1,12 +1,14 @@
 use crate::decoder::{DecodeError, MediaDecoder};
 use rayon::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use sync_cache::{CacheError, DiskCache, WaveformMipmaps};
 use sync_dsp::{
     extract_fingerprint, find_envelope_offsets, fine_align_pair, measure_clock_drift,
-    ClipFingerprint, FingerprintIndex,
+    ClipFingerprint, FingerprintIndex, PrecomputedEnvelope,
 };
 use sync_model::{Project, SyncStatus};
 use sync_solver::{solve_global_timeline, MatchEdge};
@@ -97,7 +99,8 @@ impl SyncEngine {
         let cache_misses = AtomicUsize::new(0);
         let ingest_done = AtomicUsize::new(0);
 
-        // Stage 0 & 1A: Parallel decode/cache load + waveform mipmap generation + fingerprinting
+        // Stage 0 & 1A: Deduplicate source files so trimmed subclips referencing the same
+        // media file are decoded & fingerprinted once, then run parallel decode/cache load.
         let t0 = Instant::now();
         on_progress(SyncProgress {
             phase: SyncPhase::Ingesting,
@@ -105,64 +108,139 @@ impl SyncEngine {
             total: n,
         });
 
-        let ingested: Result<Vec<(Vec<f32>, ClipFingerprint)>, SyncError> = project
-            .clips
-            .par_iter()
-            .map(|clip| {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(SyncError::Cancelled);
-                }
+        struct UniqueSource {
+            content_hash: String,
+            path: PathBuf,
+            clip_count: usize,
+        }
+        let mut unique_sources: Vec<UniqueSource> = Vec::new();
+        let mut hash_to_unique: HashMap<String, usize> = HashMap::new();
+        let mut clip_to_unique: Vec<usize> = Vec::with_capacity(n);
 
-                if let Some(cache) = &self.cache {
-                    if let (Ok(Some(pcm)), Ok(Some(fp_bytes))) = (
-                        cache.get_pcm(&clip.content_hash, sr),
-                        cache.get_fingerprint_blob(&clip.content_hash, sr),
-                    ) {
-                        if let Some(fp) = ClipFingerprint::from_bytes(&fp_bytes) {
-                            cache_hits.fetch_add(1, Ordering::Relaxed);
-                            let done = ingest_done.fetch_add(1, Ordering::Relaxed) + 1;
+        for clip in &project.clips {
+            if let Some(&u_idx) = hash_to_unique.get(&clip.content_hash) {
+                unique_sources[u_idx].clip_count += 1;
+                clip_to_unique.push(u_idx);
+            } else {
+                let u_idx = unique_sources.len();
+                hash_to_unique.insert(clip.content_hash.clone(), u_idx);
+                unique_sources.push(UniqueSource {
+                    content_hash: clip.content_hash.clone(),
+                    path: clip.media.path.clone(),
+                    clip_count: 1,
+                });
+                clip_to_unique.push(u_idx);
+            }
+        }
+
+        let first_decode_err: Mutex<Option<DecodeError>> = Mutex::new(None);
+        let decoded_audio_count = AtomicUsize::new(0);
+
+        let unique_ingested: Result<Vec<(Arc<Vec<f32>>, ClipFingerprint)>, SyncError> =
+            unique_sources
+                .par_iter()
+                .map(|src| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(SyncError::Cancelled);
+                    }
+
+                    if let Some(cache) = &self.cache {
+                        if let (Ok(Some(pcm)), Ok(Some(fp_bytes))) = (
+                            cache.get_pcm(&src.content_hash, sr),
+                            cache.get_fingerprint_blob(&src.content_hash, sr),
+                        ) {
+                            if let Some(fp) = ClipFingerprint::from_bytes(&fp_bytes) {
+                                cache_hits.fetch_add(src.clip_count, Ordering::Relaxed);
+                                if !pcm.is_empty() {
+                                    decoded_audio_count.fetch_add(1, Ordering::Relaxed);
+                                }
+                                let done =
+                                    ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
+                                        + src.clip_count;
+                                on_progress(SyncProgress {
+                                    phase: SyncPhase::Ingesting,
+                                    completed: done,
+                                    total: n,
+                                });
+                                return Ok((Arc::new(pcm), fp));
+                            }
+                        }
+                    }
+
+                    cache_misses.fetch_add(1, Ordering::Relaxed);
+                    if src.clip_count > 1 {
+                        cache_hits.fetch_add(src.clip_count - 1, Ordering::Relaxed);
+                    }
+
+                    let pcm = match decoder.decode_mono_pcm(&src.path, sr) {
+                        Ok(pcm) => pcm,
+                        Err(err) => {
+                            // Keep going if a single clip has no audio track (e.g. drone, still,
+                            // graphic, or offline B-roll); it will safely land as Unmatched.
+                            let mut slot = first_decode_err.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            let done = ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
+                                + src.clip_count;
                             on_progress(SyncProgress {
                                 phase: SyncPhase::Ingesting,
                                 completed: done,
                                 total: n,
                             });
-                            return Ok((pcm, fp));
+                            return Ok((Arc::new(Vec::new()), ClipFingerprint::empty(sr)));
+                        }
+                    };
+
+                    if !pcm.is_empty() {
+                        decoded_audio_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let fp = extract_fingerprint(&pcm, sr);
+
+                    if let Some(cache) = &self.cache {
+                        if !pcm.is_empty() {
+                            let mipmaps = WaveformMipmaps::build(sr, &pcm);
+                            let _ = cache.put_pcm(&src.content_hash, sr, &pcm);
+                            let _ = cache.put_mipmaps(&src.content_hash, &mipmaps);
+                            let _ =
+                                cache.put_fingerprint_blob(&src.content_hash, sr, &fp.to_bytes());
                         }
                     }
-                }
 
-                cache_misses.fetch_add(1, Ordering::Relaxed);
-                let pcm = decoder.decode_mono_pcm(&clip.media.path, sr)?;
-                let fp = extract_fingerprint(&pcm, sr);
+                    let done =
+                        ingest_done.fetch_add(src.clip_count, Ordering::Relaxed) + src.clip_count;
+                    on_progress(SyncProgress {
+                        phase: SyncPhase::Ingesting,
+                        completed: done,
+                        total: n,
+                    });
+                    Ok((Arc::new(pcm), fp))
+                })
+                .collect();
 
-                if let Some(cache) = &self.cache {
-                    let mipmaps = WaveformMipmaps::build(sr, &pcm);
-                    let _ = cache.put_pcm(&clip.content_hash, sr, &pcm);
-                    let _ = cache.put_mipmaps(&clip.content_hash, &mipmaps);
-                    let _ = cache.put_fingerprint_blob(&clip.content_hash, sr, &fp.to_bytes());
-                }
-
-                let done = ingest_done.fetch_add(1, Ordering::Relaxed) + 1;
-                on_progress(SyncProgress {
-                    phase: SyncPhase::Ingesting,
-                    completed: done,
-                    total: n,
-                });
-                Ok((pcm, fp))
-            })
-            .collect();
-
-        let ingested = ingested?;
+        let unique_ingested = unique_ingested?;
         let ingest_ms = t0.elapsed().as_millis();
 
         if cancel.load(Ordering::Relaxed) {
             return Err(SyncError::Cancelled);
         }
 
-        let (pcms, fingerprints): (Vec<Vec<f32>>, Vec<ClipFingerprint>) =
-            ingested.into_iter().unzip();
+        // If every single clip failed to decode audio, surface the underlying decode error clearly.
+        if decoded_audio_count.load(Ordering::Relaxed) == 0 {
+            if let Some(err) = first_decode_err.into_inner().unwrap() {
+                return Err(SyncError::Decode(err));
+            }
+        }
 
-        // Stage 1B: Build inverted landmark index with tight per-track stop-hash cap
+        let mut pcms: Vec<Arc<Vec<f32>>> = Vec::with_capacity(n);
+        let mut fingerprints: Vec<ClipFingerprint> = Vec::with_capacity(n);
+        for &u_idx in &clip_to_unique {
+            pcms.push(Arc::clone(&unique_ingested[u_idx].0));
+            fingerprints.push(unique_ingested[u_idx].1.clone());
+        }
+        drop(unique_ingested);
+
+        // Stage 1B: Build inverted landmark index with per-clip hum suppression & stop-hash cap
         let t1 = Instant::now();
         on_progress(SyncProgress {
             phase: SyncPhase::Indexing,
@@ -174,17 +252,24 @@ impl SyncEngine {
         let num_tracks = project.tracks.len().max(2);
         let max_postings = (num_tracks * 16).clamp(48, 140);
         let index = FingerprintIndex::build(&fingerprints, max_postings);
-        let candidates = index.find_candidates(
+        let candidates = index.find_candidates_cancellable(
             &fingerprints,
             &track_ids,
             project.config.min_landmark_votes,
             project.config.max_candidates_per_clip,
+            Some(cancel),
         );
         let index_ms = t1.elapsed().as_millis();
 
         if cancel.load(Ordering::Relaxed) {
             return Err(SyncError::Cancelled);
         }
+
+        on_progress(SyncProgress {
+            phase: SyncPhase::Indexing,
+            completed: 1,
+            total: 1,
+        });
 
         // Stage 2: Parallel Band-Limited GCC-PHAT fine alignment + long-clip drift check
         let t2 = Instant::now();
@@ -239,11 +324,26 @@ impl SyncEngine {
         let mut rescued_edges = 0usize;
 
         if !solved.islands.is_empty() && !cancel.load(Ordering::Relaxed) {
-            // Select up to 2 longest anchor clips per island (typically master audio recorders)
+            // Select up to 2 longest non-silent anchor clips per island (prioritize largest islands)
+            let mut island_order: Vec<usize> = (0..solved.islands.len()).collect();
+            island_order.sort_by(|&a, &b| {
+                solved.islands[b]
+                    .clip_ids
+                    .len()
+                    .cmp(&solved.islands[a].clip_ids.len())
+            });
+            island_order.truncate(8);
+
             let mut island_anchors: Vec<(usize /*island_idx*/, Vec<usize> /*clip_indices*/)> =
                 Vec::new();
-            for (isl_idx, isl) in solved.islands.iter().enumerate() {
-                let mut members: Vec<usize> = isl.clip_ids.iter().map(|c| c.0 as usize).collect();
+            for isl_idx in island_order {
+                let isl = &solved.islands[isl_idx];
+                let mut members: Vec<usize> = isl
+                    .clip_ids
+                    .iter()
+                    .map(|c| c.0 as usize)
+                    .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
+                    .collect();
                 members.sort_by(|&a, &b| {
                     project.clips[b]
                         .media
@@ -251,11 +351,13 @@ impl SyncEngine {
                         .total_cmp(&project.clips[a].media.duration_seconds)
                 });
                 members.truncate(2);
-                island_anchors.push((isl_idx, members));
+                if !members.is_empty() {
+                    island_anchors.push((isl_idx, members));
+                }
             }
 
             // Rescue targets:
-            // 1) All currently Unmatched clips
+            // 1) All currently Unmatched clips (that actually have decoded audio)
             // 2) Up to 2 longest clips from any small island (size <= 6) tested against larger islands
             let mut rescue_jobs: Vec<(usize /*ref_clip*/, usize /*query_clip*/)> = Vec::new();
             let mut existing_pairs: HashSet<(usize, usize)> = verified_edges
@@ -263,10 +365,13 @@ impl SyncEngine {
                 .map(|e| (e.a.min(e.b), e.a.max(e.b)))
                 .collect();
 
-            // Unmatched clips vs anchors of all islands
+            // Unmatched clips vs anchors of top islands
             for p in &solved.placements {
                 if matches!(p.status, SyncStatus::Unmatched) {
                     let q = p.clip_index;
+                    if fingerprints[q].onset_envelope.is_empty() {
+                        continue;
+                    }
                     for (_, anchors) in &island_anchors {
                         for &anchor in anchors {
                             if project.clips[anchor].track_id == project.clips[q].track_id {
@@ -286,14 +391,27 @@ impl SyncEngine {
                 if small_isl.clip_ids.len() > 6 {
                     continue;
                 }
-                let small_reps = &island_anchors[small_idx].1;
-                for (other_idx, other_isl) in solved.islands.iter().enumerate() {
-                    if other_idx == small_idx || other_isl.clip_ids.len() < small_isl.clip_ids.len()
+                let mut small_reps: Vec<usize> = small_isl
+                    .clip_ids
+                    .iter()
+                    .map(|c| c.0 as usize)
+                    .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
+                    .collect();
+                small_reps.sort_by(|&a, &b| {
+                    project.clips[b]
+                        .media
+                        .duration_seconds
+                        .total_cmp(&project.clips[a].media.duration_seconds)
+                });
+                small_reps.truncate(2);
+
+                for &(other_idx, ref other_anchors) in &island_anchors {
+                    if other_idx == small_idx
+                        || solved.islands[other_idx].clip_ids.len() < small_isl.clip_ids.len()
                     {
                         continue;
                     }
-                    let other_anchors = &island_anchors[other_idx].1;
-                    for &rep in small_reps {
+                    for &rep in &small_reps {
                         for &anchor in other_anchors {
                             if project.clips[anchor].track_id == project.clips[rep].track_id {
                                 continue;
@@ -308,22 +426,54 @@ impl SyncEngine {
             }
 
             if !rescue_jobs.is_empty() {
+                let total_rescue = rescue_jobs.len();
+                let rescue_done = AtomicUsize::new(0);
                 on_progress(SyncProgress {
                     phase: SyncPhase::Rescuing,
                     completed: 0,
-                    total: rescue_jobs.len(),
+                    total: total_rescue,
                 });
 
-                let new_edges: Vec<MatchEdge> = rescue_jobs
+                // Precompute forward FFT once per (anchor, fft_len) bucket so long 1-hour
+                // master recorders are not FFT'd over and over for every unmatched clip.
+                let mut needed_anchor_ffts: HashSet<(usize, usize)> = HashSet::new();
+                for &(ref_idx, q_idx) in &rescue_jobs {
+                    let n_ref = fingerprints[ref_idx].onset_envelope.len();
+                    let n_q = fingerprints[q_idx].onset_envelope.len();
+                    if n_ref > 0 && n_q > 0 {
+                        let fft_len = (n_ref + n_q).next_power_of_two();
+                        needed_anchor_ffts.insert((ref_idx, fft_len));
+                    }
+                }
+                let needed_vec: Vec<(usize, usize)> = needed_anchor_ffts.into_iter().collect();
+                let precomputed_map: HashMap<(usize, usize), PrecomputedEnvelope> = needed_vec
                     .par_iter()
-                    .filter_map(|&(ref_idx, q_idx)| {
+                    .filter_map(|&(ref_idx, fft_len)| {
                         if cancel.load(Ordering::Relaxed) {
                             return None;
+                        }
+                        PrecomputedEnvelope::new(&fingerprints[ref_idx].onset_envelope, fft_len)
+                            .map(|pre| ((ref_idx, fft_len), pre))
+                    })
+                    .collect();
+
+                let rescue_results: Result<Vec<Option<MatchEdge>>, SyncError> = rescue_jobs
+                    .par_iter()
+                    .map(|&(ref_idx, q_idx)| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(SyncError::Cancelled);
                         }
                         let env_ref = &fingerprints[ref_idx].onset_envelope;
                         let env_q = &fingerprints[q_idx].onset_envelope;
                         let fr = fingerprints[ref_idx].frame_rate_hz();
-                        let coarse_hits = find_envelope_offsets(env_ref, env_q, fr, 2);
+                        let fft_len = (env_ref.len() + env_q.len()).next_power_of_two();
+                        let coarse_hits =
+                            if let Some(pre) = precomputed_map.get(&(ref_idx, fft_len)) {
+                                pre.find_offsets(env_q, fr, 2)
+                            } else {
+                                find_envelope_offsets(env_ref, env_q, fr, 2)
+                            };
+                        let mut found = None;
                         for hit in coarse_hits {
                             // hit.coarse_offset_seconds = T_q - T_ref
                             if let Some(edge) = verify_pair_gcc(
@@ -334,12 +484,21 @@ impl SyncEngine {
                                 sr,
                                 cfg,
                             ) {
-                                return Some(edge);
+                                found = Some(edge);
+                                break;
                             }
                         }
-                        None
+                        let done = rescue_done.fetch_add(1, Ordering::Relaxed) + 1;
+                        on_progress(SyncProgress {
+                            phase: SyncPhase::Rescuing,
+                            completed: done,
+                            total: total_rescue,
+                        });
+                        Ok(found)
                     })
                     .collect();
+
+                let new_edges: Vec<MatchEdge> = rescue_results?.into_iter().flatten().collect();
 
                 rescued_edges = new_edges.len();
                 if !new_edges.is_empty() {
@@ -418,13 +577,16 @@ impl SyncEngine {
 }
 
 fn verify_pair_gcc(
-    pcms: &[Vec<f32>],
+    pcms: &[Arc<Vec<f32>>],
     a: usize,
     b: usize,
     coarse_offset_seconds: f64,
     sr: u32,
     cfg: &sync_model::SyncConfig,
 ) -> Option<MatchEdge> {
+    if pcms[a].is_empty() || pcms[b].is_empty() {
+        return None;
+    }
     let aligned = fine_align_pair(&pcms[a], &pcms[b], sr, coarse_offset_seconds, 0.75)?;
     if aligned.z_score < cfg.min_gcc_zscore || aligned.psr < cfg.min_gcc_psr {
         return None;
@@ -539,6 +701,89 @@ mod tests {
             .unwrap();
         assert_eq!(metrics2.cache_hits, 2);
         assert_eq!(metrics2.cache_misses, 0);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn tolerates_audioless_clips_and_deduplicates_shared_sources() {
+        let tmp =
+            std::env::temp_dir().join(format!("resolve_sync_audioless_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let sr = 48_000u32;
+        let n = (sr as f32 * 16.0) as usize;
+        let mut seed = 1337u64;
+        let master: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let white = ((seed >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0;
+                let env = (0.5 + 0.5 * (2.0 * PI * 2.7 * t).sin()).powf(2.0);
+                let tone = 0.4 * (2.0 * PI * (550.0 + 300.0 * (2.0 * PI * 0.9 * t).sin()) * t).sin();
+                (0.45 * white * env + 0.35 * tone).clamp(-0.95, 0.95)
+            })
+            .collect();
+
+        let path_rec = tmp.join("zoom.wav");
+        let path_cam = tmp.join("cam_a.wav");
+        let path_drone = tmp.join("drone_no_audio.mov");
+        write_test_wav(&path_rec, sr, &master[0..(14 * sr as usize)]);
+        write_test_wav(&path_cam, sr, &master[(1.5 * sr as f64) as usize..(13 * sr as usize)]);
+        std::fs::write(&path_drone, b"not a wav file").unwrap();
+
+        let decoder = WavMediaDecoder;
+        let engine = SyncEngine::new(None);
+        let mut project = Project::new("Mixed Shoot", FrameRate::Fps23_976);
+        let t_rec = project.add_track("Zoom", TrackKind::ExternalAudio);
+        let t_cam_a = project.add_track("Cam A", TrackKind::Camera);
+        let t_cam_b = project.add_track("Cam A Dup", TrackKind::Camera);
+        let t_drone = project.add_track("Drone", TrackKind::Camera);
+
+        let m_rec = decoder.probe(&path_rec).unwrap();
+        let m_cam = decoder.probe(&path_cam).unwrap();
+        let h_rec = compute_file_content_hash(&path_rec).unwrap();
+        let h_cam = compute_file_content_hash(&path_cam).unwrap();
+        let h_drone = compute_file_content_hash(&path_drone).unwrap();
+
+        project.add_clip(t_rec, "zoom.wav", m_rec, h_rec);
+        project.add_clip(t_cam_a, "cam_a.wav", m_cam.clone(), h_cam.clone());
+        // Duplicate reference to the same source file (e.g. cut subclip in Resolve XML)
+        project.add_clip(t_cam_b, "cam_a_dup.wav", m_cam, h_cam);
+        // Unreadable / audio-less drone clip
+        project.add_clip(
+            t_drone,
+            "drone_no_audio.mov",
+            sync_model::MediaMetadata {
+                path: path_drone,
+                file_size: 14,
+                sample_rate: 48_000,
+                channels: 0,
+                duration_seconds: 10.0,
+                frame_rate: Some(FrameRate::Fps23_976),
+                start_timecode: None,
+                creation_timestamp_unix: None,
+            },
+            h_drone,
+        );
+
+        let cancel = AtomicBool::new(false);
+        let metrics = engine
+            .sync_project(&mut project, &decoder, &cancel, |_| {})
+            .unwrap();
+
+        // 3 unique sources (zoom, cam_a, drone) -> 3 misses, 1 in-memory dedup hit for cam_a_dup
+        assert_eq!(metrics.cache_misses, 3);
+        assert_eq!(metrics.cache_hits, 1);
+        assert_eq!(metrics.synced_clips, 3);
+        assert_eq!(metrics.unmatched_clips, 1);
+        assert_eq!(project.clips[3].status, SyncStatus::Unmatched);
+
+        let offset =
+            project.clips[1].timeline_offset_seconds - project.clips[0].timeline_offset_seconds;
+        let err_ms = (offset - 1.500).abs() * 1000.0;
+        assert!(err_ms < 1.0, "expected < 1 ms error, got {err_ms:.3} ms");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -30,6 +30,7 @@ targets:
         SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Generated"
         OTHER_LDFLAGS: "$(inherited) -lc++"
     dependencies:
+      - sdk: AudioToolbox.framework
       - sdk: AVFoundation.framework
       - sdk: AVKit.framework
       - sdk: CoreAudio.framework

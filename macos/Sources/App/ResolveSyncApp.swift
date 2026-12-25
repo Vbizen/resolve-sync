@@ -265,8 +265,16 @@ struct MainWorkspaceView: View {
                 Button(role: .destructive, action: { vm.cancelSync() }) {
                     Label("Cancel", systemImage: "xmark.circle")
                 }
-                ProgressView(value: vm.progressFraction)
-                    .frame(width: 120)
+                ProgressView()
+                    .controlSize(.small)
+                if vm.progressFraction > 0.0 {
+                    ProgressView(value: vm.progressFraction)
+                        .frame(width: 110)
+                }
+                Text(vm.progressText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             } else {
                 Button(action: { vm.runSync() }) {
                     Label("Sync", systemImage: "waveform.path.ecg")

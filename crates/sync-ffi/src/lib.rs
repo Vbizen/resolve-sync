@@ -570,11 +570,15 @@ impl SyncSession {
         Ok(cid.0)
     }
 
-    /// Re-probe imported FCPXML clips via native AVFoundation decoder and compute BLAKE3 hashes.
+    /// Re-probe imported FCPXML/XMEML clips in parallel (deduplicated by unique path)
+    /// via the native decoder and compute fast 128 KB BLAKE3 content hashes.
     pub fn refresh_imported_clips(
         &self,
         decoder: Box<dyn ForeignMediaDecoder>,
     ) -> Result<u32, FfiError> {
+        use rayon::prelude::*;
+        use std::collections::HashMap;
+
         let paths: Vec<String> = {
             let guard = self.project.lock().unwrap();
             guard
@@ -584,25 +588,40 @@ impl SyncSession {
                 .collect()
         };
 
-        let mut refreshed = 0u32;
-        let mut updates: Vec<(usize, MediaMetadata, String)> = Vec::new();
-        for (idx, p) in paths.into_iter().enumerate() {
-            let path = Path::new(&p);
-            if path.is_file() {
-                if let Ok(hash) = compute_file_content_hash(path) {
-                    if let Ok(meta) = decoder.probe(p) {
-                        updates.push((idx, meta.into(), hash));
-                        refreshed += 1;
-                    }
-                }
+        let mut unique_paths: Vec<String> = Vec::new();
+        let mut path_to_unique: HashMap<String, usize> = HashMap::new();
+        for p in &paths {
+            if !path_to_unique.contains_key(p) {
+                let idx = unique_paths.len();
+                path_to_unique.insert(p.clone(), idx);
+                unique_paths.push(p.clone());
             }
         }
 
+        let probed: Vec<Option<(MediaMetadata, String)>> = unique_paths
+            .par_iter()
+            .map(|p| {
+                let path = Path::new(p);
+                if !path.is_file() {
+                    return None;
+                }
+                let hash = compute_file_content_hash(path).ok()?;
+                let meta: MediaMetadata = decoder.probe(p.clone()).ok()?.into();
+                Some((meta, hash))
+            })
+            .collect();
+
+        let mut refreshed = 0u32;
         let mut guard = self.project.lock().unwrap();
-        for (idx, meta, hash) in updates {
-            if let Some(clip) = guard.clips.get_mut(idx) {
-                clip.media = meta;
-                clip.content_hash = hash;
+        for (idx, p) in paths.iter().enumerate() {
+            if let Some(&u_idx) = path_to_unique.get(p) {
+                if let Some((ref meta, ref hash)) = probed[u_idx] {
+                    if let Some(clip) = guard.clips.get_mut(idx) {
+                        clip.media = meta.clone();
+                        clip.content_hash = hash.clone();
+                        refreshed += 1;
+                    }
+                }
             }
         }
         Ok(refreshed)

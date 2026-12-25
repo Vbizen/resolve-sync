@@ -78,6 +78,16 @@ pub struct ClipFingerprint {
 }
 
 impl ClipFingerprint {
+    pub fn empty(sample_rate: u32) -> Self {
+        Self {
+            sample_rate,
+            hop_size: FP_HOP_SIZE as u32,
+            num_frames: 0,
+            landmarks: Vec::new(),
+            onset_envelope: Vec::new(),
+        }
+    }
+
     pub fn frame_rate_hz(&self) -> f64 {
         self.sample_rate as f64 / self.hop_size.max(1) as f64
     }
@@ -326,11 +336,17 @@ pub struct FingerprintIndex {
 }
 
 impl FingerprintIndex {
-    /// Build an inverted index from clip fingerprints, pruning noisy stop-hashes.
+    /// Build an inverted index from clip fingerprints, pruning per-clip repetitive hum
+    /// and globally noisy stop-hashes.
     pub fn build(fingerprints: &[ClipFingerprint], max_postings_per_hash: usize) -> Self {
-        let sample_rate = fingerprints.first().map(|f| f.sample_rate).unwrap_or(8_000);
+        let sample_rate = fingerprints
+            .iter()
+            .find(|f| f.sample_rate > 0)
+            .map(|f| f.sample_rate)
+            .unwrap_or(8_000);
         let hop_size = fingerprints
-            .first()
+            .iter()
+            .find(|f| f.hop_size > 0)
             .map(|f| f.hop_size)
             .unwrap_or(FP_HOP_SIZE as u32);
 
@@ -338,10 +354,35 @@ impl FingerprintIndex {
         let mut postings: FxHashMap<u32, Vec<(u32, u32)>> =
             HashMap::with_capacity_and_hasher((total_lm / 4).min(500_000), Default::default());
 
+        let mut clip_hash_counts: FxHashMap<u32, u32> = HashMap::default();
         for (clip_idx, fp) in fingerprints.iter().enumerate() {
+            if fp.landmarks.is_empty() {
+                continue;
+            }
             let cid = clip_idx as u32;
-            for lm in &fp.landmarks {
-                postings.entry(lm.hash).or_default().push((cid, lm.time_frame));
+            // Suppress only hashes repeating more than once every ~8 seconds within a long clip
+            // (constant AC hum, fan drone, metronome) without harming 1-hour speech recordings.
+            if fp.landmarks.len() > 20_000 {
+                let max_per_clip = (fp.num_frames / 250).max(32);
+                clip_hash_counts.clear();
+                for lm in &fp.landmarks {
+                    *clip_hash_counts.entry(lm.hash).or_insert(0) += 1;
+                }
+                for lm in &fp.landmarks {
+                    if clip_hash_counts
+                        .get(&lm.hash)
+                        .copied()
+                        .unwrap_or(0)
+                        > max_per_clip
+                    {
+                        continue;
+                    }
+                    postings.entry(lm.hash).or_default().push((cid, lm.time_frame));
+                }
+            } else {
+                for lm in &fp.landmarks {
+                    postings.entry(lm.hash).or_default().push((cid, lm.time_frame));
+                }
             }
         }
 
@@ -354,8 +395,8 @@ impl FingerprintIndex {
         }
     }
 
-    /// Single-pass parallel candidate retrieval (`clip_b > clip_a` only), followed by
-    /// symmetric per-clip top-K selection so short clips are never starved by long recorders.
+    /// Single-pass parallel candidate retrieval (shorter clip always queries longer clip),
+    /// followed by symmetric per-clip top-K selection so short clips are never starved by long recorders.
     pub fn find_candidates(
         &self,
         fingerprints: &[ClipFingerprint],
@@ -363,29 +404,67 @@ impl FingerprintIndex {
         min_votes: u32,
         max_candidates_per_clip: usize,
     ) -> Vec<CandidatePair> {
+        self.find_candidates_cancellable(
+            fingerprints,
+            track_ids,
+            min_votes,
+            max_candidates_per_clip,
+            None,
+        )
+    }
+
+    /// Same as `find_candidates`, with optional cancellation flag checked between clips.
+    pub fn find_candidates_cancellable(
+        &self,
+        fingerprints: &[ClipFingerprint],
+        track_ids: &[u32],
+        min_votes: u32,
+        max_candidates_per_clip: usize,
+        cancel: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Vec<CandidatePair> {
         const BUCKET_FRAMES: i32 = 2; // 64 ms bucket width at 32 ms hop
+        // Cap query landmarks per clip when comparing two multi-hour clips against each other;
+        // shorter clips (<= ~4 min) are never strided and still query 100% of their landmarks.
+        const MAX_QUERY_LANDMARKS: usize = 50_000;
+
         let frame_sec = self.hop_size as f64 / self.sample_rate as f64;
         let n = fingerprints.len();
 
         let raw_pairs: Vec<CandidatePair> = (0..n)
             .into_par_iter()
-            .flat_map_iter(|clip_a| {
-                let fp_a = &fingerprints[clip_a];
-                let track_a = track_ids[clip_a];
+            .flat_map_iter(|clip_q| {
+                if let Some(flag) = cancel {
+                    if flag.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Vec::new();
+                    }
+                }
+                let fp_q = &fingerprints[clip_q];
+                let len_q = fp_q.landmarks.len();
+                if len_q == 0 {
+                    return Vec::new();
+                }
+                let track_q = track_ids[clip_q];
+                let stride = (len_q / MAX_QUERY_LANDMARKS).max(1);
 
                 let mut votes: FxHashMap<u64, (u32, i64)> =
                     HashMap::with_capacity_and_hasher(1024, Default::default());
 
-                for lm in &fp_a.landmarks {
+                for lm in fp_q.landmarks.iter().step_by(stride) {
                     if let Some(list) = self.postings.get(&lm.hash) {
-                        for &(clip_b, frame_b) in list {
-                            let cb = clip_b as usize;
-                            if cb <= clip_a || track_ids[cb] == track_a {
+                        for &(clip_r_u32, frame_r) in list {
+                            let clip_r = clip_r_u32 as usize;
+                            // Always query from the shorter clip into the longer clip (tie-break by index)
+                            // so 1-hour master recorders never iterate 1M landmarks against 100 short clips.
+                            if track_ids[clip_r] == track_q {
                                 continue;
                             }
-                            let diff = lm.time_frame as i32 - frame_b as i32;
+                            let len_r = fingerprints[clip_r].landmarks.len();
+                            if (len_r, clip_r) <= (len_q, clip_q) {
+                                continue;
+                            }
+                            let diff = lm.time_frame as i32 - frame_r as i32;
                             let bucket = diff.div_euclid(BUCKET_FRAMES);
-                            let key = ((clip_b as u64) << 32) | (bucket as u32 as u64);
+                            let key = ((clip_r_u32 as u64) << 32) | (bucket as u32 as u64);
                             let entry = votes.entry(key).or_insert((0, 0));
                             entry.0 += 1;
                             entry.1 += diff as i64;
@@ -399,16 +478,16 @@ impl FingerprintIndex {
                     if count == 0 {
                         continue;
                     }
-                    let clip_b = (key >> 32) as u32;
+                    let clip_r = (key >> 32) as u32;
                     let bucket = (key as u32) as i32;
                     by_partner
-                        .entry(clip_b)
+                        .entry(clip_r)
                         .or_default()
                         .push((bucket, count, sum_diff));
                 }
 
                 let mut local_cands = Vec::new();
-                for (clip_b, mut buckets) in by_partner {
+                for (clip_r_u32, mut buckets) in by_partner {
                     buckets.sort_unstable_by_key(|&(b, _, _)| b);
                     let mut best_votes = 0u32;
                     let mut best_mean_frames = 0.0f64;
@@ -428,10 +507,18 @@ impl FingerprintIndex {
                     }
 
                     if best_votes >= min_votes {
+                        let clip_r = clip_r_u32 as usize;
+                        let offset_qr = best_mean_frames * frame_sec; // ≈ T_r - T_q
+                        // Canonicalize so clip_a < clip_b and offset ≈ T_b - T_a
+                        let (clip_a, clip_b, coarse_offset_seconds) = if clip_q < clip_r {
+                            (clip_q, clip_r, offset_qr)
+                        } else {
+                            (clip_r, clip_q, -offset_qr)
+                        };
                         local_cands.push(CandidatePair {
                             clip_a,
-                            clip_b: clip_b as usize,
-                            coarse_offset_seconds: best_mean_frames * frame_sec,
+                            clip_b,
+                            coarse_offset_seconds,
                             votes: best_votes,
                         });
                     }

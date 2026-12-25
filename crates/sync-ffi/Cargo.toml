@@ -12,6 +12,7 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi_bindgen.rs"
 
 [dependencies]
+rayon.workspace = true
 thiserror.workspace = true
 uniffi.workspace = true
 sync-model.workspace = true
