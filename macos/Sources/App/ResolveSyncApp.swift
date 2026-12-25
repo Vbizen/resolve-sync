@@ -157,13 +157,13 @@ struct MainWorkspaceView: View {
                             onCommitClipDrag: { vm.commitClipDrag($0, from: $1, to: $2) },
                             onZoomChange: { vm.pixelsPerSecond = $0 }
                         )
-                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                            handleDrop(providers: providers)
-                        }
 
                         if vm.snapshot.clips.isEmpty {
                             emptyOnboardingOverlay
                         }
+                    }
+                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                        handleDrop(providers: providers)
                     }
                 }
 
@@ -557,15 +557,30 @@ struct MainWorkspaceView: View {
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
         let viewModel = vm
-        for provider in providers {
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
+        let fileURLType = UTType.fileURL.identifier
+        var accepted = false
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(fileURLType) {
+            accepted = true
+            provider.loadItem(forTypeIdentifier: fileURLType, options: nil) { item, _ in
+                let resolvedURL: URL?
+                if let data = item as? Data {
+                    resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let url = item as? URL {
+                    resolvedURL = url
+                } else if let nsurl = item as? NSURL {
+                    resolvedURL = nsurl as URL
+                } else if let str = item as? String {
+                    resolvedURL = URL(string: str)
+                } else {
+                    resolvedURL = nil
+                }
+                guard let url = resolvedURL else { return }
                 Task { @MainActor in
                     viewModel.importURLs([url])
                 }
             }
         }
-        return true
+        return accepted
     }
 }
 

@@ -30,6 +30,7 @@ public final class SyncWorkspaceViewModel {
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
     public private(set) var entitlement: FfiEntitlementState = .trialActive(daysRemaining: 14, trialEndsUnix: 0)
     public private(set) var isSyncing: Bool = false
+    public private(set) var isImporting: Bool = false
     public private(set) var progressText: String = "Ready"
     public private(set) var progressFraction: Double = 0.0
     public private(set) var lastMetrics: FfiSyncMetrics?
@@ -56,6 +57,7 @@ public final class SyncWorkspaceViewModel {
     private let cacheDirectory: String
     private var undoStack: [TimelineEditAction] = []
     private var redoStack: [TimelineEditAction] = []
+    private var pendingImportBatches: [(urls: [URL], defaultKind: FfiTrackKind)] = []
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -205,41 +207,117 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func importURLs(_ urls: [URL], defaultKind: FfiTrackKind = .camera) {
-        let fm = FileManager.default
-        var addedCount = 0
+        guard !urls.isEmpty else { return }
+        pendingImportBatches.append((urls: urls, defaultKind: defaultKind))
+        if !isImporting {
+            drainNextImportBatch()
+        }
+    }
 
-        for url in urls {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+    private func drainNextImportBatch() {
+        guard !pendingImportBatches.isEmpty else {
+            isImporting = false
+            return
+        }
+        isImporting = true
+        let batch = pendingImportBatches.removeFirst()
+        let activeSession = session
+        let activeDecoder = decoder
+        progressText = "Scanning media folders..."
+        statusBanner = "Scanning dropped folders..."
 
-            if isDir.boolValue {
-                let files = collectSupportedMedia(in: url)
-                guard !files.isEmpty else { continue }
-                let inferredKind: FfiTrackKind = files.allSatisfy {
-                    ["wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"].contains($0.pathExtension.lowercased())
-                } ? .externalAudio : defaultKind
+        Task.detached(priority: .userInitiated) {
+            let trackGroups = Self.resolveImportGroups(urls: batch.urls, defaultKind: batch.defaultKind)
+            let totalFiles = trackGroups.reduce(0) { $0 + $1.files.count }
 
-                let tid = session.addTrack(name: url.lastPathComponent, kind: inferredKind)
-                for file in files {
-                    if (try? session.addClipWithDecoder(trackId: tid, filePath: file.path, decoder: decoder)) != nil {
+            if totalFiles == 0 {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.progressText = "Ready"
+                    self.statusBanner = "No supported media found (MOV, MP4, M4V, MXF, WAV, MP3, AAC, M4A, AIFF, FLAC)."
+                    self.drainNextImportBatch()
+                }
+                return
+            }
+
+            var addedCount = 0
+            var skippedCount = 0
+            var tracksCreated = 0
+            var firstError: String? = nil
+            var processed = 0
+
+            for group in trackGroups {
+                var trackId: UInt32? = nil
+                for file in group.files {
+                    processed += 1
+                    let currentProcessed = processed
+                    let fileName = file.lastPathComponent
+                    await MainActor.run { [weak self] in
+                        self?.progressText = "Importing \(currentProcessed)/\(totalFiles): \(fileName)"
+                    }
+
+                    // Create track lazily on first readable clip or reuse existing track for this folder
+                    let tid: UInt32
+                    if let existing = trackId {
+                        tid = existing
+                    } else {
+                        // Quick check before creating track so unreadable-only folders don't leave empty tracks
+                        do {
+                            _ = try activeDecoder.probe(path: file.path)
+                            let created = activeSession.addTrack(name: group.name, kind: group.kind)
+                            trackId = created
+                            tracksCreated += 1
+                            tid = created
+                        } catch {
+                            skippedCount += 1
+                            if firstError == nil {
+                                firstError = "\(file.lastPathComponent): \(error.localizedDescription)"
+                            }
+                            continue
+                        }
+                    }
+
+                    do {
+                        _ = try activeSession.addClipWithDecoder(
+                            trackId: tid,
+                            filePath: file.path,
+                            decoder: activeDecoder
+                        )
                         addedCount += 1
+                    } catch {
+                        skippedCount += 1
+                        if firstError == nil {
+                            firstError = "\(file.lastPathComponent): \(error.localizedDescription)"
+                        }
                     }
                 }
-            } else if AVFoundationMediaDecoder.supportedExtensions.contains(url.pathExtension.lowercased()) {
-                let isAudioOnly = ["wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"]
-                    .contains(url.pathExtension.lowercased())
-                let tid = session.addTrack(
-                    name: url.deletingPathExtension().lastPathComponent,
-                    kind: isAudioOnly ? .externalAudio : defaultKind
-                )
-                if (try? session.addClipWithDecoder(trackId: tid, filePath: url.path, decoder: decoder)) != nil {
-                    addedCount += 1
+
+                let partialSnap = activeSession.snapshot()
+                await MainActor.run { [weak self] in
+                    self?.snapshot = partialSnap
                 }
             }
-        }
 
-        snapshot = session.snapshot()
-        statusBanner = "Imported \(addedCount) media clip(s)."
+            let finalSnap = activeSession.snapshot()
+            let finalAdded = addedCount
+            let finalTracks = tracksCreated
+            let finalSkipped = skippedCount
+            let finalErr = firstError
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.snapshot = finalSnap
+                self.progressText = "Ready"
+                if finalAdded == 0 && finalSkipped > 0 {
+                    self.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
+                } else if finalSkipped > 0 {
+                    self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s) (\(finalSkipped) skipped)."
+                } else {
+                    self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)."
+                }
+                self.drainNextImportBatch()
+            }
+        }
     }
 
     public func runSync() {
@@ -541,16 +619,203 @@ public final class SyncWorkspaceViewModel {
         return true
     }
 
-    private func collectSupportedMedia(in folder: URL) -> [URL] {
-        guard let items = try? FileManager.default.contentsOfDirectory(
+    private struct ImportTrackGroup: Sendable {
+        let name: String
+        let kind: FfiTrackKind
+        let files: [URL]
+    }
+
+    nonisolated private static let ignoredFolderNames: Set<String> = [
+        "thmbnl", "sub", "proxy", "proxies", "cache", "clipcache",
+        ".spotlight-v100", ".trashes", "__macosx"
+    ]
+
+    nonisolated private static let cameraCardWrapperNames: Set<String> = [
+        "private", "dcim", "avchd", "bdmv", "contents", "m4root",
+        "clip", "xdroot", "bpav", "stream", "video", "audio"
+    ]
+
+    nonisolated private static func resolveImportGroups(
+        urls: [URL],
+        defaultKind: FfiTrackKind
+    ) -> [ImportTrackGroup] {
+        let fm = FileManager.default
+        var groups: [ImportTrackGroup] = []
+        var looseFiles: [URL] = []
+
+        for url in urls {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                groups.append(contentsOf: resolveFolderGroups(in: url, defaultKind: defaultKind, depth: 0))
+            } else if isSupportedMediaFile(url) {
+                looseFiles.append(url)
+            }
+        }
+
+        if !looseFiles.isEmpty {
+            let sorted = looseFiles.sorted {
+                $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+            }
+            for file in sorted {
+                let kind = inferTrackKind(for: [file], defaultKind: defaultKind)
+                groups.append(ImportTrackGroup(
+                    name: file.deletingPathExtension().lastPathComponent,
+                    kind: kind,
+                    files: [file]
+                ))
+            }
+        }
+
+        return groups
+    }
+
+    nonisolated private static func resolveFolderGroups(
+        in folder: URL,
+        defaultKind: FfiTrackKind,
+        depth: Int
+    ) -> [ImportTrackGroup] {
+        guard depth < 6 else {
+            let all = collectSupportedMediaRecursive(in: folder)
+            guard !all.isEmpty else { return [] }
+            return [ImportTrackGroup(
+                name: folder.lastPathComponent,
+                kind: inferTrackKind(for: all, defaultKind: defaultKind),
+                files: all
+            )]
+        }
+
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(
             at: folder,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
         }
-        return items
-            .filter { AVFoundationMediaDecoder.supportedExtensions.contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+
+        var directFiles: [URL] = []
+        var subdirs: [URL] = []
+
+        for child in children {
+            if child.lastPathComponent.hasPrefix("._") { continue }
+            let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            if values?.isDirectory == true {
+                if !ignoredFolderNames.contains(child.lastPathComponent.lowercased()) {
+                    subdirs.append(child)
+                }
+            } else if isSupportedMediaFile(child) {
+                directFiles.append(child)
+            }
+        }
+
+        directFiles.sort {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+        subdirs.sort {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+        }
+
+        // Gather recursive media for each immediate subdirectory
+        var nonEmptySubdirs: [(url: URL, files: [URL])] = []
+        for sub in subdirs {
+            let subFiles = collectSupportedMediaRecursive(in: sub)
+            if !subFiles.isEmpty {
+                nonEmptySubdirs.append((url: sub, files: subFiles))
+            }
+        }
+
+        // Case 1: Parent shoot folder containing 2+ camera/recorder subfolders (e.g., Shoot/Cam1..4)
+        // -> Create one dedicated track per camera subfolder!
+        if directFiles.isEmpty && nonEmptySubdirs.count >= 2 {
+            return nonEmptySubdirs.map { entry in
+                ImportTrackGroup(
+                    name: entry.url.lastPathComponent,
+                    kind: inferTrackKind(for: entry.files, defaultKind: defaultKind),
+                    files: entry.files
+                )
+            }
+        }
+
+        // Case 2: Single media-bearing subfolder (either a camera card like PRIVATE/M4ROOT/CLIP,
+        // or a wrapper directory containing multiple camera folders one level deeper)
+        if directFiles.isEmpty && nonEmptySubdirs.count == 1 {
+            let only = nonEmptySubdirs[0]
+            if !cameraCardWrapperNames.contains(only.url.lastPathComponent.lowercased()) {
+                let unwrapped = resolveFolderGroups(in: only.url, defaultKind: defaultKind, depth: depth + 1)
+                if unwrapped.count >= 2 {
+                    return unwrapped
+                }
+            }
+            return [ImportTrackGroup(
+                name: folder.lastPathComponent,
+                kind: inferTrackKind(for: only.files, defaultKind: defaultKind),
+                files: only.files
+            )]
+        }
+
+        // Case 3: Folder has direct media files (and possibly additional camera/audio subfolders)
+        var result: [ImportTrackGroup] = []
+        if !directFiles.isEmpty {
+            result.append(ImportTrackGroup(
+                name: folder.lastPathComponent,
+                kind: inferTrackKind(for: directFiles, defaultKind: defaultKind),
+                files: directFiles
+            ))
+        }
+        for entry in nonEmptySubdirs {
+            result.append(ImportTrackGroup(
+                name: entry.url.lastPathComponent,
+                kind: inferTrackKind(for: entry.files, defaultKind: defaultKind),
+                files: entry.files
+            ))
+        }
+        return result
+    }
+
+    nonisolated private static func collectSupportedMediaRecursive(in folder: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: folder,
+            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+        ) else {
+            return []
+        }
+
+        var collected: [URL] = []
+        for case let itemURL as URL in enumerator {
+            let name = itemURL.lastPathComponent
+            if name.hasPrefix("._") { continue }
+            let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+            if values?.isDirectory == true {
+                if ignoredFolderNames.contains(name.lowercased()) {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            if isSupportedMediaFile(itemURL) {
+                collected.append(itemURL)
+            }
+        }
+
+        return collected.sorted {
+            $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        }
+    }
+
+    nonisolated private static func isSupportedMediaFile(_ url: URL) -> Bool {
+        guard !url.lastPathComponent.hasPrefix("._") else { return false }
+        return AVFoundationMediaDecoder.supportedExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    nonisolated private static func inferTrackKind(
+        for files: [URL],
+        defaultKind: FfiTrackKind
+    ) -> FfiTrackKind {
+        let allAudio = !files.isEmpty && files.allSatisfy {
+            AVFoundationMediaDecoder.audioOnlyExtensions.contains($0.pathExtension.lowercased())
+        }
+        return allAudio ? .externalAudio : defaultKind
     }
 }

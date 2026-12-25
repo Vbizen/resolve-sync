@@ -37,7 +37,12 @@ private func runBlocking<T: Sendable>(
 /// hardware-accelerated resampling and downmixing.
 public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sendable {
     public static let supportedExtensions: Set<String> = [
-        "mov", "mp4", "m4v", "wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"
+        "mov", "mp4", "m4v", "mxf", "mts", "m2ts",
+        "wav", "bwf", "mp3", "aac", "m4a", "aif", "aiff", "caf", "flac"
+    ]
+
+    public static let audioOnlyExtensions: Set<String> = [
+        "wav", "bwf", "mp3", "aac", "m4a", "aif", "aiff", "caf", "flac"
     ]
 
     public init() {}
