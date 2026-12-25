@@ -1,166 +1,278 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="ResolveSync — Multicam Audio Sync for DaVinci Resolve">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" width="1200" height="470" role="img" aria-label="ResolveSync v0.3 — Open-Source Multicam Audio Sync for DaVinci Resolve">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="0%" stop-color="#090d16"/>
       <stop offset="55%" stop-color="#111827"/>
-      <stop offset="100%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#0d1424"/>
     </linearGradient>
     <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#6366f1"/>
-      <stop offset="100%" stop-color="#14b8a6"/>
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="50%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
     </linearGradient>
-    <linearGradient id="waveBlue" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#0284c7" stop-opacity="0.75"/>
+    <linearGradient id="iconBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#353942"/>
+      <stop offset="100%" stop-color="#1e2127"/>
     </linearGradient>
-    <linearGradient id="waveGreen" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#059669" stop-opacity="0.75"/>
+    <linearGradient id="barBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#3b82f6"/>
     </linearGradient>
-    <linearGradient id="waveTeal" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.75"/>
+    <linearGradient id="barGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
-    <linearGradient id="waveAmber" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.95"/>
-      <stop offset="100%" stop-color="#d97706" stop-opacity="0.75"/>
+    <linearGradient id="barAmber" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#d97706"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
     </linearGradient>
-    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="16" result="blur"/>
-      <feComposite in="SourceGraphic" in2="blur" operator="over"/>
-    </filter>
+    <linearGradient id="cam1Grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a5f"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="cam2Grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#134e4a"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="cam3Grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b2f63"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="cam4Grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#452718"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
   </defs>
 
-  <!-- Rounded Canvas -->
-  <rect x="0" y="0" width="1200" height="420" rx="20" fill="url(#bgGrad)"/>
-  <rect x="1" y="1" width="1198" height="418" rx="19" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="470" rx="22" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="1198" height="468" rx="21" fill="none" stroke="#1e293b" stroke-width="2"/>
 
-  <!-- Subtle Radial Accent Glows -->
-  <circle cx="190" cy="110" r="170" fill="#38bdf8" opacity="0.08"/>
-  <circle cx="980" cy="310" r="210" fill="#14b8a6" opacity="0.08"/>
-  <circle cx="620" cy="60" r="140" fill="#6366f1" opacity="0.07"/>
+  <!-- Subtle Ambient Glows matching Stacked Sync Timeline Bars -->
+  <circle cx="170" cy="120" r="190" fill="#2563eb" opacity="0.09"/>
+  <circle cx="520" cy="390" r="160" fill="#10b981" opacity="0.07"/>
+  <circle cx="1030" cy="340" r="210" fill="#f59e0b" opacity="0.06"/>
 
   <!-- Top Accent Rule -->
   <rect x="0" y="0" width="1200" height="4" rx="2" fill="url(#accentGrad)"/>
 
-  <!-- Left Column: Brand + Value Prop -->
-  <g transform="translate(56, 62)">
-    <!-- App Icon Mark -->
-    <rect x="0" y="0" width="52" height="52" rx="13" fill="#0f172a" stroke="url(#accentGrad)" stroke-width="2"/>
-    <g transform="translate(11, 13)">
-      <rect x="0" y="10" width="4" height="10" rx="2" fill="#38bdf8"/>
-      <rect x="7" y="4" width="4" height="22" rx="2" fill="#6366f1"/>
-      <rect x="14" y="0" width="4" height="30" rx="2" fill="#2dd4bf"/>
-      <rect x="21" y="6" width="4" height="18" rx="2" fill="#34d399"/>
-      <rect x="28" y="11" width="4" height="8" rx="2" fill="#38bdf8"/>
+  <!-- LEFT COLUMN: Brand, New Stacked Timeline Logo & Key Metrics -->
+  <g transform="translate(52, 54)">
+    <!-- New Stacked Sync Timeline Bars Squircle Icon -->
+    <g>
+      <rect x="0" y="0" width="66" height="66" rx="16" fill="url(#iconBg)" stroke="#4b5563" stroke-width="1.5"/>
+      <rect x="10" y="14" width="46" height="10" rx="3.5" fill="url(#barBlue)"/>
+      <path d="M14 19 h4 l2 -3 l2 6 l2 -4 l2 4 l2 -2 h10 l2 -3 l2 6 l2 -3 h4" fill="none" stroke="#dbeafe" stroke-width="1.2" stroke-linecap="round"/>
+      <rect x="10" y="28" width="46" height="10" rx="3.5" fill="url(#barGreen)"/>
+      <path d="M14 33 h5 l2 -4 l2 7 l2 -4 l2 3 h8 l2 -4 l2 7 l2 -3 h5" fill="none" stroke="#d1fae5" stroke-width="1.2" stroke-linecap="round"/>
+      <rect x="10" y="42" width="46" height="10" rx="3.5" fill="url(#barAmber)"/>
+      <path d="M14 47 h4 l2 -3 l2 6 l2 -5 l2 4 h9 l2 -3 l2 6 l2 -4 h5" fill="none" stroke="#fef3c7" stroke-width="1.2" stroke-linecap="round"/>
+      <!-- Crisp Silver Center Sync Line -->
+      <line x1="33" y1="8" x2="33" y2="58" stroke="#f8fafc" stroke-width="2.2" stroke-linecap="round"/>
+      <line x1="27" y1="10" x2="39" y2="10" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round"/>
+      <line x1="27" y1="56" x2="39" y2="56" stroke="#e2e8f0" stroke-width="2" stroke-linecap="round"/>
     </g>
 
-    <text x="68" y="25" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="30" font-weight="800" fill="#f8fafc" letter-spacing="-0.5">ResolveSync</text>
-    <text x="68" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#38bdf8" letter-spacing="1.2">MULTICAM AUDIO SYNC FOR DAVINCI RESOLVE</text>
+    <text x="82" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="32" font-weight="800" fill="#f8fafc" letter-spacing="-0.6">ResolveSync</text>
+    <rect x="282" y="8" width="108" height="22" rx="11" fill="#10b981" fill-opacity="0.16" stroke="#10b981" stroke-width="1"/>
+    <text x="336" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#34d399">OPEN SOURCE</text>
+    <text x="82" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#60a5fa" letter-spacing="1.1">MULTICAM AUDIO SYNC FOR DAVINCI RESOLVE</text>
 
-    <text x="0" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#e2e8f0">Sync 500+ wedding clips in seconds.</text>
-    <text x="0" y="124" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" fill="#94a3b8">Native macOS SwiftUI + Metal GPU waveforms powered by a</text>
-    <text x="0" y="145" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" fill="#94a3b8">portable Rust DSP engine, Native Multicam FCPXML &amp; Drift Conform.</text>
+    <text x="0" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f1f5f9">Sync 500+ stop-start clips in seconds.</text>
+    <text x="0" y="138" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" fill="#94a3b8">DaVinci Resolve-style 2×2 / 3×3 / 4×4 multicam viewer,</text>
+    <text x="0" y="159" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" fill="#94a3b8">120 fps Metal waveforms, Native &lt;mc-clip&gt; FCPXML &amp; Drift Fix.</text>
 
-    <!-- Metric Pills -->
-    <g transform="translate(0, 178)">
-      <rect x="0" y="0" width="136" height="62" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
-      <text x="14" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="800" fill="#34d399">100.0%</text>
-      <text x="14" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">500-Clip Recall</text>
+    <!-- Metric Cards -->
+    <g transform="translate(0, 190)">
+      <rect x="0" y="0" width="142" height="68" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.5"/>
+      <text x="14" y="29" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="800" fill="#34d399">100.0%</text>
+      <text x="14" y="51" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">500-Clip Recall</text>
 
-      <rect x="148" y="0" width="142" height="62" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
-      <text x="162" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="800" fill="#38bdf8">0.012 ms</text>
-      <text x="162" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">Median Accuracy</text>
+      <rect x="154" y="0" width="146" height="68" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.5"/>
+      <text x="168" y="29" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="800" fill="#60a5fa">0.012 ms</text>
+      <text x="168" y="51" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Median Accuracy</text>
 
-      <rect x="302" y="0" width="142" height="62" rx="10" fill="#111b2e" stroke="#1e293b" stroke-width="1.5"/>
-      <text x="316" y="27" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="800" fill="#fbbf24">Auto-PPM</text>
-      <text x="316" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" fill="#94a3b8">Clock-Drift Fix</text>
+      <rect x="312" y="0" width="144" height="68" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.5"/>
+      <text x="326" y="29" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="800" fill="#fbbf24">Auto-PPM</text>
+      <text x="326" y="51" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Clock-Drift Fix</text>
     </g>
 
-    <!-- Tech Stack Footer -->
-    <g transform="translate(0, 266)">
-      <rect x="0" y="0" width="104" height="26" rx="13" fill="#1e293b"/>
-      <text x="52" y="17" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">Rust DSP Core</text>
+    <!-- Feature Chips Row 1 -->
+    <g transform="translate(0, 282)">
+      <rect x="0" y="0" width="110" height="28" rx="14" fill="#1e293b"/>
+      <text x="55" y="18" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#e2e8f0">GPL-3.0 Free</text>
 
-      <rect x="114" y="0" width="106" height="26" rx="13" fill="#1e293b"/>
-      <text x="167" y="17" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">Metal 120 FPS</text>
+      <rect x="120" y="0" width="128" height="28" rx="14" fill="#1e293b"/>
+      <text x="184" y="18" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#e2e8f0">2×2–4×4 Multicam</text>
 
-      <rect x="230" y="0" width="124" height="26" rx="13" fill="#1e293b"/>
-      <text x="292" y="17" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">FCPXML &lt;mc-clip&gt;</text>
+      <rect x="258" y="0" width="118" height="28" rx="14" fill="#1e293b"/>
+      <text x="317" y="18" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#e2e8f0">.syncproj Save</text>
+    </g>
 
-      <rect x="364" y="0" width="96" height="26" rx="13" fill="#1e293b"/>
-      <text x="412" y="17" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">macOS 14+</text>
+    <!-- Feature Chips Row 2 -->
+    <g transform="translate(0, 320)">
+      <rect x="0" y="0" width="112" height="28" rx="14" fill="#1e293b"/>
+      <text x="56" y="18" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">Rust DSP Core</text>
+
+      <rect x="122" y="0" width="118" height="28" rx="14" fill="#1e293b"/>
+      <text x="181" y="18" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">Metal 120 FPS</text>
+
+      <rect x="250" y="0" width="132" height="28" rx="14" fill="#1e293b"/>
+      <text x="316" y="18" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#cbd5e1">Sparkle Auto-Update</text>
     </g>
   </g>
 
-  <!-- Right Column: Stylized macOS Timeline Mockup -->
-  <g transform="translate(568, 44)">
-    <rect x="0" y="0" width="578" height="332" rx="14" fill="#0d1320" stroke="#263248" stroke-width="1.5"/>
+  <!-- RIGHT COLUMN: v0.3 DaVinci Resolve 3-Zone App Window Mockup -->
+  <g transform="translate(556, 30)">
+    <rect x="0" y="0" width="606" height="410" rx="14" fill="#0d1117" stroke="#263248" stroke-width="1.5"/>
 
-    <!-- Window Titlebar -->
-    <rect x="0" y="0" width="578" height="34" rx="14" fill="#151d2e"/>
-    <rect x="0" y="20" width="578" height="14" fill="#151d2e"/>
-    <circle cx="18" cy="17" r="5" fill="#ef4444"/>
-    <circle cx="34" cy="17" r="5" fill="#f59e0b"/>
-    <circle cx="50" cy="17" r="5" fill="#10b981"/>
-    <text x="289" y="21" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">ResolveSync — Wedding Ceremony (23.976 fps)</text>
+    <!-- Minimal 5-Item Window Toolbar -->
+    <rect x="0" y="0" width="606" height="34" rx="14" fill="#161b26"/>
+    <rect x="0" y="20" width="606" height="14" fill="#161b26"/>
+    <circle cx="16" cy="17" r="4.8" fill="#ef4444"/>
+    <circle cx="31" cy="17" r="4.8" fill="#f59e0b"/>
+    <circle cx="46" cy="17" r="4.8" fill="#10b981"/>
 
-    <!-- Ruler + Sync Group Band -->
-    <rect x="1" y="34" width="576" height="28" fill="#1a2438"/>
-    <rect x="116" y="45" width="388" height="14" rx="4" fill="#14b8a6" opacity="0.22"/>
-    <text x="124" y="55" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" fill="#2dd4bf">Sync Group 1 — Ceremony (5 tracks synced)</text>
-    <text x="120" y="43" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#64748b">00:00</text>
-    <text x="235" y="43" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#64748b">02:00</text>
-    <text x="350" y="43" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#64748b">04:00</text>
-    <text x="465" y="43" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#64748b">06:00</text>
+    <rect x="66" y="8" width="52" height="18" rx="4" fill="#1f2937"/>
+    <text x="92" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#e2e8f0">Import</text>
+    <rect x="124" y="8" width="46" height="18" rx="4" fill="#2563eb"/>
+    <text x="147" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" fill="#ffffff">Sync</text>
+    <rect x="176" y="8" width="52" height="18" rx="4" fill="#1f2937"/>
+    <text x="202" y="20.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#e2e8f0">Export</text>
 
-    <!-- Track Sidebar Divider -->
-    <line x1="108" y1="34" x2="108" y2="300" stroke="#263248" stroke-width="1"/>
+    <text x="355" y="21" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" font-weight="600" fill="#94a3b8">Wedding_Ceremony.syncproj</text>
 
-    <!-- Track 1: Cam A -->
-    <rect x="109" y="70" width="468" height="48" fill="#121a2a"/>
-    <text x="16" y="91" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" fill="#e2e8f0">Cam A Wide</text>
-    <text x="16" y="106" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" fill="#64748b">Mute Scratch</text>
-    <rect x="124" y="75" width="168" height="38" rx="6" fill="#0ea5e9" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1.2"/>
-    <text x="131" y="87" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#f8fafc">A001.MOV</text>
-    <path d="M132 101 L140 94 L148 106 L156 92 L164 108 L172 95 L180 105 L188 91 L196 107 L204 96 L212 104 L220 93 L228 106 L236 95 L244 105 L252 92 L260 107 L268 96 L276 104 L284 97" fill="none" stroke="url(#waveBlue)" stroke-width="2" stroke-linecap="round"/>
+    <!-- Grid Mode Segmented Control -->
+    <rect x="488" y="8" width="106" height="18" rx="5" fill="#0f172a" stroke="#334155" stroke-width="1"/>
+    <rect x="514" y="9" width="26" height="16" rx="4" fill="#2563eb"/>
+    <text x="501" y="20" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#94a3b8">1×1</text>
+    <text x="527" y="20" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="700" fill="#ffffff">2×2</text>
+    <text x="553" y="20" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#94a3b8">3×3</text>
+    <text x="580" y="20" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#94a3b8">4×4</text>
 
-    <rect x="332" y="75" width="174" height="38" rx="6" fill="#0ea5e9" fill-opacity="0.18" stroke="#38bdf8" stroke-width="1.2"/>
-    <text x="339" y="87" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#f8fafc">A002.MOV</text>
-    <path d="M340 101 L348 93 L356 107 L364 95 L372 105 L380 91 L388 108 L396 94 L404 106 L412 92 L420 106 L428 95 L436 105 L444 93 L452 107 L460 95 L468 104 L476 92 L484 106 L496 97" fill="none" stroke="url(#waveBlue)" stroke-width="2" stroke-linecap="round"/>
+    <!-- ZONE 1: 2x2 Multicam Viewer Stage -->
+    <rect x="1" y="34" width="604" height="134" fill="#070a0f"/>
+    <!-- Tile 1: Cam A (Active) -->
+    <rect x="10" y="42" width="289" height="56" rx="6" fill="url(#cam1Grad)" stroke="#ef4444" stroke-width="1.5"/>
+    <circle cx="24" cy="54" r="3.5" fill="#ef4444"/>
+    <text x="33" y="57.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" fill="#f8fafc">V1 · Cam A Wide (FX3)</text>
+    <text x="288" y="57.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#93c5fd">A001.MOV</text>
+    <!-- Stylized Silhouette Frame -->
+    <path d="M126 88 Q154 62 182 88" fill="#38bdf8" opacity="0.22"/>
+    <circle cx="154" cy="69" r="7" fill="#38bdf8" opacity="0.28"/>
 
-    <!-- Track 2: Cam B -->
-    <rect x="109" y="124" width="468" height="48" fill="#121a2a"/>
-    <text x="16" y="145" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" fill="#e2e8f0">Cam B Tight</text>
-    <text x="16" y="160" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" fill="#64748b">Mute Scratch</text>
-    <rect x="166" y="129" width="286" height="38" rx="6" fill="#10b981" fill-opacity="0.18" stroke="#34d399" stroke-width="1.2"/>
-    <text x="173" y="141" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#f8fafc">B001.MOV  ·  High Confidence</text>
-    <path d="M174 155 L182 147 L190 161 L198 146 L206 160 L214 148 L222 159 L230 145 L238 162 L246 147 L254 159 L262 146 L270 161 L278 148 L286 158 L294 146 L302 162 L310 148 L318 160 L326 146 L334 161 L342 148 L350 159 L358 146 L366 161 L374 149 L382 158 L390 146 L398 162 L406 148 L414 160 L422 147 L430 159 L442 151" fill="none" stroke="url(#waveGreen)" stroke-width="2" stroke-linecap="round"/>
+    <!-- Tile 2: Cam B -->
+    <rect x="307" y="42" width="289" height="56" rx="6" fill="url(#cam2Grad)" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="319" y="57.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" fill="#e2e8f0">V2 · Cam B Tight (A7S III)</text>
+    <text x="586" y="57.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#6ee7b7">B001.MOV</text>
+    <path d="M424 88 Q451 64 478 88" fill="#34d399" opacity="0.22"/>
+    <circle cx="451" cy="70" r="7" fill="#34d399" opacity="0.28"/>
 
-    <!-- Track 3: Zoom Master -->
-    <rect x="109" y="178" width="468" height="48" fill="#0f1d28"/>
-    <text x="16" y="199" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" fill="#2dd4bf">Zoom F3</text>
-    <text x="16" y="214" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" fill="#64748b">Master Audio</text>
-    <rect x="116" y="183" width="408" height="38" rx="6" fill="#14b8a6" fill-opacity="0.20" stroke="#2dd4bf" stroke-width="1.4"/>
-    <text x="123" y="195" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#f8fafc">🔒 Ceremony_Zoom_32bit.wav  ·  0.0 ppm Master Clock</text>
-    <path d="M124 209 L132 201 L140 215 L148 200 L156 214 L164 202 L172 213 L180 199 L188 216 L196 201 L204 213 L212 200 L220 215 L228 202 L236 212 L244 200 L252 216 L260 202 L268 214 L276 200 L284 215 L292 202 L300 213 L308 200 L316 215 L324 203 L332 212 L340 200 L348 216 L356 202 L364 214 L372 201 L380 213 L388 200 L396 215 L404 202 L412 213 L420 200 L428 215 L436 202 L444 214 L452 201 L460 215 L468 202 L476 213 L484 201 L492 215 L500 203 L514 208" fill="none" stroke="url(#waveTeal)" stroke-width="2" stroke-linecap="round"/>
+    <!-- Tile 3: Cam C -->
+    <rect x="10" y="104" width="289" height="56" rx="6" fill="url(#cam3Grad)" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="22" y="119.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" fill="#e2e8f0">V3 · Cam C Gimbal</text>
+    <text x="288" y="119.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#c4b5fd">C004.MP4</text>
+    <path d="M132 150 Q154 128 176 150" fill="#a78bfa" opacity="0.22"/>
+    <circle cx="154" cy="133" r="6.5" fill="#a78bfa" opacity="0.28"/>
 
-    <!-- Track 4: Tascam Backup with Drift Auto-Conform -->
-    <rect x="109" y="232" width="468" height="48" fill="#0f1d28"/>
-    <text x="16" y="253" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" font-weight="700" fill="#fbbf24">Tascam DR</text>
-    <text x="16" y="268" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" fill="#64748b">Backup WAV</text>
-    <rect x="122" y="237" width="386" height="38" rx="6" fill="#f59e0b" fill-opacity="0.16" stroke="#fbbf24" stroke-width="1.3"/>
-    <text x="129" y="249" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#fef3c7">Tascam_Backup.wav  ·  ⚡ -35.0 ppm Auto-Conformed</text>
-    <path d="M130 263 L138 256 L146 269 L154 255 L162 268 L170 257 L178 267 L186 254 L194 270 L202 256 L210 267 L218 255 L226 269 L234 257 L242 266 L250 255 L258 270 L266 257 L274 268 L282 255 L290 269 L298 257 L306 267 L314 255 L322 269 L330 258 L338 266 L346 255 L354 270 L362 257 L370 268 L378 256 L386 267 L394 255 L402 269 L410 257 L418 267 L426 255 L434 269 L442 257 L450 268 L458 256 L466 269 L474 257 L482 267 L498 262" fill="none" stroke="url(#waveAmber)" stroke-width="2" stroke-linecap="round"/>
+    <!-- Tile 4: Cam D -->
+    <rect x="307" y="104" width="289" height="56" rx="6" fill="url(#cam4Grad)" stroke="#1e293b" stroke-width="1.2"/>
+    <text x="319" y="119.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" fill="#e2e8f0">V4 · Drone / Balcony</text>
+    <text x="586" y="119.5" text-anchor="end" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#fcd34d">D012.MP4</text>
+    <path d="M428 150 Q451 129 474 150" fill="#fbbf24" opacity="0.22"/>
+    <circle cx="451" cy="133" r="6.5" fill="#fbbf24" opacity="0.28"/>
 
-    <!-- Red Playhead -->
-    <line x1="296" y1="34" x2="296" y2="296" stroke="#ef4444" stroke-width="2"/>
-    <polygon points="290,34 302,34 296,42" fill="#ef4444"/>
+    <!-- ZONE 2: Unified Resolve Transport & Meter Strip -->
+    <rect x="1" y="168" width="604" height="28" fill="#161b26"/>
+    <line x1="1" y1="168" x2="605" y2="168" stroke="#263248" stroke-width="1"/>
+    <line x1="1" y1="196" x2="605" y2="196" stroke="#263248" stroke-width="1"/>
+    <!-- Timecode -->
+    <rect x="10" y="173" width="84" height="18" rx="4" fill="#090d16" stroke="#334155" stroke-width="1"/>
+    <text x="52" y="185.5" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="10" font-weight="700" fill="#f8fafc">01:02:14:08</text>
+    <!-- Transport Buttons -->
+    <text x="114" y="185.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" fill="#94a3b8">◀◀</text>
+    <circle cx="144" cy="182" r="8.5" fill="#2563eb"/>
+    <polygon points="141.5,178 141.5,186 148.5,182" fill="#ffffff"/>
+    <text x="160" y="185.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" fill="#94a3b8">▶▶</text>
+    <!-- Live dB Meter -->
+    <rect x="192" y="177" width="86" height="4" rx="2" fill="#0f172a"/>
+    <rect x="192" y="177" width="62" height="4" rx="2" fill="#10b981"/>
+    <rect x="254" y="177" width="12" height="4" rx="2" fill="#f59e0b"/>
+    <rect x="192" y="184" width="86" height="4" rx="2" fill="#0f172a"/>
+    <rect x="192" y="184" width="58" height="4" rx="2" fill="#10b981"/>
+    <rect x="250" y="184" width="10" height="4" rx="2" fill="#f59e0b"/>
+    <text x="285" y="185.5" font-family="ui-monospace, SFMono-Regular, monospace" font-size="9" fill="#94a3b8">-8.4 dB</text>
+    <!-- Right Controls -->
+    <text x="594" y="185.5" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" fill="#94a3b8">Snap ●  Follow ●  S M L  Shift+Z</text>
+
+    <!-- ZONE 3: Resolve Track Headers + 120 FPS Metal Waveform Timeline -->
+    <!-- Timecode Ruler -->
+    <rect x="132" y="196" width="473" height="20" fill="#111827"/>
+    <text x="142" y="209" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" fill="#64748b">01:00:00</text>
+    <text x="256" y="209" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" fill="#64748b">01:02:00</text>
+    <text x="370" y="209" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" fill="#64748b">01:04:00</text>
+    <text x="484" y="209" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" fill="#64748b">01:06:00</text>
+    <line x1="132" y1="196" x2="132" y2="380" stroke="#263248" stroke-width="1"/>
+
+    <!-- V2 Track -->
+    <rect x="1" y="216" width="131" height="38" fill="#131926"/>
+    <rect x="6" y="222" width="22" height="14" rx="3" fill="#10b981" fill-opacity="0.22"/>
+    <text x="17" y="232" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" font-weight="700" fill="#34d399">V2</text>
+    <text x="33" y="232" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#e2e8f0">Cam B</text>
+    <text x="10" y="247" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">👁  M  S   · 14 clips</text>
+    <rect x="133" y="216" width="472" height="38" fill="#0f1520"/>
+    <rect x="196" y="221" width="286" height="28" rx="5" fill="#10b981" fill-opacity="0.20" stroke="#34d399" stroke-width="1.2"/>
+    <text x="203" y="231.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#ecfdf5">B001.MOV · High Confidence</text>
+    <path d="M204 242 L212 236 L220 245 L228 235 L236 245 L244 237 L252 244 L260 234 L268 246 L276 236 L284 244 L292 235 L300 245 L308 237 L316 244 L324 235 L332 246 L340 236 L348 244 L356 235 L364 245 L372 237 L380 244 L388 235 L396 245 L404 236 L412 244 L420 235 L428 245 L436 237 L444 244 L452 235 L460 245 L474 240" fill="none" stroke="#34d399" stroke-width="1.7" stroke-linecap="round"/>
+
+    <!-- V1 Track -->
+    <rect x="1" y="255" width="131" height="38" fill="#131926"/>
+    <rect x="6" y="261" width="22" height="14" rx="3" fill="#2563eb" fill-opacity="0.28"/>
+    <text x="17" y="271" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" font-weight="700" fill="#60a5fa">V1</text>
+    <text x="33" y="271" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#e2e8f0">Cam A</text>
+    <text x="10" y="286" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">👁  M  S   · 19 clips</text>
+    <rect x="133" y="255" width="472" height="38" fill="#0f1520"/>
+    <rect x="148" y="260" width="174" height="28" rx="5" fill="#2563eb" fill-opacity="0.22" stroke="#60a5fa" stroke-width="1.2"/>
+    <text x="155" y="270.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#eff6ff">A001.MOV</text>
+    <path d="M156 281 L164 275 L172 284 L180 274 L188 284 L196 276 L204 283 L212 273 L220 285 L228 275 L236 283 L244 274 L252 284 L260 276 L268 283 L276 274 L284 284 L292 276 L300 283 L314 279" fill="none" stroke="#60a5fa" stroke-width="1.7" stroke-linecap="round"/>
+    <rect x="358" y="260" width="176" height="28" rx="5" fill="#2563eb" fill-opacity="0.22" stroke="#60a5fa" stroke-width="1.2"/>
+    <text x="365" y="270.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#eff6ff">A002.MOV</text>
+    <path d="M366 281 L374 274 L382 284 L390 275 L398 283 L406 274 L414 285 L422 275 L430 284 L438 274 L446 284 L454 276 L462 283 L470 274 L478 285 L486 276 L494 283 L502 274 L510 284 L526 279" fill="none" stroke="#60a5fa" stroke-width="1.7" stroke-linecap="round"/>
+
+    <!-- Video / Audio Divider -->
+    <line x1="1" y1="295" x2="605" y2="295" stroke="#334155" stroke-width="1.5"/>
+
+    <!-- A1 Track (Master Audio) -->
+    <rect x="1" y="297" width="131" height="40" fill="#0f1b24"/>
+    <rect x="6" y="303" width="22" height="14" rx="3" fill="#14b8a6" fill-opacity="0.24"/>
+    <text x="17" y="313" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" font-weight="700" fill="#2dd4bf">A1</text>
+    <text x="33" y="313" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#2dd4bf">Zoom F3</text>
+    <rect x="34" y="320" width="14" height="12" rx="2.5" fill="#f59e0b"/>
+    <text x="41" y="329" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8" font-weight="800" fill="#090d16">S</text>
+    <text x="54" y="329" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">M  · Master</text>
+    <rect x="133" y="297" width="472" height="40" fill="#0c171f"/>
+    <rect x="142" y="302" width="430" height="30" rx="5" fill="#14b8a6" fill-opacity="0.20" stroke="#2dd4bf" stroke-width="1.3"/>
+    <text x="149" y="313" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#f0fdfa">🔒 Ceremony_Zoom_32bit.wav · 0.0 ppm Master Clock</text>
+    <path d="M150 324 L158 318 L166 328 L174 317 L182 327 L190 319 L198 326 L206 316 L214 329 L222 318 L230 326 L238 317 L246 328 L254 319 L262 326 L270 317 L278 329 L286 318 L294 327 L302 317 L310 328 L318 319 L326 326 L334 317 L342 328 L350 319 L358 326 L366 317 L374 329 L382 318 L390 327 L398 318 L406 326 L414 317 L422 328 L430 319 L438 326 L446 317 L454 328 L462 319 L470 327 L478 318 L486 328 L494 319 L502 326 L510 318 L518 328 L526 319 L534 326 L542 318 L550 327 L564 322" fill="none" stroke="#2dd4bf" stroke-width="1.7" stroke-linecap="round"/>
+
+    <!-- A2 Track (Drift-Corrected Backup) -->
+    <rect x="1" y="338" width="131" height="40" fill="#0f1b24"/>
+    <rect x="6" y="344" width="22" height="14" rx="3" fill="#f59e0b" fill-opacity="0.22"/>
+    <text x="17" y="354" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" font-weight="700" fill="#fbbf24">A2</text>
+    <text x="33" y="354" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#fbbf24">Tascam</text>
+    <text x="10" y="369" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">M  S  · -35.0 ppm</text>
+    <rect x="133" y="338" width="472" height="40" fill="#0c171f"/>
+    <rect x="150" y="343" width="406" height="30" rx="5" fill="#f59e0b" fill-opacity="0.18" stroke="#fbbf24" stroke-width="1.2"/>
+    <text x="157" y="354" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#fef3c7">Tascam_Backup.wav · ⚡ -35.0 ppm Auto-Conformed</text>
+    <path d="M158 365 L166 359 L174 369 L182 358 L190 368 L198 360 L206 367 L214 357 L222 370 L230 359 L238 367 L246 358 L254 369 L262 360 L270 367 L278 358 L286 370 L294 359 L302 368 L310 358 L318 369 L326 360 L334 367 L342 358 L350 369 L358 360 L366 367 L374 358 L382 370 L390 359 L398 368 L406 359 L414 367 L422 358 L430 369 L438 360 L446 367 L454 358 L462 369 L470 360 L478 368 L486 359 L494 369 L502 360 L510 367 L518 359 L526 369 L534 360 L548 364" fill="none" stroke="#fbbf24" stroke-width="1.7" stroke-linecap="round"/>
+
+    <!-- Crimson Resolve Playhead -->
+    <line x1="306" y1="196" x2="306" y2="378" stroke="#ef4444" stroke-width="2"/>
+    <polygon points="300,196 312,196 306,204" fill="#ef4444"/>
 
     <!-- Bottom Status Strip -->
-    <rect x="1" y="296" width="576" height="35" rx="12" fill="#151d2e"/>
-    <rect x="1" y="296" width="576" height="12" fill="#151d2e"/>
-    <text x="16" y="317" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5" fill="#94a3b8">Synced 485 clips across 3 groups · Export: Native Multicam (&lt;mc-clip&gt;) + Drift Conform</text>
+    <rect x="1" y="378" width="604" height="31" rx="12" fill="#161b26"/>
+    <rect x="1" y="378" width="604" height="12" fill="#161b26"/>
+    <text x="14" y="397" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#94a3b8">Synced 485 clips across 3 groups · 0.012 ms median · Export: Native Multicam (&lt;mc-clip&gt;)</text>
   </g>
 </svg>
