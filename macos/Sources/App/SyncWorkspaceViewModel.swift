@@ -59,6 +59,10 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    public var hasAmwaAafSdk: Bool {
+        session.hasAmwaAafSdk()
+    }
+
     public init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         let appCache = caches.appendingPathComponent("com.resolvesync.app/cache", isDirectory: true)
@@ -358,6 +362,12 @@ public final class SyncWorkspaceViewModel {
         guard ensureExportAllowed() else { return }
         try session.exportAafPlanToFile(outPath: url.path, includeVideo: true)
         statusBanner = "Exported Linked-Media AAF Plan to \(url.lastPathComponent)"
+    }
+
+    public func exportLinkedAaf(to url: URL) throws {
+        guard ensureExportAllowed() else { return }
+        try session.exportLinkedAafToFile(outPath: url.path, includeVideo: true)
+        statusBanner = "Exported Linked-Media AAF to \(url.lastPathComponent)"
     }
 
     public func saveProject(to url: URL) throws {

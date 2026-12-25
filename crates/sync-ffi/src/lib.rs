@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use sync_cache::{compute_file_content_hash, DiskCache, WaveformMipmaps};
 use sync_engine::{DecodeError, MediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress};
 use sync_interchange::{
-    build_aaf_export_plan, export_fcpxml, parse_fcpxml, AafExportOptions, FcpXmlExportOptions,
+    build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, has_amwa_aaf_sdk,
+    parse_fcpxml, validate_aaf_plan_native, AafExportOptions, FcpXmlExportOptions,
 };
 use sync_license::{EntitlementState, LicenseEdition, LicenseStore};
 use sync_model::{
@@ -710,6 +711,10 @@ impl SyncSession {
         Ok(())
     }
 
+    pub fn has_amwa_aaf_sdk(&self) -> bool {
+        has_amwa_aaf_sdk()
+    }
+
     pub fn export_aaf_plan_to_file(
         &self,
         out_path: String,
@@ -723,10 +728,33 @@ impl SyncSession {
                 ..Default::default()
             },
         );
+        validate_aaf_plan_native(&plan).map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
         plan.write_plan_json(Path::new(&out_path))
             .map_err(|e| FfiError::Interchange {
                 message: e.to_string(),
             })
+    }
+
+    pub fn export_linked_aaf_to_file(
+        &self,
+        out_path: String,
+        include_video: bool,
+    ) -> Result<(), FfiError> {
+        let guard = self.project.lock().unwrap();
+        let plan = build_aaf_export_plan(
+            &guard,
+            &AafExportOptions {
+                include_video_tracks: include_video,
+                ..Default::default()
+            },
+        );
+        export_linked_aaf_native(&plan, Path::new(&out_path)).map_err(|e| {
+            FfiError::Interchange {
+                message: e.to_string(),
+            }
+        })
     }
 
     pub fn prune_cache(&self, max_bytes: u64) -> Result<u64, FfiError> {

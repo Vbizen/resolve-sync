@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 @main
 struct ResolveSyncApp: App {
     @State private var vm = SyncWorkspaceViewModel()
+    private let updater = UpdaterController()
 
     var body: some Scene {
         WindowGroup {
@@ -18,6 +19,14 @@ struct ResolveSyncApp: App {
                 }
         }
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates...") {
+                    updater.checkForUpdates()
+                }
+                Button("Export Diagnostic Report...") {
+                    presentExportDiagnosticsPanel(vm: vm)
+                }
+            }
             CommandGroup(after: .newItem) {
                 Button("Open Project (.syncproj)...") {
                     presentOpenProjectPanel(vm: vm)
@@ -465,9 +474,27 @@ private func presentExportFcpxmlPanel(vm: SyncWorkspaceViewModel) {
 @MainActor
 private func presentExportAafPanel(vm: SyncWorkspaceViewModel) {
     let panel = NSSavePanel()
+    if vm.hasAmwaAafSdk {
+        panel.allowedContentTypes = [UTType(filenameExtension: "aaf") ?? .data]
+        panel.nameFieldStringValue = "\(vm.snapshot.name)_Synced.aaf"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? vm.exportLinkedAaf(to: url)
+        }
+    } else {
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "\(vm.snapshot.name)_LinkedAAF.aaf.json"
+        if panel.runModal() == .OK, let url = panel.url {
+            try? vm.exportAafPlan(to: url)
+        }
+    }
+}
+
+@MainActor
+private func presentExportDiagnosticsPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
     panel.allowedContentTypes = [.json]
-    panel.nameFieldStringValue = "\(vm.snapshot.name)_LinkedAAF.aaf.json"
+    panel.nameFieldStringValue = "ResolveSync_Diagnostics.json"
     if panel.runModal() == .OK, let url = panel.url {
-        try? vm.exportAafPlan(to: url)
+        try? DiagnosticExporter.export(from: vm, to: url)
     }
 }

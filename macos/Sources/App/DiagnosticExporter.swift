@@ -1,0 +1,77 @@
+import Foundation
+
+/// Privacy-safe diagnostic report exported for customer support without leaking
+/// private media paths, license keys, or footage.
+public struct DiagnosticReport: Codable, Sendable {
+    public let generatedAtISO8601: String
+    public let appVersion: String
+    public let macOSVersion: String
+    public let architecture: String
+    public let entitlementSummary: String
+    public let hasAmwaAafSdk: Bool
+    public let resolveStatus: String
+    public let trackCount: Int
+    public let clipCount: Int
+    public let islandCount: Int
+    public let unmatchedCount: Int
+    public let driftWarningCount: Int
+    public let lastSyncIngestMs: UInt64?
+    public let lastSyncIndexMs: UInt64?
+    public let lastSyncFineAlignMs: UInt64?
+    public let lastSyncRescueMs: UInt64?
+    public let lastSyncSolveMs: UInt64?
+    public let lastSyncTotalMs: UInt64?
+    public let lastCacheHits: UInt32?
+    public let lastCacheMisses: UInt32?
+}
+
+public enum DiagnosticExporter {
+    @MainActor
+    public static func export(from vm: SyncWorkspaceViewModel, to url: URL) throws {
+        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+        let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+
+        let entSummary: String
+        switch vm.entitlement {
+        case .licensed(_, _, _, let ed):
+            entSummary = "Licensed (\(ed))"
+        case .trialActive(let days, _):
+            entSummary = "TrialActive (\(days)d remaining)"
+        case .trialExpired(_, let tampered):
+            entSummary = "TrialExpired (clockTampered=\(tampered))"
+        }
+
+        let report = DiagnosticReport(
+            generatedAtISO8601: ISO8601DateFormatter().string(from: Date()),
+            appVersion: appVer,
+            macOSVersion: osVer,
+            architecture: arch,
+            entitlementSummary: entSummary,
+            hasAmwaAafSdk: vm.hasAmwaAafSdk,
+            resolveStatus: vm.resolveStatusText,
+            trackCount: vm.snapshot.tracks.count,
+            clipCount: vm.snapshot.clips.count,
+            islandCount: vm.snapshot.islands.count,
+            unmatchedCount: vm.unmatchedClips.count,
+            driftWarningCount: vm.snapshot.clips.filter { $0.driftWarning != nil }.count,
+            lastSyncIngestMs: vm.lastMetrics?.ingestMs,
+            lastSyncIndexMs: vm.lastMetrics?.indexMs,
+            lastSyncFineAlignMs: vm.lastMetrics?.fineAlignMs,
+            lastSyncRescueMs: vm.lastMetrics?.rescueMs,
+            lastSyncSolveMs: vm.lastMetrics?.solveMs,
+            lastSyncTotalMs: vm.lastMetrics?.totalMs,
+            lastCacheHits: vm.lastMetrics?.cacheHits,
+            lastCacheMisses: vm.lastMetrics?.cacheMisses
+        )
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(report)
+        try data.write(to: url, options: .atomic)
+    }
+}

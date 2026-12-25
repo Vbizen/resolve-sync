@@ -36,6 +36,7 @@ targets:
       - sdk: CoreAudio.framework
       - sdk: CoreMedia.framework
       - sdk: Metal.framework
+      - sdk: MetalKit.framework
       - sdk: UniformTypeIdentifiers.framework
       - framework: Frameworks/ResolveSyncCore.xcframework
         embed: false

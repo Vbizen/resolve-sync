@@ -10,3 +10,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sync-model.workspace = true
+
+[build-dependencies]
+cc = "1.1"

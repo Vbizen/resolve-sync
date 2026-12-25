@@ -840,6 +840,10 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     func exportFcpxmlToFile(outPath: String, opts: FfiFcpXmlExportOptions) throws 
     
+    func exportLinkedAafToFile(outPath: String, includeVideo: Bool) throws 
+    
+    func hasAmwaAafSdk()  -> Bool
+    
     func loadWaveformMipmaps(clipId: UInt32) throws  -> FfiWaveformMipmaps?
     
     func pruneCache(maxBytes: UInt64) throws  -> UInt64
@@ -1000,6 +1004,25 @@ open func exportFcpxmlToFile(outPath: String, opts: FfiFcpXmlExportOptions)throw
         FfiConverterTypeFfiFcpXmlExportOptions_lower(opts),uniffiCallStatus
     )
 }
+}
+    
+open func exportLinkedAafToFile(outPath: String, includeVideo: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_export_linked_aaf_to_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(outPath),
+        FfiConverterBool.lower(includeVideo),uniffiCallStatus
+    )
+}
+}
+    
+open func hasAmwaAafSdk() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_has_amwa_aaf_sdk(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
 open func loadWaveformMipmaps(clipId: UInt32)throws  -> FfiWaveformMipmaps?  {
@@ -3320,6 +3343,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_fcpxml_to_file() != 37057) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_linked_aaf_to_file() != 26464) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_has_amwa_aaf_sdk() != 65) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_load_waveform_mipmaps() != 9935) {
