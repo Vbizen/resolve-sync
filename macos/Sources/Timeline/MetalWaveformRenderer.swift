@@ -75,30 +75,40 @@ public final class MetalWaveformRenderer {
         self.pipelineState = pipeline
     }
 
-    /// Collect visible mipmapped waveform bars across all clips inside `[visibleMinX, visibleMaxX]`.
+    /// Collect visible mipmapped waveform bars across all clips inside `[visibleMinX, visibleMaxX]`
+    /// using variable per-track `TimelineTrackRow` geometry and dimmed state for disabled tracks.
     public static func buildVisibleBars(
         snapshot: FfiProjectSnapshot,
+        rows: [TimelineTrackRow],
         mipmaps: [UInt32: FfiWaveformMipmaps],
+        dimmedTrackIds: Set<UInt32>,
         pixelsPerSecond: Double,
         leftPadding: Double,
-        rulerHeight: Double,
-        trackHeight: Double,
-        trackSpacing: Double,
         visibleMinX: Double,
         visibleMaxX: Double,
-        visibleMinY: Double = 0.0
+        visibleMinY: Double = 0.0,
+        visibleMaxY: Double = .greatestFiniteMagnitude
     ) -> [MetalWaveformBarInstance] {
-        let trackRow: [UInt32: Int] = Dictionary(
-            uniqueKeysWithValues: snapshot.tracks.enumerated().map { ($1.id, $0) }
-        )
+        var rowByTrack: [UInt32: TimelineTrackRow] = [:]
+        rowByTrack.reserveCapacity(rows.count)
+        for row in rows {
+            rowByTrack[row.id] = row
+        }
+
         var bars: [MetalWaveformBarInstance] = []
         bars.reserveCapacity(4096)
 
         for clip in snapshot.clips {
-            guard let row = trackRow[clip.trackId],
+            guard let row = rowByTrack[clip.trackId],
                   let mm = mipmaps[clip.id],
                   !mm.levels.isEmpty
             else { continue }
+
+            let rowTop = Double(row.y)
+            let rowBottom = rowTop + Double(row.height)
+            if rowBottom < visibleMinY || rowTop > visibleMaxY {
+                continue
+            }
 
             let clipMinX = leftPadding + clip.timelineOffsetSeconds * pixelsPerSecond
             let clipMaxX = clipMinX + clip.media.durationSeconds * pixelsPerSecond
@@ -112,11 +122,23 @@ public final class MetalWaveformRenderer {
             let bucketCount = min(level.mins.count, level.maxs.count)
             guard bucketCount > 0 else { continue }
 
-            let laneTop = rulerHeight + 6.0 + Double(row) * (trackHeight + trackSpacing) + 20.0 - visibleMinY
-            let waveHeight = max(8.0, trackHeight - 26.0)
+            let headerInset: Double = row.height >= 48 ? 19.0 : 14.0
+            let waveHeight = max(6.0, Double(row.height) - headerInset - 5.0)
+            let laneTop = rowTop + headerInset - visibleMinY
             let midY = Float(laneTop + waveHeight * 0.5)
-            let halfH = Float(waveHeight * 0.48)
-            let color = barColor(for: clip)
+            let halfH = Float(waveHeight * 0.46)
+
+            let isDimmed = dimmedTrackIds.contains(clip.trackId)
+            let color: SIMD4<Float>
+            if clip.status == .unmatched {
+                color = SIMD4<Float>(0.95, 0.35, 0.35, isDimmed ? 0.30 : 0.82)
+            } else {
+                color = TimelineLayout.trackWaveformSIMD(
+                    kind: row.track.kind,
+                    colorIndex: row.colorIndex,
+                    dimmed: isDimmed
+                )
+            }
 
             let bucketSec = Double(level.samplesPerBucket) / Double(mm.sampleRate)
             let startX = floor(max(clipMinX, visibleMinX))
@@ -188,21 +210,5 @@ public final class MetalWaveformRenderer {
         let byteLen = nextCap * MemoryLayout<MetalWaveformBarInstance>.stride
         instanceBuffer = device.makeBuffer(length: byteLen, options: .storageModeShared)
         instanceCapacity = nextCap
-    }
-
-    private static func barColor(for clip: FfiClip) -> SIMD4<Float> {
-        if clip.locked { return SIMD4<Float>(0.68, 0.38, 0.96, 0.85) }
-        if clip.driftWarning != nil { return SIMD4<Float>(0.98, 0.62, 0.16, 0.88) }
-        switch clip.status {
-        case .synced(let confidence, _):
-            switch confidence {
-            case .high: return SIMD4<Float>(0.22, 0.82, 0.45, 0.82)
-            case .medium: return SIMD4<Float>(0.25, 0.60, 0.96, 0.82)
-            case .low: return SIMD4<Float>(0.96, 0.84, 0.24, 0.82)
-            }
-        case .locked: return SIMD4<Float>(0.68, 0.38, 0.96, 0.85)
-        case .unmatched: return SIMD4<Float>(0.94, 0.28, 0.28, 0.85)
-        case .pending: return SIMD4<Float>(0.55, 0.55, 0.58, 0.70)
-        }
     }
 }

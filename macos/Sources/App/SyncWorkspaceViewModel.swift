@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Foundation
 import Observation
@@ -41,17 +42,32 @@ private final class WeakViewModelBox: @unchecked Sendable {
     }
 }
 
-private enum TimelineEditAction {
-    case moveClip(clipId: UInt32, oldOffset: Double, newOffset: Double)
-    case lockClip(clipId: UInt32, oldLocked: Bool, newLocked: Bool)
+/// Serializable desktop UI state saved inside `.syncproj` files so reopening restores
+/// track heights, preview video/audio disables, mute/solo, zoom, playhead, and multicam grid.
+private struct WorkspaceUIState: Codable {
+    var disabledVideoTrackIds: [UInt32] = []
+    var mutedTrackIds: [UInt32] = []
+    var soloedTrackIds: [UInt32] = []
+    var masterVolume: Float = 1.0
+    var videoTrackHeight: Double = 68.0
+    var audioTrackHeight: Double = 58.0
+    var customTrackHeights: [String: Double] = [:]
+    var pixelsPerSecond: Double = 14.0
+    var playheadSeconds: Double = 0.0
+    var followPlayhead: Bool = true
+    var snapToFrames: Bool = true
+    var gridMode: String = MulticamGridMode.grid2x2.rawValue
 }
 
 /// Main view model orchestrating the Rust `SyncSession`, `LicenseManager`,
-/// native `AVFoundationMediaDecoder`, multi-track `AVAudioEngine`, active-track
-/// lip-sync video preview, Undo/Redo, and DaVinci Resolve Studio bridge.
+/// native `AVFoundationMediaDecoder`, hybrid `MultiTrackAudioEngine`,
+/// `1×1`–`4×4` `LipSyncVideoController`, lossless Undo/Redo, `.syncproj` persistence,
+/// offline media relinking, and DaVinci Resolve Studio bridge.
 @MainActor
 @Observable
 public final class SyncWorkspaceViewModel {
+    private static let recentProjectsDefaultsKey = "com.resolvesync.recentProjects"
+
     public private(set) var snapshot: FfiProjectSnapshot
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
     public private(set) var entitlement: FfiEntitlementState = .trialActive(daysRemaining: 14, trialEndsUnix: 0)
@@ -64,12 +80,35 @@ public final class SyncWorkspaceViewModel {
     public private(set) var statusBanner: String?
     public private(set) var resolveStatusText: String = "Resolve: Checking..."
 
+    // Document & Offline Media State
+    public private(set) var currentProjectURL: URL? = nil
+    public private(set) var hasUnsavedChanges: Bool = false
+    public private(set) var recentProjectURLs: [URL] = []
+    public private(set) var offlineClipIds: Set<UInt32> = []
+
+    // Preview-only Video Disable (Eye icon)
+    public private(set) var disabledVideoTracks: Set<UInt32> = []
+
+    // Timeline Layout, Heights & Navigation
+    public var videoTrackHeight: CGFloat = TrackHeightPreset.medium.videoHeight
+    public var audioTrackHeight: CGFloat = TrackHeightPreset.medium.audioHeight
+    public var customTrackHeights: [UInt32: CGFloat] = [:]
+    public var timelineVerticalScrollY: CGFloat = 0.0
+    public var externalVerticalScrollY: CGFloat? = nil
+    public var timelineViewportWidth: CGFloat = 960.0
+
     public var playheadSeconds: Double = 0.0
     public var pixelsPerSecond: CGFloat = 14.0
-    public var selectedClipId: UInt32?
+    public var selectedClipIds: Set<UInt32> = []
+    public var selectedClipId: UInt32? = nil
     public var isPlaying: Bool = false
+    public var followPlayhead: Bool = true
+    public var snapToFrames: Bool = true
+    public var showInspector: Bool = false
     public var showLicenseSheet: Bool = false
     public var showUnmatchedDrawer: Bool = false
+    public var renamingTrackId: UInt32? = nil
+    public var renameTrackDraft: String = ""
     public var applyDriftCorrectionOnExport: Bool = true
     public var pushAsMulticamClip: Bool = false
     public var scrollToRequest: (id: UUID, seconds: Double)?
@@ -82,8 +121,8 @@ public final class SyncWorkspaceViewModel {
     private let decoder = AVFoundationMediaDecoder()
     private let resolveBridge = ResolveBridgeService()
     private let cacheDirectory: String
-    private var undoStack: [TimelineEditAction] = []
-    private var redoStack: [TimelineEditAction] = []
+    private var undoStack: [String] = []
+    private var redoStack: [String] = []
     private var pendingImportBatches: [(urls: [URL], defaultKind: FfiTrackKind)] = []
     private var syncTimer: Timer?
     private var syncStartDate: Date?
@@ -94,8 +133,42 @@ public final class SyncWorkspaceViewModel {
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
 
+    public var windowTitle: String {
+        let base = currentProjectURL?.deletingPathExtension().lastPathComponent ?? snapshot.name
+        return hasUnsavedChanges ? "\(base) — Edited" : base
+    }
+
+    public var timelineLayoutResult: (rows: [TimelineTrackRow], dividerY: CGFloat?, totalContentHeight: CGFloat) {
+        TimelineLayout.computeRows(
+            snapshot: snapshot,
+            videoHeight: videoTrackHeight,
+            audioHeight: audioTrackHeight,
+            customHeights: customTrackHeights
+        )
+    }
+
+    public var dimmedTrackIds: Set<UInt32> {
+        var dimmed = disabledVideoTracks
+        for track in snapshot.tracks {
+            if audioEngine.isTrackMuted(track.id) {
+                dimmed.insert(track.id)
+            }
+        }
+        return dimmed
+    }
+
+    public var allCameraScratchMutedOnExport: Bool {
+        let cams = snapshot.tracks.filter { $0.kind == .camera }
+        return !cams.isEmpty && cams.allSatisfy(\.muteScratchAudioOnExport)
+    }
+
     public var unmatchedClips: [FfiClip] {
         snapshot.clips.filter { $0.status == .unmatched }
+    }
+
+    public var selectedClip: FfiClip? {
+        guard let cid = selectedClipId else { return nil }
+        return snapshot.clips.first(where: { $0.id == cid })
     }
 
     public var canExport: Bool {
@@ -122,6 +195,10 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    public var formattedPlayheadTimecode: String {
+        TimelineLayout.formatTimecode(seconds: playheadSeconds, fps: snapshot.timelineFps)
+    }
+
     public init() {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         let appCache = caches.appendingPathComponent("com.resolvesync.app/cache", isDirectory: true)
@@ -139,33 +216,553 @@ public final class SyncWorkspaceViewModel {
         let initialSession = try! SyncSession(name: "Untitled Shoot", fps: .fps23976, cacheDir: appCache.path)
         self.session = initialSession
         self.snapshot = initialSession.snapshot()
+        self.recentProjectURLs = Self.loadRecentProjects()
 
         audioEngine.onPlayheadTick = { [weak self] t in
             guard let self else { return }
             self.playheadSeconds = t
-            self.videoController.syncPreview(
-                snapshot: self.snapshot,
-                playheadSeconds: t,
-                preferredClipId: self.selectedClipId,
-                isPlaying: self.isPlaying
-            )
+            self.syncVideoPreview()
         }
 
         audioEngine.onPlaybackEnded = { [weak self] in
             guard let self else { return }
             self.isPlaying = false
-            self.videoController.syncPreview(
-                snapshot: self.snapshot,
-                playheadSeconds: self.playheadSeconds,
-                preferredClipId: self.selectedClipId,
-                isPlaying: false
-            )
+            self.syncVideoPreview()
         }
     }
 
+    // MARK: - Video Preview & Multicam Grid
+
+    public func syncVideoPreview() {
+        videoController.syncPreview(
+            snapshot: snapshot,
+            playheadSeconds: playheadSeconds,
+            preferredClipId: selectedClipId,
+            disabledVideoTracks: disabledVideoTracks,
+            isPlaying: isPlaying,
+            playbackRate: audioEngine.playbackRate
+        )
+    }
+
+    public func setGridMode(_ mode: MulticamGridMode) {
+        videoController.gridMode = mode
+        if mode != .single {
+            videoController.focusedTrackId = nil
+        }
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func handleMulticamTileClick(trackId: UInt32) {
+        // Select active clip on that camera if one intersects the playhead
+        if let clip = snapshot.clips.first(where: {
+            $0.trackId == trackId
+                && playheadSeconds >= $0.timelineOffsetSeconds
+                && playheadSeconds <= $0.timelineOffsetSeconds + $0.media.durationSeconds
+        }) {
+            selectedClipId = clip.id
+            selectedClipIds = [clip.id]
+        }
+
+        // Single-click solos this camera's audio for instant lip-sync check;
+        // clicking an already-soloed camera returns to full mix.
+        if audioEngine.soloedTracks == [trackId] {
+            audioEngine.setOnlyTrackSoloed(nil)
+        } else {
+            audioEngine.setOnlyTrackSoloed(trackId)
+        }
+        syncVideoPreview()
+    }
+
+    public func handleMulticamTileDoubleClick(trackId: UInt32) {
+        videoController.toggleZoomTrack(trackId)
+        syncVideoPreview()
+    }
+
+    public func autoSelectDefaultGridMode() {
+        let camCount = snapshot.tracks.filter { $0.kind == .camera }.count
+        if camCount >= 10 {
+            videoController.gridMode = .grid4x4
+        } else if camCount >= 5 {
+            videoController.gridMode = .grid3x3
+        } else if camCount >= 2 {
+            videoController.gridMode = .grid2x2
+        } else {
+            videoController.gridMode = .single
+        }
+        videoController.currentPage = 0
+        videoController.focusedTrackId = nil
+    }
+
+    // MARK: - Preview Track Controls (Video Eye / Audio Mute / Solo)
+
+    public func isVideoEnabled(_ trackId: UInt32) -> Bool {
+        !disabledVideoTracks.contains(trackId)
+    }
+
+    public func toggleVideoEnabled(trackId: UInt32) {
+        if disabledVideoTracks.contains(trackId) {
+            disabledVideoTracks.remove(trackId)
+        } else {
+            disabledVideoTracks.insert(trackId)
+            if videoController.focusedTrackId == trackId {
+                videoController.focusedTrackId = nil
+            }
+        }
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func toggleTrackMuted(trackId: UInt32) {
+        let next = !audioEngine.isTrackMuted(trackId)
+        audioEngine.setTrackMuted(trackId, muted: next)
+        markEdited()
+    }
+
+    public func toggleTrackSoloed(trackId: UInt32) {
+        let next = !audioEngine.isTrackSoloed(trackId)
+        audioEngine.setTrackSoloed(trackId, soloed: next)
+        markEdited()
+    }
+
+    public func muteAllTracksExcept(trackId: UInt32) {
+        audioEngine.muteAllTracksExcept(trackId, allTrackIds: snapshot.tracks.map(\.id))
+        markEdited()
+    }
+
+    public func unmuteAllTracks() {
+        audioEngine.unmuteAllTracks()
+        markEdited()
+    }
+
+    // MARK: - Track Height Controls
+
+    public func applyHeightPreset(_ preset: TrackHeightPreset) {
+        videoTrackHeight = preset.videoHeight
+        audioTrackHeight = preset.audioHeight
+        customTrackHeights.removeAll()
+        markEdited()
+    }
+
+    public func setCustomTrackHeight(_ trackId: UInt32, height: CGFloat) {
+        customTrackHeights[trackId] = TimelineLayout.clampHeight(height)
+        markEdited()
+    }
+
+    public func resetCustomTrackHeights() {
+        customTrackHeights.removeAll()
+        markEdited()
+    }
+
+    // MARK: - Track Editing (Rename, Reorder, Lock All, Delete, Export Mute)
+
+    public func beginRenameTrack(_ trackId: UInt32) {
+        guard let track = snapshot.tracks.first(where: { $0.id == trackId }) else { return }
+        renamingTrackId = trackId
+        renameTrackDraft = track.name
+    }
+
+    public func commitRenameTrack() {
+        guard let tid = renamingTrackId else { return }
+        let trimmed = renameTrackDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingTrackId = nil
+        guard !trimmed.isEmpty else { return }
+        pushUndoSnapshot()
+        try? session.renameTrack(trackId: tid, newName: trimmed)
+        snapshot = session.snapshot()
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func canMoveTrackVisually(_ trackId: UInt32, up: Bool) -> Bool {
+        let rows = timelineLayoutResult.rows
+        guard let idx = rows.firstIndex(where: { $0.id == trackId }) else { return false }
+        let targetIdx = up ? idx - 1 : idx + 1
+        guard targetIdx >= 0 && targetIdx < rows.count else { return false }
+        return rows[targetIdx].track.kind == rows[idx].track.kind
+    }
+
+    public func moveTrackVisually(_ trackId: UInt32, up: Bool) {
+        let rows = timelineLayoutResult.rows
+        guard let idx = rows.firstIndex(where: { $0.id == trackId }) else { return }
+        let targetIdx = up ? idx - 1 : idx + 1
+        guard targetIdx >= 0 && targetIdx < rows.count else { return }
+        let otherId = rows[targetIdx].id
+        guard rows[targetIdx].track.kind == rows[idx].track.kind else { return }
+
+        pushUndoSnapshot()
+        try? session.swapTracks(trackA: trackId, trackB: otherId)
+
+        // Swap per-track UI state (heights, disabled video, mute, solo) to follow the moved track
+        swapTrackUIState(trackId, otherId)
+        snapshot = session.snapshot()
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func deleteTrack(_ trackId: UInt32) {
+        stopPlayback()
+        pushUndoSnapshot()
+        try? session.deleteTrack(trackId: trackId)
+        disabledVideoTracks.remove(trackId)
+        customTrackHeights.removeValue(forKey: trackId)
+        audioEngine.setTrackMuted(trackId, muted: false)
+        audioEngine.setTrackSoloed(trackId, soloed: false)
+        snapshot = session.snapshot()
+        selectedClipIds.removeAll()
+        selectedClipId = nil
+        reloadMipmapsFromCache()
+        recomputeOfflineClips()
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func setTrackClipsLocked(_ trackId: UInt32, locked: Bool) {
+        pushUndoSnapshot()
+        _ = try? session.setTrackClipsLocked(trackId: trackId, locked: locked)
+        snapshot = session.snapshot()
+        markEdited()
+    }
+
+    public func selectAllClipsOnTrack(_ trackId: UInt32) {
+        let clips = snapshot.clips.filter { $0.trackId == trackId }
+        selectedClipIds = Set(clips.map(\.id))
+        selectedClipId = clips.first?.id
+        syncVideoPreview()
+    }
+
+    public func jumpToFirstClipOnTrack(_ trackId: UInt32) {
+        guard let first = snapshot.clips
+            .filter({ $0.trackId == trackId })
+            .min(by: { $0.timelineOffsetSeconds < $1.timelineOffsetSeconds })
+        else { return }
+        jumpToTime(first.timelineOffsetSeconds, selectClipId: first.id)
+    }
+
+    public func toggleScratchAudioMuteOnExport(trackId: UInt32) {
+        guard let track = snapshot.tracks.first(where: { $0.id == trackId }) else { return }
+        pushUndoSnapshot()
+        try? session.setTrackMuteScratch(trackId: trackId, muted: !track.muteScratchAudioOnExport)
+        snapshot = session.snapshot()
+        markEdited()
+    }
+
+    public func toggleAllCameraScratchMuteOnExport() {
+        let next = !allCameraScratchMutedOnExport
+        pushUndoSnapshot()
+        session.setAllCameraTracksMuteScratch(muted: next)
+        snapshot = session.snapshot()
+        markEdited()
+    }
+
+    private func swapTrackUIState(_ a: UInt32, _ b: UInt32) {
+        let aDis = disabledVideoTracks.contains(a)
+        let bDis = disabledVideoTracks.contains(b)
+        if bDis { disabledVideoTracks.insert(a) } else { disabledVideoTracks.remove(a) }
+        if aDis { disabledVideoTracks.insert(b) } else { disabledVideoTracks.remove(b) }
+
+        let aMuted = audioEngine.isTrackMuted(a)
+        let bMuted = audioEngine.isTrackMuted(b)
+        audioEngine.setTrackMuted(a, muted: bMuted)
+        audioEngine.setTrackMuted(b, muted: aMuted)
+
+        let aSolo = audioEngine.isTrackSoloed(a)
+        let bSolo = audioEngine.isTrackSoloed(b)
+        audioEngine.setTrackSoloed(a, soloed: bSolo)
+        audioEngine.setTrackSoloed(b, soloed: aSolo)
+
+        let hA = customTrackHeights[a]
+        let hB = customTrackHeights[b]
+        customTrackHeights[a] = hB
+        customTrackHeights[b] = hA
+    }
+
+    // MARK: - Selection, Multi-Clip Drag, Nudge, Lock & Undo/Redo
+
+    public func updateSelection(clipIds: Set<UInt32>, primary: UInt32?) {
+        selectedClipIds = clipIds
+        selectedClipId = primary ?? clipIds.first
+        syncVideoPreview()
+    }
+
+    public func moveClips(_ updates: [UInt32: Double]) {
+        for (cid, offset) in updates {
+            try? session.setClipOffset(clipId: cid, offsetSeconds: max(0.0, offset))
+        }
+        snapshot = session.snapshot()
+        syncVideoPreview()
+    }
+
+    public func commitClipsDrag(_ changes: [UInt32: (old: Double, new: Double)]) {
+        guard !changes.isEmpty else { return }
+        // Temporarily revert to old offsets to record exact pre-drag undo state, then re-apply new offsets
+        for (cid, pair) in changes {
+            try? session.setClipOffset(clipId: cid, offsetSeconds: pair.old)
+        }
+        pushUndoSnapshot()
+        for (cid, pair) in changes {
+            try? session.setClipOffset(clipId: cid, offsetSeconds: pair.new)
+        }
+        snapshot = session.snapshot()
+        markEdited()
+    }
+
+    public func nudgeSelectedClips(frames: Int) {
+        let targets: Set<UInt32>
+        if !selectedClipIds.isEmpty {
+            targets = selectedClipIds
+        } else if let cid = selectedClipId {
+            targets = [cid]
+        } else {
+            return
+        }
+        let delta = Double(frames) * frameDurationSeconds
+        pushUndoSnapshot()
+        for clip in snapshot.clips where targets.contains(clip.id) {
+            try? session.setClipOffset(
+                clipId: clip.id,
+                offsetSeconds: max(0.0, clip.timelineOffsetSeconds + delta)
+            )
+        }
+        snapshot = session.snapshot()
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func toggleLockClip(_ clipId: UInt32? = nil) {
+        let targetId = clipId ?? selectedClipId
+        guard let cid = targetId,
+              let clip = snapshot.clips.first(where: { $0.id == cid })
+        else { return }
+        pushUndoSnapshot()
+        try? session.setClipLocked(clipId: cid, locked: !clip.locked)
+        snapshot = session.snapshot()
+        markEdited()
+    }
+
+    public func handleClipContextAction(_ action: TimelineClipContextAction, onRequestBakeWav: (FfiClip) -> Void) {
+        switch action {
+        case .toggleLock(let cid):
+            toggleLockClip(cid)
+        case .nudge(let cid, let frames):
+            if !selectedClipIds.contains(cid) {
+                selectedClipIds = [cid]
+                selectedClipId = cid
+            }
+            nudgeSelectedClips(frames: frames)
+        case .jumpToStart(let cid):
+            if let clip = snapshot.clips.first(where: { $0.id == cid }) {
+                jumpToTime(clip.timelineOffsetSeconds, selectClipId: cid)
+            }
+        case .jumpToEnd(let cid):
+            if let clip = snapshot.clips.first(where: { $0.id == cid }) {
+                jumpToTime(clip.timelineOffsetSeconds + clip.media.durationSeconds, selectClipId: cid)
+            }
+        case .revealInFinder(let cid):
+            if let clip = snapshot.clips.first(where: { $0.id == cid }) {
+                let url = URL(fileURLWithPath: clip.media.path)
+                if FileManager.default.fileExists(atPath: url.path) {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                } else {
+                    statusBanner = "File offline: \(url.lastPathComponent) — use Relink Media Folder."
+                }
+            }
+        case .showInfo(let cid):
+            selectedClipId = cid
+            selectedClipIds = [cid]
+            showInspector = true
+            syncVideoPreview()
+        case .bakeDriftedWav(let cid):
+            if let clip = snapshot.clips.first(where: { $0.id == cid }) {
+                onRequestBakeWav(clip)
+            }
+        }
+    }
+
+    private func pushUndoSnapshot() {
+        if let json = try? session.serializeProjectJson() {
+            undoStack.append(json)
+            if undoStack.count > 40 {
+                undoStack.removeFirst()
+            }
+            redoStack.removeAll()
+        }
+    }
+
+    public func undo() {
+        guard let prevJson = undoStack.popLast(),
+              let currentJson = try? session.serializeProjectJson()
+        else { return }
+        redoStack.append(currentJson)
+        try? session.restoreProjectJson(json: prevJson)
+        snapshot = session.snapshot()
+        reloadMipmapsFromCache()
+        recomputeOfflineClips()
+        syncVideoPreview()
+        markEdited()
+    }
+
+    public func redo() {
+        guard let nextJson = redoStack.popLast(),
+              let currentJson = try? session.serializeProjectJson()
+        else { return }
+        undoStack.append(currentJson)
+        try? session.restoreProjectJson(json: nextJson)
+        snapshot = session.snapshot()
+        reloadMipmapsFromCache()
+        recomputeOfflineClips()
+        syncVideoPreview()
+        markEdited()
+    }
+
+    // MARK: - Playback, Transport, J/K/L Shuttle & Zoom
+
+    public func togglePlayback() {
+        if isPlaying {
+            stopPlayback()
+        } else {
+            startPlayback(rate: 1.0)
+        }
+    }
+
+    public func startPlayback(rate: Double = 1.0) {
+        guard !snapshot.clips.isEmpty else { return }
+        let maxEnd = snapshot.clips
+            .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
+            .max() ?? 0.0
+        if rate > 0 && maxEnd > 0.0 && playheadSeconds >= maxEnd - 0.05 {
+            playheadSeconds = 0.0
+        }
+
+        let activeSession = session
+        let activeDecoder = decoder
+        audioEngine.play(
+            snapshot: snapshot,
+            from: playheadSeconds,
+            rate: rate,
+            cachedPcmProvider: { clipId in
+                try? activeSession.loadCachedPcm(clipId: clipId)
+            },
+            fallbackDecoder: activeDecoder
+        )
+        isPlaying = audioEngine.isPlaying
+        syncVideoPreview()
+    }
+
+    public func stopPlayback() {
+        audioEngine.stop()
+        isPlaying = false
+        syncVideoPreview()
+    }
+
+    public func shuttleReverse() {
+        if !isPlaying {
+            startPlayback(rate: -1.0)
+        } else if audioEngine.playbackRate > 0 {
+            startPlayback(rate: -1.0)
+        } else if audioEngine.playbackRate > -1.5 {
+            startPlayback(rate: -2.0)
+        } else {
+            startPlayback(rate: -4.0)
+        }
+    }
+
+    public func shuttlePause() {
+        stopPlayback()
+    }
+
+    public func shuttleForward() {
+        if !isPlaying {
+            startPlayback(rate: 1.0)
+        } else if audioEngine.playbackRate < 0 {
+            startPlayback(rate: 1.0)
+        } else if audioEngine.playbackRate < 1.5 {
+            startPlayback(rate: 2.0)
+        } else {
+            startPlayback(rate: 4.0)
+        }
+    }
+
+    public func stepFrames(_ count: Int) {
+        stopPlayback()
+        let next = max(0.0, playheadSeconds + Double(count) * frameDurationSeconds)
+        scrub(to: next)
+    }
+
+    public func jumpToPreviousClipEdge() {
+        let edges = sortedClipEdges()
+        let eps = 0.02
+        if let prev = edges.last(where: { $0 < playheadSeconds - eps }) {
+            jumpToTime(prev)
+        } else {
+            jumpToTime(0.0)
+        }
+    }
+
+    public func jumpToNextClipEdge() {
+        let edges = sortedClipEdges()
+        let eps = 0.02
+        if let next = edges.first(where: { $0 > playheadSeconds + eps }) {
+            jumpToTime(next)
+        }
+    }
+
+    private func sortedClipEdges() -> [Double] {
+        var vals: [Double] = [0.0]
+        vals.reserveCapacity(snapshot.clips.count * 2 + 1)
+        for c in snapshot.clips {
+            vals.append(c.timelineOffsetSeconds)
+            vals.append(c.timelineOffsetSeconds + c.media.durationSeconds)
+        }
+        vals.sort()
+        return vals
+    }
+
+    public func scrub(to seconds: Double) {
+        let wasPlaying = isPlaying
+        let rate = audioEngine.playbackRate
+        if wasPlaying { audioEngine.stop() }
+        playheadSeconds = max(0.0, seconds)
+        syncVideoPreview()
+        if wasPlaying {
+            startPlayback(rate: rate)
+        }
+    }
+
+    public func jumpToTime(_ seconds: Double, selectClipId: UInt32? = nil) {
+        if let cid = selectClipId {
+            selectedClipId = cid
+            selectedClipIds = [cid]
+        }
+        scrub(to: seconds)
+        scrollToRequest = (id: UUID(), seconds: max(0.0, seconds))
+    }
+
+    public func zoomToFitTimeline() {
+        let maxEnd = snapshot.clips
+            .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
+            .max() ?? 60.0
+        let usableWidth = max(320.0, timelineViewportWidth - 64.0)
+        let targetPps = usableWidth / CGFloat(max(5.0, maxEnd))
+        pixelsPerSecond = max(0.25, min(260.0, targetPps))
+        scrollToRequest = (id: UUID(), seconds: 0.0)
+    }
+
+    public func zoomIn() {
+        pixelsPerSecond = min(260.0, pixelsPerSecond * 1.35)
+    }
+
+    public func zoomOut() {
+        pixelsPerSecond = max(0.25, pixelsPerSecond / 1.35)
+    }
+
+    // MARK: - Project Settings, Sample Shoot & Import
+
     public func setTimelineFps(_ fps: FfiFrameRate) {
+        pushUndoSnapshot()
         session.setTimelineFps(fps: fps)
         snapshot = session.snapshot()
+        markEdited()
     }
 
     public func loadSampleWeddingShoot() {
@@ -182,55 +779,29 @@ public final class SyncWorkspaceViewModel {
                 if tr.kind == .camera {
                     try? fresh.setTrackMuteScratch(trackId: tid, muted: true)
                 }
-                for file in tr.files {
-                    _ = try fresh.addClipWithDecoder(trackId: tid, filePath: file.path, decoder: decoder)
+                for url in tr.fileURLs {
+                    _ = try fresh.addClipWithDecoder(trackId: tid, filePath: url.path, decoder: decoder)
                     clipCount += 1
                 }
             }
-            self.session = fresh
-            self.snapshot = fresh.snapshot()
-            self.mipmaps = [:]
-            self.undoStack.removeAll()
-            self.redoStack.removeAll()
-            self.selectedClipId = nil
-            self.playheadSeconds = 0
-            self.pixelsPerSecond = 28.0
-            self.statusBanner = "Loaded Sample Wedding Shoot (\(clipCount) clips) — click Sync to test!"
+
+            replaceSession(fresh, projectURL: nil)
+            statusBanner = "Loaded Sample Wedding Shoot (\(tracks.count) tracks, \(clipCount) clips) — click Sync!"
         } catch {
-            self.statusBanner = "Failed to generate sample shoot: \(error.localizedDescription)"
+            statusBanner = "Failed to generate sample shoot: \(error.localizedDescription)"
         }
-    }
-
-    public func activateLicenseKey(_ key: String) throws {
-        guard let lm = licenseManager else { return }
-        entitlement = try lm.activateKey(key: key)
-        statusBanner = "Perpetual license activated offline."
-    }
-
-    public func deactivateLicense() {
-        if let next = try? licenseManager?.deactivate() {
-            entitlement = next
-            statusBanner = "License removed from this Mac."
-        }
-    }
-
-    public func jumpToTime(_ seconds: Double, selectClipId: UInt32? = nil) {
-        if let cid = selectClipId {
-            selectedClipId = cid
-        }
-        scrub(to: seconds)
-        scrollToRequest = (UUID(), seconds)
     }
 
     public func refreshResolveStatus() {
         Task {
             do {
-                let info = try await resolveBridge.detect()
-                if info.ok, let proj = info.projectName {
-                    let tier = (info.isStudio ?? false) ? "Studio" : "Free"
-                    resolveStatusText = "Resolve \(tier) \(info.version ?? "") — \(proj)"
+                let res = try await resolveBridge.detect()
+                if res.ok {
+                    let ver = res.resolveVersion ?? "Studio"
+                    let proj = res.projectName ?? "Active Project"
+                    resolveStatusText = "Resolve \(ver) • \(proj)"
                 } else {
-                    resolveStatusText = "Resolve Studio not connected (FCPXML/AAF export always available)"
+                    resolveStatusText = "Resolve Studio not connected (XML/AAF export always ready)"
                 }
             } catch {
                 resolveStatusText = "Resolve bridge unavailable"
@@ -238,11 +809,27 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    public func handleOpenedURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        if ext == "syncproj" {
+            do {
+                try openProject(from: url)
+            } catch {
+                statusBanner = "Failed to open \(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        } else {
+            importURLs([url])
+        }
+    }
+
     public func importURLs(_ urls: [URL], defaultKind: FfiTrackKind = .camera) {
         guard !urls.isEmpty else { return }
 
-        // If the user drops or picks a DaVinci Resolve timeline XML (.fcpxml or FCP7 .xml),
-        // load it directly via our Syncaila-style Resolve XML roundtrip importer!
+        if let projURL = urls.first(where: { $0.pathExtension.lowercased() == "syncproj" }) {
+            handleOpenedURL(projURL)
+            return
+        }
+
         if let xmlURL = urls.first(where: {
             let ext = $0.pathExtension.lowercased()
             return ext == "fcpxml" || ext == "xml"
@@ -286,15 +873,10 @@ public final class SyncWorkspaceViewModel {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let vm = vmRef.value else { return }
-                        vm.session = imported
-                        vm.snapshot = finalSnap
-                        vm.mipmaps = [:]
-                        vm.undoStack.removeAll()
-                        vm.redoStack.removeAll()
-                        vm.selectedClipId = nil
-                        vm.playheadSeconds = 0.0
+                        vm.replaceSession(imported, projectURL: nil)
                         vm.isImporting = false
                         vm.progressText = "Ready"
+                        vm.hasUnsavedChanges = true
                         let missing = max(0, finalSnap.clips.count - Int(refreshed))
                         if missing > 0 {
                             vm.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed)/\(finalSnap.clips.count) clips probed, \(missing) offline/unreadable)."
@@ -364,12 +946,10 @@ public final class SyncWorkspaceViewModel {
                         }
                     }
 
-                    // Create track lazily on first readable clip or reuse existing track for this folder
                     let tid: UInt32
                     if let existing = trackId {
                         tid = existing
                     } else {
-                        // Quick check before creating track so unreadable-only folders don't leave empty tracks
                         do {
                             _ = try activeDecoder.probe(path: file.path)
                             let created = activeSession.addTrack(name: group.name, kind: group.kind)
@@ -419,6 +999,10 @@ public final class SyncWorkspaceViewModel {
                     guard let vm = vmRef.value else { return }
                     vm.snapshot = finalSnap
                     vm.progressText = "Ready"
+                    vm.recomputeOfflineClips()
+                    vm.autoSelectDefaultGridMode()
+                    vm.syncVideoPreview()
+                    if finalAdded > 0 { vm.markEdited() }
                     if finalAdded == 0 && finalSkipped > 0 {
                         vm.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
                     } else if finalSkipped > 0 {
@@ -431,6 +1015,8 @@ public final class SyncWorkspaceViewModel {
             }
         }
     }
+
+    // MARK: - Sync Execution
 
     private func startSyncTimer() {
         syncTimer?.invalidate()
@@ -531,6 +1117,11 @@ public final class SyncWorkspaceViewModel {
                         vm.progressFraction = 1.0
                         vm.undoStack.removeAll()
                         vm.redoStack.removeAll()
+                        vm.audioEngine.clearCachedAudio()
+                        vm.recomputeOfflineClips()
+                        vm.zoomToFitTimeline()
+                        vm.syncVideoPreview()
+                        vm.markEdited()
 
                         let totalStr = Self.formatDurationMs(metrics.totalMs)
                         let decodeStr = Self.formatDurationMs(metrics.ingestMs)
@@ -569,116 +1160,7 @@ public final class SyncWorkspaceViewModel {
         session.cancelSync()
     }
 
-    public func togglePlayback() {
-        if isPlaying {
-            stopPlayback()
-        } else {
-            guard !snapshot.clips.isEmpty else { return }
-            let maxEnd = snapshot.clips
-                .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
-                .max() ?? 0.0
-            if maxEnd > 0.0 && playheadSeconds >= maxEnd - 0.05 {
-                playheadSeconds = 0.0
-            }
-            audioEngine.play(snapshot: snapshot, from: playheadSeconds)
-            isPlaying = audioEngine.isPlaying
-            videoController.syncPreview(
-                snapshot: snapshot,
-                playheadSeconds: playheadSeconds,
-                preferredClipId: selectedClipId,
-                isPlaying: isPlaying
-            )
-        }
-    }
-
-    public func stopPlayback() {
-        audioEngine.stop()
-        isPlaying = false
-        videoController.syncPreview(
-            snapshot: snapshot,
-            playheadSeconds: playheadSeconds,
-            preferredClipId: selectedClipId,
-            isPlaying: false
-        )
-    }
-
-    public func scrub(to seconds: Double) {
-        let wasPlaying = isPlaying
-        if wasPlaying { audioEngine.stop() }
-        playheadSeconds = max(0.0, seconds)
-        videoController.syncPreview(
-            snapshot: snapshot,
-            playheadSeconds: playheadSeconds,
-            preferredClipId: selectedClipId,
-            isPlaying: wasPlaying
-        )
-        if wasPlaying {
-            audioEngine.play(snapshot: snapshot, from: playheadSeconds)
-        }
-    }
-
-    public func moveClip(_ clipId: UInt32, to offsetSeconds: Double) {
-        try? session.setClipOffset(clipId: clipId, offsetSeconds: offsetSeconds)
-        snapshot = session.snapshot()
-    }
-
-    public func commitClipDrag(_ clipId: UInt32, from oldOffset: Double, to newOffset: Double) {
-        undoStack.append(.moveClip(clipId: clipId, oldOffset: oldOffset, newOffset: newOffset))
-        redoStack.removeAll()
-    }
-
-    public func nudgeSelectedClip(deltaSeconds: Double) {
-        guard let cid = selectedClipId,
-              let clip = snapshot.clips.first(where: { $0.id == cid })
-        else { return }
-        let oldOffset = clip.timelineOffsetSeconds
-        let newOffset = max(0.0, oldOffset + deltaSeconds)
-        moveClip(cid, to: newOffset)
-        undoStack.append(.moveClip(clipId: cid, oldOffset: oldOffset, newOffset: newOffset))
-        redoStack.removeAll()
-    }
-
-    public func toggleLockSelectedClip() {
-        guard let cid = selectedClipId,
-              let clip = snapshot.clips.first(where: { $0.id == cid })
-        else { return }
-        let oldLocked = clip.locked
-        let newLocked = !oldLocked
-        try? session.setClipLocked(clipId: cid, locked: newLocked)
-        snapshot = session.snapshot()
-        undoStack.append(.lockClip(clipId: cid, oldLocked: oldLocked, newLocked: newLocked))
-        redoStack.removeAll()
-    }
-
-    public func undo() {
-        guard let action = undoStack.popLast() else { return }
-        switch action {
-        case .moveClip(let clipId, let oldOffset, _):
-            try? session.setClipOffset(clipId: clipId, offsetSeconds: oldOffset)
-        case .lockClip(let clipId, let oldLocked, _):
-            try? session.setClipLocked(clipId: clipId, locked: oldLocked)
-        }
-        redoStack.append(action)
-        snapshot = session.snapshot()
-    }
-
-    public func redo() {
-        guard let action = redoStack.popLast() else { return }
-        switch action {
-        case .moveClip(let clipId, _, let newOffset):
-            try? session.setClipOffset(clipId: clipId, offsetSeconds: newOffset)
-        case .lockClip(let clipId, _, let newLocked):
-            try? session.setClipLocked(clipId: clipId, locked: newLocked)
-        }
-        undoStack.append(action)
-        snapshot = session.snapshot()
-    }
-
-    public func toggleScratchAudioMuteOnExport(trackId: UInt32) {
-        guard let track = snapshot.tracks.first(where: { $0.id == trackId }) else { return }
-        try? session.setTrackMuteScratch(trackId: trackId, muted: !track.muteScratchAudioOnExport)
-        snapshot = session.snapshot()
-    }
+    // MARK: - Resolve Studio & Interchange Exports
 
     public func pullFromResolveStudio() {
         Task {
@@ -692,12 +1174,9 @@ public final class SyncWorkspaceViewModel {
                 }
                 let imported = try SyncSession.importFcpxml(fcpxmlPath: fcpxmlPath, cacheDir: cacheDirectory)
                 let refreshed = try imported.refreshImportedClips(decoder: decoder)
-                self.session = imported
-                self.snapshot = imported.snapshot()
-                self.mipmaps = [:]
-                self.undoStack.removeAll()
-                self.redoStack.removeAll()
-                self.statusBanner = "Pulled '\(res.timelineName ?? "Timeline")' from Resolve (\(refreshed) clips probed)."
+                replaceSession(imported, projectURL: nil)
+                hasUnsavedChanges = true
+                statusBanner = "Pulled '\(res.timelineName ?? "Timeline")' from Resolve (\(refreshed) clips probed)."
             } catch {
                 statusBanner = "Resolve pull failed: \(error.localizedDescription)"
             }
@@ -771,25 +1250,185 @@ public final class SyncWorkspaceViewModel {
         statusBanner = "Exported Linked-Media AAF to \(url.lastPathComponent)"
     }
 
+    // MARK: - Project Save / Save As / Open / Recent / Relink
+
+    public func saveCurrentProjectIfBound() throws -> Bool {
+        guard let url = currentProjectURL else { return false }
+        try saveProject(to: url)
+        return true
+    }
+
     public func saveProject(to url: URL) throws {
+        let uiState = WorkspaceUIState(
+            disabledVideoTrackIds: Array(disabledVideoTracks).sorted(),
+            mutedTrackIds: Array(audioEngine.mutedTracks).sorted(),
+            soloedTrackIds: Array(audioEngine.soloedTracks).sorted(),
+            masterVolume: audioEngine.masterVolume,
+            videoTrackHeight: Double(videoTrackHeight),
+            audioTrackHeight: Double(audioTrackHeight),
+            customTrackHeights: Dictionary(uniqueKeysWithValues: customTrackHeights.map { (String($0.key), Double($0.value)) }),
+            pixelsPerSecond: Double(pixelsPerSecond),
+            playheadSeconds: playheadSeconds,
+            followPlayhead: followPlayhead,
+            snapToFrames: snapToFrames,
+            gridMode: videoController.gridMode.rawValue
+        )
+        if let encoded = try? JSONEncoder().encode(uiState),
+           let jsonStr = String(data: encoded, encoding: .utf8)
+        {
+            session.setUiStateJson(json: jsonStr)
+        }
+        let stem = url.deletingPathExtension().lastPathComponent
+        if !stem.isEmpty {
+            session.setProjectName(name: stem)
+            snapshot = session.snapshot()
+        }
         try session.saveProject(projectPath: url.path)
+        currentProjectURL = url
+        hasUnsavedChanges = false
+        recordRecentProject(url)
         statusBanner = "Saved \(url.lastPathComponent)"
     }
 
     public func openProject(from url: URL) throws {
+        stopPlayback()
         let loaded = try SyncSession.openProject(projectPath: url.path, cacheDir: cacheDirectory)
-        self.session = loaded
-        self.snapshot = loaded.snapshot()
-        self.undoStack.removeAll()
-        self.redoStack.removeAll()
-        var loadedMipmaps: [UInt32: FfiWaveformMipmaps] = [:]
-        for clip in snapshot.clips {
-            if let mm = try? loaded.loadWaveformMipmaps(clipId: clip.id) {
-                loadedMipmaps[clip.id] = mm
+        replaceSession(loaded, projectURL: url)
+        recordRecentProject(url)
+
+        // Restore persisted workspace UI state if present
+        if let jsonStr = loaded.getUiStateJson(),
+           let data = jsonStr.data(using: .utf8),
+           let ui = try? JSONDecoder().decode(WorkspaceUIState.self, from: data)
+        {
+            disabledVideoTracks = Set(ui.disabledVideoTrackIds)
+            audioEngine.restoreMonitorState(
+                muted: Set(ui.mutedTrackIds),
+                soloed: Set(ui.soloedTrackIds),
+                volume: ui.masterVolume
+            )
+            videoTrackHeight = TimelineLayout.clampHeight(CGFloat(ui.videoTrackHeight))
+            audioTrackHeight = TimelineLayout.clampHeight(CGFloat(ui.audioTrackHeight))
+            var restoredHeights: [UInt32: CGFloat] = [:]
+            for (k, v) in ui.customTrackHeights {
+                if let tid = UInt32(k) {
+                    restoredHeights[tid] = TimelineLayout.clampHeight(CGFloat(v))
+                }
+            }
+            customTrackHeights = restoredHeights
+            pixelsPerSecond = max(0.25, min(260.0, CGFloat(ui.pixelsPerSecond)))
+            playheadSeconds = max(0.0, ui.playheadSeconds)
+            followPlayhead = ui.followPlayhead
+            snapToFrames = ui.snapToFrames
+            if let mode = MulticamGridMode(rawValue: ui.gridMode) {
+                videoController.gridMode = mode
             }
         }
-        self.mipmaps = loadedMipmaps
-        statusBanner = "Opened \(url.lastPathComponent)"
+
+        hasUnsavedChanges = false
+        syncVideoPreview()
+        if offlineClipIds.isEmpty {
+            statusBanner = "Opened \(url.lastPathComponent) (\(snapshot.tracks.count) tracks, \(snapshot.clips.count) clips)"
+        } else {
+            statusBanner = "Opened \(url.lastPathComponent) — \(offlineClipIds.count) clip(s) offline. Click Relink Media Folder."
+        }
+    }
+
+    public func relinkMediaFolder(at url: URL) {
+        stopPlayback()
+        do {
+            let count = try session.relinkMediaFolder(folderPath: url.path)
+            snapshot = session.snapshot()
+            audioEngine.clearCachedAudio()
+            reloadMipmapsFromCache()
+            recomputeOfflineClips()
+            syncVideoPreview()
+            if count > 0 {
+                markEdited()
+                statusBanner = "Relinked \(count) offline clip(s) from \(url.lastPathComponent)."
+            } else {
+                statusBanner = "No matching offline filenames found in \(url.lastPathComponent)."
+            }
+        } catch {
+            statusBanner = "Relink failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func clearRecentProjects() {
+        recentProjectURLs = []
+        UserDefaults.standard.removeObject(forKey: Self.recentProjectsDefaultsKey)
+    }
+
+    private func recordRecentProject(_ url: URL) {
+        var list = recentProjectURLs.filter { $0.path != url.path }
+        list.insert(url, at: 0)
+        if list.count > 10 {
+            list = Array(list.prefix(10))
+        }
+        recentProjectURLs = list
+        UserDefaults.standard.set(list.map(\.path), forKey: Self.recentProjectsDefaultsKey)
+    }
+
+    private static func loadRecentProjects() -> [URL] {
+        let paths = UserDefaults.standard.stringArray(forKey: recentProjectsDefaultsKey) ?? []
+        return paths.compactMap { path in
+            FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
+        }
+    }
+
+    private func replaceSession(_ nextSession: SyncSession, projectURL: URL?) {
+        stopPlayback()
+        session = nextSession
+        snapshot = nextSession.snapshot()
+        currentProjectURL = projectURL
+        hasUnsavedChanges = false
+        undoStack.removeAll()
+        redoStack.removeAll()
+        selectedClipIds.removeAll()
+        selectedClipId = nil
+        disabledVideoTracks.removeAll()
+        customTrackHeights.removeAll()
+        audioEngine.unmuteAllTracks()
+        audioEngine.clearCachedAudio()
+        playheadSeconds = 0.0
+        reloadMipmapsFromCache()
+        recomputeOfflineClips()
+        autoSelectDefaultGridMode()
+        syncVideoPreview()
+    }
+
+    private func reloadMipmapsFromCache() {
+        var loaded: [UInt32: FfiWaveformMipmaps] = [:]
+        for clip in snapshot.clips {
+            if let mm = try? session.loadWaveformMipmaps(clipId: clip.id) {
+                loaded[clip.id] = mm
+            }
+        }
+        mipmaps = loaded
+    }
+
+    private func recomputeOfflineClips() {
+        var missing: Set<UInt32> = []
+        var pathCache: [String: Bool] = [:]
+        for clip in snapshot.clips {
+            let p = clip.media.path
+            let exists: Bool
+            if let cached = pathCache[p] {
+                exists = cached
+            } else {
+                let ok = FileManager.default.fileExists(atPath: p)
+                pathCache[p] = ok
+                exists = ok
+            }
+            if !exists {
+                missing.insert(clip.id)
+            }
+        }
+        offlineClipIds = missing
+    }
+
+    private func markEdited() {
+        hasUnsavedChanges = true
     }
 
     private func ensureExportAllowed() -> Bool {
@@ -803,6 +1442,8 @@ public final class SyncWorkspaceViewModel {
         }
         return true
     }
+
+    // MARK: - Recursive Folder Import Scanner
 
     private struct ImportTrackGroup: Sendable {
         let name: String
@@ -860,137 +1501,117 @@ public final class SyncWorkspaceViewModel {
         defaultKind: FfiTrackKind,
         depth: Int
     ) -> [ImportTrackGroup] {
-        guard depth < 6 else {
-            let all = collectSupportedMediaRecursive(in: folder)
-            guard !all.isEmpty else { return [] }
-            return [ImportTrackGroup(
-                name: folder.lastPathComponent,
-                kind: inferTrackKind(for: all, defaultKind: defaultKind),
-                files: all
-            )]
-        }
-
         let fm = FileManager.default
         guard let children = try? fm.contentsOfDirectory(
             at: folder,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+            includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
         }
 
-        var directFiles: [URL] = []
+        var directMedia: [URL] = []
         var subdirs: [URL] = []
-
         for child in children {
-            if child.lastPathComponent.hasPrefix("._") { continue }
-            let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-            if values?.isDirectory == true {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: child.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
                 if !ignoredFolderNames.contains(child.lastPathComponent.lowercased()) {
                     subdirs.append(child)
                 }
             } else if isSupportedMediaFile(child) {
-                directFiles.append(child)
+                directMedia.append(child)
             }
         }
 
-        directFiles.sort {
+        directMedia.sort {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
         subdirs.sort {
             $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
 
-        // Gather recursive media for each immediate subdirectory
-        var nonEmptySubdirs: [(url: URL, files: [URL])] = []
-        for sub in subdirs {
-            let subFiles = collectSupportedMediaRecursive(in: sub)
-            if !subFiles.isEmpty {
-                nonEmptySubdirs.append((url: sub, files: subFiles))
-            }
+        var groups: [ImportTrackGroup] = []
+
+        if !directMedia.isEmpty {
+            let kind = inferTrackKind(for: directMedia, defaultKind: defaultKind)
+            groups.append(ImportTrackGroup(
+                name: folder.lastPathComponent,
+                kind: kind,
+                files: directMedia
+            ))
         }
 
-        // Case 1: Parent shoot folder containing 2+ camera/recorder subfolders (e.g., Shoot/Cam1..4)
-        // -> Create one dedicated track per camera subfolder!
-        if directFiles.isEmpty && nonEmptySubdirs.count >= 2 {
-            return nonEmptySubdirs.map { entry in
-                ImportTrackGroup(
-                    name: entry.url.lastPathComponent,
-                    kind: inferTrackKind(for: entry.files, defaultKind: defaultKind),
-                    files: entry.files
-                )
+        if depth == 0 && !subdirs.isEmpty {
+            let allSubdirsAreCardWrappers = subdirs.allSatisfy {
+                cameraCardWrapperNames.contains($0.lastPathComponent.lowercased())
             }
-        }
+            if allSubdirsAreCardWrappers {
+                let nested = collectMediaRecursively(in: folder)
+                if !nested.isEmpty {
+                    let kind = inferTrackKind(for: nested, defaultKind: defaultKind)
+                    return [ImportTrackGroup(name: folder.lastPathComponent, kind: kind, files: nested)]
+                }
+                return groups
+            }
 
-        // Case 2: Single media-bearing subfolder (either a camera card like PRIVATE/M4ROOT/CLIP,
-        // or a wrapper directory containing multiple camera folders one level deeper)
-        if directFiles.isEmpty && nonEmptySubdirs.count == 1 {
-            let only = nonEmptySubdirs[0]
-            if !cameraCardWrapperNames.contains(only.url.lastPathComponent.lowercased()) {
-                let unwrapped = resolveFolderGroups(in: only.url, defaultKind: defaultKind, depth: depth + 1)
-                if unwrapped.count >= 2 {
-                    return unwrapped
+            for sub in subdirs {
+                let nestedFiles = collectMediaRecursively(in: sub)
+                if !nestedFiles.isEmpty {
+                    let kind = inferTrackKind(for: nestedFiles, defaultKind: defaultKind)
+                    groups.append(ImportTrackGroup(
+                        name: sub.lastPathComponent,
+                        kind: kind,
+                        files: nestedFiles
+                    ))
                 }
             }
-            return [ImportTrackGroup(
-                name: folder.lastPathComponent,
-                kind: inferTrackKind(for: only.files, defaultKind: defaultKind),
-                files: only.files
-            )]
+            return groups
         }
 
-        // Case 3: Folder has direct media files (and possibly additional camera/audio subfolders)
-        var result: [ImportTrackGroup] = []
-        if !directFiles.isEmpty {
-            result.append(ImportTrackGroup(
-                name: folder.lastPathComponent,
-                kind: inferTrackKind(for: directFiles, defaultKind: defaultKind),
-                files: directFiles
-            ))
+        if directMedia.isEmpty && !subdirs.isEmpty {
+            let nested = collectMediaRecursively(in: folder)
+            if !nested.isEmpty {
+                let kind = inferTrackKind(for: nested, defaultKind: defaultKind)
+                groups.append(ImportTrackGroup(name: folder.lastPathComponent, kind: kind, files: nested))
+            }
         }
-        for entry in nonEmptySubdirs {
-            result.append(ImportTrackGroup(
-                name: entry.url.lastPathComponent,
-                kind: inferTrackKind(for: entry.files, defaultKind: defaultKind),
-                files: entry.files
-            ))
-        }
-        return result
+
+        return groups
     }
 
-    nonisolated private static func collectSupportedMediaRecursive(in folder: URL) -> [URL] {
+    nonisolated private static func collectMediaRecursively(in folder: URL) -> [URL] {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: folder,
-            includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
         ) else {
             return []
         }
 
-        var collected: [URL] = []
-        for case let itemURL as URL in enumerator {
-            let name = itemURL.lastPathComponent
-            if name.hasPrefix("._") { continue }
-            let values = try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
-            if values?.isDirectory == true {
-                if ignoredFolderNames.contains(name.lowercased()) {
+        var found: [URL] = []
+        for case let item as URL in enumerator {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: item.path, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                if ignoredFolderNames.contains(item.lastPathComponent.lowercased()) {
                     enumerator.skipDescendants()
                 }
-                continue
-            }
-            if isSupportedMediaFile(itemURL) {
-                collected.append(itemURL)
+            } else if isSupportedMediaFile(item) {
+                found.append(item)
             }
         }
-
-        return collected.sorted {
-            $0.path.localizedStandardCompare($1.path) == .orderedAscending
+        return found.sorted {
+            $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
         }
     }
 
     nonisolated private static func isSupportedMediaFile(_ url: URL) -> Bool {
-        guard !url.lastPathComponent.hasPrefix("._") else { return false }
+        let name = url.lastPathComponent
+        if name.hasPrefix("._") || name.hasPrefix(".") {
+            return false
+        }
         return AVFoundationMediaDecoder.supportedExtensions.contains(url.pathExtension.lowercased())
     }
 
@@ -998,9 +1619,33 @@ public final class SyncWorkspaceViewModel {
         for files: [URL],
         defaultKind: FfiTrackKind
     ) -> FfiTrackKind {
-        let allAudio = !files.isEmpty && files.allSatisfy {
+        guard !files.isEmpty else { return defaultKind }
+        let allAudio = files.allSatisfy {
             AVFoundationMediaDecoder.audioOnlyExtensions.contains($0.pathExtension.lowercased())
         }
-        return allAudio ? .externalAudio : defaultKind
+        return allAudio ? .externalAudio : .camera
+    }
+
+    // MARK: - License Management
+
+    public func activateLicense(key: String) {
+        guard let lm = licenseManager else {
+            statusBanner = "License storage unavailable."
+            return
+        }
+        do {
+            entitlement = try lm.activateKey(licenseKey: key)
+            statusBanner = "Perpetual license activated!"
+        } catch {
+            statusBanner = "License activation failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func deactivateLicense() {
+        guard let lm = licenseManager else { return }
+        if let next = try? lm.deactivate() {
+            entitlement = next
+            statusBanner = "License removed from this Mac."
+        }
     }
 }

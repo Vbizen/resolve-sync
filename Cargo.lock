@@ -1062,6 +1062,7 @@ name = "sync-ffi"
 version = "0.1.0"
 dependencies = [
  "rayon",
+ "serde_json",
  "sync-cache",
  "sync-engine",
  "sync-interchange",

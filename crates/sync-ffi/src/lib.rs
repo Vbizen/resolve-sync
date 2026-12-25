@@ -413,6 +413,12 @@ pub struct FfiFcpXmlExportOptions {
     pub include_unmatched_markers: bool,
 }
 
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiCachedPcm {
+    pub sample_rate: u32,
+    pub samples: Vec<f32>,
+}
+
 /// Callback implemented in Swift via `AVFoundation` / `CoreAudio` on macOS.
 #[uniffi::export(callback_interface)]
 pub trait ForeignMediaDecoder: Send + Sync {
@@ -846,6 +852,211 @@ impl SyncSession {
                 message: e.to_string(),
             }
         })
+    }
+
+    pub fn set_project_name(&self, name: String) {
+        let mut guard = self.project.lock().unwrap();
+        if !name.trim().is_empty() {
+            guard.name = name;
+        }
+    }
+
+    pub fn rename_track(&self, track_id: u32, new_name: String) -> Result<(), FfiError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(FfiError::InvalidArgument {
+                message: "Track name cannot be empty".to_string(),
+            });
+        }
+        let mut guard = self.project.lock().unwrap();
+        let track = guard
+            .tracks
+            .get_mut(track_id as usize)
+            .ok_or_else(|| FfiError::InvalidArgument {
+                message: format!("Unknown track_id {track_id}"),
+            })?;
+        track.name = trimmed.to_string();
+        Ok(())
+    }
+
+    pub fn swap_tracks(&self, track_a: u32, track_b: u32) -> Result<(), FfiError> {
+        let mut guard = self.project.lock().unwrap();
+        if !guard.swap_tracks(track_a as usize, track_b as usize) {
+            return Err(FfiError::InvalidArgument {
+                message: format!("Cannot swap tracks {track_a} and {track_b}"),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn delete_track(&self, track_id: u32) -> Result<(), FfiError> {
+        let mut guard = self.project.lock().unwrap();
+        if !guard.delete_track(track_id as usize) {
+            return Err(FfiError::InvalidArgument {
+                message: format!("Unknown track_id {track_id}"),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn set_track_clips_locked(&self, track_id: u32, locked: bool) -> Result<u32, FfiError> {
+        let mut guard = self.project.lock().unwrap();
+        if (track_id as usize) >= guard.tracks.len() {
+            return Err(FfiError::InvalidArgument {
+                message: format!("Unknown track_id {track_id}"),
+            });
+        }
+        let mut count = 0u32;
+        for clip in &mut guard.clips {
+            if clip.track_id == TrackId(track_id) {
+                clip.locked = locked;
+                if locked {
+                    clip.status = SyncStatus::Locked;
+                } else if matches!(clip.status, SyncStatus::Locked) {
+                    clip.status = SyncStatus::Synced {
+                        confidence: SyncConfidence::High,
+                        z_score: 0.0,
+                    };
+                }
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn set_all_camera_tracks_mute_scratch(&self, muted: bool) {
+        let mut guard = self.project.lock().unwrap();
+        for track in &mut guard.tracks {
+            if track.kind == TrackKind::Camera {
+                track.mute_scratch_audio_on_export = muted;
+            }
+        }
+    }
+
+    pub fn get_ui_state_json(&self) -> Option<String> {
+        let guard = self.project.lock().unwrap();
+        guard.ui_state_json.clone()
+    }
+
+    pub fn set_ui_state_json(&self, json: Option<String>) {
+        let mut guard = self.project.lock().unwrap();
+        guard.ui_state_json = json;
+    }
+
+    pub fn serialize_project_json(&self) -> Result<String, FfiError> {
+        let guard = self.project.lock().unwrap();
+        serde_json::to_string(&*guard).map_err(|e| FfiError::Io {
+            message: e.to_string(),
+        })
+    }
+
+    pub fn restore_project_json(&self, json: String) -> Result<(), FfiError> {
+        let parsed: Project = serde_json::from_str(&json).map_err(|e| FfiError::Io {
+            message: e.to_string(),
+        })?;
+        let mut guard = self.project.lock().unwrap();
+        *guard = parsed;
+        Ok(())
+    }
+
+    /// Load cached mono PCM audio for instant zero-latency camera scratch playback in the macOS app.
+    pub fn load_cached_pcm(&self, clip_id: u32) -> Result<Option<FfiCachedPcm>, FfiError> {
+        let Some(cache) = &self.cache else {
+            return Ok(None);
+        };
+        let (hash, sr) = {
+            let guard = self.project.lock().unwrap();
+            let clip = guard
+                .clips
+                .get(clip_id as usize)
+                .ok_or_else(|| FfiError::InvalidArgument {
+                    message: format!("Unknown clip_id {clip_id}"),
+                })?;
+            (clip.content_hash.clone(), guard.config.analysis_sample_rate)
+        };
+        let pcm = cache.get_pcm(&hash, sr).map_err(|e| FfiError::Io {
+            message: e.to_string(),
+        })?;
+        Ok(pcm.map(|samples| FfiCachedPcm {
+            sample_rate: sr,
+            samples,
+        }))
+    }
+
+    /// Recursively scan `folder_path` and relink any offline clips whose media file is missing on disk.
+    pub fn relink_media_folder(&self, folder_path: String) -> Result<u32, FfiError> {
+        use std::collections::HashMap;
+        let root = Path::new(&folder_path);
+        if !root.is_dir() {
+            return Err(FfiError::InvalidArgument {
+                message: format!("Not a directory: {folder_path}"),
+            });
+        }
+
+        let mut by_name: HashMap<String, Vec<(PathBuf, u64)>> = HashMap::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_dir() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if !name.starts_with('.') {
+                            stack.push(path);
+                        }
+                    }
+                } else if ft.is_file() {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        by_name
+                            .entry(name.to_ascii_lowercase())
+                            .or_default()
+                            .push((path, size));
+                    }
+                }
+            }
+        }
+
+        let mut relinked = 0u32;
+        let mut guard = self.project.lock().unwrap();
+        for clip in &mut guard.clips {
+            if clip.media.path.is_file() {
+                continue;
+            }
+            let Some(fname) = clip
+                .media
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|s| s.to_ascii_lowercase())
+            else {
+                continue;
+            };
+            let Some(candidates) = by_name.get(&fname) else {
+                continue;
+            };
+            let chosen = if clip.media.file_size > 0 {
+                candidates
+                    .iter()
+                    .find(|(_, sz)| *sz == clip.media.file_size)
+                    .or_else(|| candidates.first())
+            } else {
+                candidates.first()
+            };
+            if let Some((new_path, _)) = chosen {
+                clip.media.path = new_path.clone();
+                if let Ok(hash) = compute_file_content_hash(new_path) {
+                    clip.content_hash = hash;
+                }
+                relinked += 1;
+            }
+        }
+        Ok(relinked)
     }
 
     pub fn prune_cache(&self, max_bytes: u64) -> Result<u64, FfiError> {

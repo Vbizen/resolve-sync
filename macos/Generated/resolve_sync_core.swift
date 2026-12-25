@@ -841,6 +841,8 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
      */
     func conformDriftedWavToFile(clipId: UInt32, outPath: String) throws 
     
+    func deleteTrack(trackId: UInt32) throws 
+    
     func exportAafPlanToFile(outPath: String, includeVideo: Bool) throws 
     
     func exportFcpxmlToFile(outPath: String, opts: FfiFcpXmlExportOptions) throws 
@@ -852,30 +854,59 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
      */
     func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool) throws 
     
+    func getUiStateJson()  -> String?
+    
     func hasAmwaAafSdk()  -> Bool
+    
+    /**
+     * Load cached mono PCM audio for instant zero-latency camera scratch playback in the macOS app.
+     */
+    func loadCachedPcm(clipId: UInt32) throws  -> FfiCachedPcm?
     
     func loadWaveformMipmaps(clipId: UInt32) throws  -> FfiWaveformMipmaps?
     
     func pruneCache(maxBytes: UInt64) throws  -> UInt64
     
     /**
-     * Re-probe imported FCPXML clips via native AVFoundation decoder and compute BLAKE3 hashes.
+     * Re-probe imported FCPXML/XMEML clips in parallel (deduplicated by unique path)
+     * via the native decoder and compute fast 128 KB BLAKE3 content hashes.
      */
     func refreshImportedClips(decoder: ForeignMediaDecoder) throws  -> UInt32
+    
+    /**
+     * Recursively scan `folder_path` and relink any offline clips whose media file is missing on disk.
+     */
+    func relinkMediaFolder(folderPath: String) throws  -> UInt32
+    
+    func renameTrack(trackId: UInt32, newName: String) throws 
+    
+    func restoreProjectJson(json: String) throws 
     
     func runSync(decoder: ForeignMediaDecoder, progress: ForeignProgressListener?) throws  -> FfiSyncMetrics
     
     func saveProject(projectPath: String) throws 
     
+    func serializeProjectJson() throws  -> String
+    
+    func setAllCameraTracksMuteScratch(muted: Bool) 
+    
     func setClipLocked(clipId: UInt32, locked: Bool) throws 
     
     func setClipOffset(clipId: UInt32, offsetSeconds: Double) throws 
     
+    func setProjectName(name: String) 
+    
     func setTimelineFps(fps: FfiFrameRate) 
+    
+    func setTrackClipsLocked(trackId: UInt32, locked: Bool) throws  -> UInt32
     
     func setTrackMuteScratch(trackId: UInt32, muted: Bool) throws 
     
+    func setUiStateJson(json: String?) 
+    
     func snapshot()  -> FfiProjectSnapshot
+    
+    func swapTracks(trackA: UInt32, trackB: UInt32) throws 
     
 }
 /**
@@ -1009,6 +1040,15 @@ open func conformDriftedWavToFile(clipId: UInt32, outPath: String)throws   {try 
 }
 }
     
+open func deleteTrack(trackId: UInt32)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_delete_track(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(trackId),uniffiCallStatus
+    )
+}
+}
+    
 open func exportAafPlanToFile(outPath: String, includeVideo: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_export_aaf_plan_to_file(
@@ -1054,11 +1094,33 @@ open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, drop
 }
 }
     
+open func getUiStateJson() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_get_ui_state_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func hasAmwaAafSdk() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_has_amwa_aaf_sdk(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Load cached mono PCM audio for instant zero-latency camera scratch playback in the macOS app.
+     */
+open func loadCachedPcm(clipId: UInt32)throws  -> FfiCachedPcm?  {
+    return try  FfiConverterOptionTypeFfiCachedPcm.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_load_cached_pcm(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(clipId),uniffiCallStatus
     )
 })
 }
@@ -1084,7 +1146,8 @@ open func pruneCache(maxBytes: UInt64)throws  -> UInt64  {
 }
     
     /**
-     * Re-probe imported FCPXML clips via native AVFoundation decoder and compute BLAKE3 hashes.
+     * Re-probe imported FCPXML/XMEML clips in parallel (deduplicated by unique path)
+     * via the native decoder and compute fast 128 KB BLAKE3 content hashes.
      */
 open func refreshImportedClips(decoder: ForeignMediaDecoder)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
@@ -1094,6 +1157,38 @@ open func refreshImportedClips(decoder: ForeignMediaDecoder)throws  -> UInt32  {
         FfiConverterCallbackInterfaceForeignMediaDecoder_lower(decoder),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Recursively scan `folder_path` and relink any offline clips whose media file is missing on disk.
+     */
+open func relinkMediaFolder(folderPath: String)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_relink_media_folder(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(folderPath),uniffiCallStatus
+    )
+})
+}
+    
+open func renameTrack(trackId: UInt32, newName: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_rename_track(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(trackId),
+        FfiConverterString.lower(newName),uniffiCallStatus
+    )
+}
+}
+    
+open func restoreProjectJson(json: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_restore_project_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(json),uniffiCallStatus
+    )
+}
 }
     
 open func runSync(decoder: ForeignMediaDecoder, progress: ForeignProgressListener?)throws  -> FfiSyncMetrics  {
@@ -1112,6 +1207,24 @@ open func saveProject(projectPath: String)throws   {try rustCallWithError(FfiCon
     uniffi_resolve_sync_core_fn_method_syncsession_save_project(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(projectPath),uniffiCallStatus
+    )
+}
+}
+    
+open func serializeProjectJson()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_serialize_project_json(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+open func setAllCameraTracksMuteScratch(muted: Bool)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_all_camera_tracks_mute_scratch(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(muted),uniffiCallStatus
     )
 }
 }
@@ -1136,6 +1249,15 @@ open func setClipOffset(clipId: UInt32, offsetSeconds: Double)throws   {try rust
 }
 }
     
+open func setProjectName(name: String)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_project_name(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(name),uniffiCallStatus
+    )
+}
+}
+    
 open func setTimelineFps(fps: FfiFrameRate)  {try! rustCall() {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_set_timeline_fps(
@@ -1143,6 +1265,17 @@ open func setTimelineFps(fps: FfiFrameRate)  {try! rustCall() {
         FfiConverterTypeFfiFrameRate_lower(fps),uniffiCallStatus
     )
 }
+}
+    
+open func setTrackClipsLocked(trackId: UInt32, locked: Bool)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_track_clips_locked(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(trackId),
+        FfiConverterBool.lower(locked),uniffiCallStatus
+    )
+})
 }
     
 open func setTrackMuteScratch(trackId: UInt32, muted: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
@@ -1155,6 +1288,15 @@ open func setTrackMuteScratch(trackId: UInt32, muted: Bool)throws   {try rustCal
 }
 }
     
+open func setUiStateJson(json: String?)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_ui_state_json(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(json),uniffiCallStatus
+    )
+}
+}
+    
 open func snapshot() -> FfiProjectSnapshot  {
     return try!  FfiConverterTypeFfiProjectSnapshot_lift(try! rustCall() {
         uniffiCallStatus in
@@ -1162,6 +1304,16 @@ open func snapshot() -> FfiProjectSnapshot  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+open func swapTracks(trackA: UInt32, trackB: UInt32)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_swap_tracks(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(trackA),
+        FfiConverterUInt32.lower(trackB),uniffiCallStatus
+    )
+}
 }
     
 
@@ -1210,6 +1362,60 @@ public func FfiConverterTypeSyncSession_lift(_ handle: UInt64) throws -> SyncSes
 }
 
 
+
+
+public struct FfiCachedPcm: Equatable, Hashable {
+    public var sampleRate: UInt32
+    public var samples: [Float]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(sampleRate: UInt32, samples: [Float]) {
+        self.sampleRate = sampleRate
+        self.samples = samples
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiCachedPcm: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiCachedPcm: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiCachedPcm {
+        return
+            try FfiCachedPcm(
+                sampleRate: FfiConverterUInt32.read(from: &buf), 
+                samples: FfiConverterSequenceFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiCachedPcm, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.sampleRate, into: &buf)
+        FfiConverterSequenceFloat.write(value.samples, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiCachedPcm_lift(_ buf: RustBuffer) throws -> FfiCachedPcm {
+    return try FfiConverterTypeFfiCachedPcm.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiCachedPcm_lower(_ value: FfiCachedPcm) -> RustBuffer {
+    return FfiConverterTypeFfiCachedPcm.lower(value)
+}
 
 
 public struct FfiClip: Equatable, Hashable {
@@ -3172,6 +3378,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeFfiCachedPcm: FfiConverterRustBuffer {
+    typealias SwiftType = FfiCachedPcm?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFfiCachedPcm.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFfiCachedPcm.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFfiDriftWarning: FfiConverterRustBuffer {
     typealias SwiftType = FfiDriftWarning?
 
@@ -3454,6 +3684,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_conform_drifted_wav_to_file() != 16359) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_delete_track() != 63740) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_aaf_plan_to_file() != 44557) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3466,7 +3699,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 57393) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_get_ui_state_json() != 18463) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_has_amwa_aaf_sdk() != 65) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_load_cached_pcm() != 59775) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_load_waveform_mipmaps() != 9935) {
@@ -3475,7 +3714,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_prune_cache() != 2657) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_refresh_imported_clips() != 38711) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_refresh_imported_clips() != 50332) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_relink_media_folder() != 23463) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_rename_track() != 16930) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_restore_project_json() != 37813) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_run_sync() != 13996) {
@@ -3484,19 +3732,37 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_save_project() != 51365) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_serialize_project_json() != 18392) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_all_camera_tracks_mute_scratch() != 59906) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_clip_locked() != 52562) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_clip_offset() != 26369) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_project_name() != 49745) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_timeline_fps() != 54675) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_track_clips_locked() != 63158) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_track_mute_scratch() != 49048) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_ui_state_json() != 29545) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_snapshot() != 32330) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_swap_tracks() != 63598) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_constructor_licensemanager_open_default() != 29470) {

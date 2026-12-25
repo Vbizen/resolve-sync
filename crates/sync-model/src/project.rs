@@ -179,6 +179,10 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub clips: Vec<Clip>,
     pub islands: Vec<SyncIsland>,
+    /// Optional serialized desktop UI workspace state (track heights, disabled preview tracks,
+    /// muted/soloed preview state, zoom, playhead, multicam grid mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_state_json: Option<String>,
 }
 
 impl Project {
@@ -191,6 +195,7 @@ impl Project {
             tracks: Vec::new(),
             clips: Vec::new(),
             islands: Vec::new(),
+            ui_state_json: None,
         }
     }
 
@@ -226,6 +231,89 @@ impl Project {
             drift_warning: None,
         });
         id
+    }
+
+    /// Swap two tracks by index while preserving `tracks[i].id == TrackId(i)` and updating clip references.
+    pub fn swap_tracks(&mut self, a: usize, b: usize) -> bool {
+        if a >= self.tracks.len() || b >= self.tracks.len() || a == b {
+            return false;
+        }
+        self.tracks.swap(a, b);
+        self.tracks[a].id = TrackId(a as u32);
+        self.tracks[b].id = TrackId(b as u32);
+        let ta = TrackId(a as u32);
+        let tb = TrackId(b as u32);
+        for clip in &mut self.clips {
+            if clip.track_id == ta {
+                clip.track_id = tb;
+            } else if clip.track_id == tb {
+                clip.track_id = ta;
+            }
+        }
+        true
+    }
+
+    /// Delete a track and all clips belonging to it, compacting remaining track/clip/island IDs cleanly.
+    pub fn delete_track(&mut self, track_index: usize) -> bool {
+        if track_index >= self.tracks.len() {
+            return false;
+        }
+        let target_tid = TrackId(track_index as u32);
+        self.tracks.remove(track_index);
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            track.id = TrackId(idx as u32);
+        }
+
+        // Build old_clip_id -> new_clip_id remap while removing clips on the deleted track
+        let mut old_to_new: Vec<Option<ClipId>> = vec![None; self.clips.len()];
+        let mut kept_clips: Vec<Clip> = Vec::with_capacity(self.clips.len());
+        for (old_idx, mut clip) in self.clips.drain(..).enumerate() {
+            if clip.track_id == target_tid {
+                continue;
+            }
+            if clip.track_id.0 as usize > track_index {
+                clip.track_id = TrackId(clip.track_id.0 - 1);
+            }
+            let new_id = ClipId(kept_clips.len() as u32);
+            clip.id = new_id;
+            old_to_new[old_idx] = Some(new_id);
+            kept_clips.push(clip);
+        }
+
+        // Remap drift warning references
+        for clip in &mut kept_clips {
+            if let Some(ref mut dw) = clip.drift_warning {
+                let old_ref = dw.reference_clip_id.0 as usize;
+                if let Some(Some(new_ref)) = old_to_new.get(old_ref) {
+                    dw.reference_clip_id = *new_ref;
+                } else {
+                    clip.drift_warning = None;
+                }
+            }
+        }
+        self.clips = kept_clips;
+
+        // Remap island clip lists and drop empty islands
+        let mut kept_islands: Vec<SyncIsland> = Vec::with_capacity(self.islands.len());
+        for mut isl in self.islands.drain(..) {
+            isl.clip_ids = isl
+                .clip_ids
+                .into_iter()
+                .filter_map(|cid| old_to_new.get(cid.0 as usize).copied().flatten())
+                .collect();
+            if !isl.clip_ids.is_empty() {
+                let new_isl_id = IslandId(kept_islands.len() as u32);
+                isl.id = new_isl_id;
+                for &cid in &isl.clip_ids {
+                    if let Some(c) = self.clips.get_mut(cid.0 as usize) {
+                        c.island_id = Some(new_isl_id);
+                    }
+                }
+                kept_islands.push(isl);
+            }
+        }
+        self.islands = kept_islands;
+        true
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), ModelError> {
@@ -275,5 +363,60 @@ mod tests {
         assert_eq!(restored.clips.len(), 1);
         assert_eq!(restored.tracks.len(), 1);
         assert_eq!(restored.timeline_fps, FrameRate::Fps23_976);
+    }
+
+    #[test]
+    fn swap_and_delete_tracks_preserve_invariants() {
+        let mut p = Project::new("Multicam", FrameRate::Fps24);
+        let t0 = p.add_track("Cam A", TrackKind::Camera);
+        let t1 = p.add_track("Cam B", TrackKind::Camera);
+        let t2 = p.add_track("Zoom", TrackKind::ExternalAudio);
+        let mk_meta = |name: &str| MediaMetadata {
+            path: PathBuf::from(name),
+            file_size: 100,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 10.0,
+            frame_rate: None,
+            start_timecode: None,
+            creation_timestamp_unix: None,
+        };
+        let c0 = p.add_clip(t0, "A1", mk_meta("a1.mov"), "h0".into());
+        let c1 = p.add_clip(t1, "B1", mk_meta("b1.mov"), "h1".into());
+        let c2 = p.add_clip(t2, "Z1", mk_meta("z1.wav"), "h2".into());
+        p.islands.push(SyncIsland {
+            id: IslandId(0),
+            name: "Group 1".into(),
+            clip_ids: vec![c0, c1, c2],
+            start_seconds: 0.0,
+            duration_seconds: 10.0,
+            estimated_wall_time_unix: None,
+        });
+
+        assert!(p.swap_tracks(0, 1));
+        assert_eq!(p.tracks[0].name, "Cam B");
+        assert_eq!(p.tracks[0].id, TrackId(0));
+        assert_eq!(p.clips[0].track_id, TrackId(1)); // A1 followed Cam A to index 1
+        assert_eq!(p.clips[1].track_id, TrackId(0)); // B1 followed Cam B to index 0
+
+        assert!(p.delete_track(0)); // deletes Cam B and B1
+        assert_eq!(p.tracks.len(), 2);
+        assert_eq!(p.tracks[0].name, "Cam A");
+        assert_eq!(p.tracks[0].id, TrackId(0));
+        assert_eq!(p.tracks[1].name, "Zoom");
+        assert_eq!(p.tracks[1].id, TrackId(1));
+        assert_eq!(p.clips.len(), 2);
+        assert_eq!(p.clips[0].name, "A1");
+        assert_eq!(p.clips[0].id, ClipId(0));
+        assert_eq!(p.clips[0].track_id, TrackId(0));
+        assert_eq!(p.clips[1].name, "Z1");
+        assert_eq!(p.clips[1].id, ClipId(1));
+        assert_eq!(p.clips[1].track_id, TrackId(1));
+        assert_eq!(p.islands[0].clip_ids, vec![ClipId(0), ClipId(1)]);
+
+        p.ui_state_json = Some("{\"grid\":\"2x2\"}".into());
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.ui_state_json.as_deref(), Some("{\"grid\":\"2x2\"}"));
     }
 }
