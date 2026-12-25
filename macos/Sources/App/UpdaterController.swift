@@ -5,10 +5,12 @@ import Foundation
 import Sparkle
 #endif
 
-/// Direct-download auto-update controller wrapping Sparkle 2 when linked, with a
-/// clean fallback to the releases page during local development.
+/// Direct-download auto-update controller wrapping Sparkle 2 (`SPUStandardUpdaterController`)
+/// with a clean fallback to the public GitHub Releases page if Sparkle is unavailable.
 @MainActor
 public final class UpdaterController {
+    private static let releasesPageURL = URL(string: "https://github.com/Vbizen/resolve-sync/releases")!
+
     #if canImport(Sparkle)
     private let sparkleController: SPUStandardUpdaterController
     #endif
@@ -27,11 +29,7 @@ public final class UpdaterController {
         #if canImport(Sparkle)
         sparkleController.checkForUpdates(nil)
         #else
-        if let feed = Bundle.main.infoDictionary?["SUFeedURL"] as? String,
-           let url = URL(string: feed)
-        {
-            NSWorkspace.shared.open(url)
-        }
+        NSWorkspace.shared.open(Self.releasesPageURL)
         #endif
     }
 }

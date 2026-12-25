@@ -59,7 +59,7 @@ private struct WorkspaceUIState: Codable {
     var gridMode: String = MulticamGridMode.grid2x2.rawValue
 }
 
-/// Main view model orchestrating the Rust `SyncSession`, `LicenseManager`,
+/// Main view model orchestrating the Rust `SyncSession`,
 /// native `AVFoundationMediaDecoder`, hybrid `MultiTrackAudioEngine`,
 /// `1×1`–`4×4` `LipSyncVideoController`, lossless Undo/Redo, `.syncproj` persistence,
 /// offline media relinking, and DaVinci Resolve Studio bridge.
@@ -70,7 +70,6 @@ public final class SyncWorkspaceViewModel {
 
     public private(set) var snapshot: FfiProjectSnapshot
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
-    public private(set) var entitlement: FfiEntitlementState = .trialActive(daysRemaining: 14, trialEndsUnix: 0)
     public private(set) var isSyncing: Bool = false
     public private(set) var isImporting: Bool = false
     public private(set) var progressText: String = "Ready"
@@ -105,7 +104,6 @@ public final class SyncWorkspaceViewModel {
     public var followPlayhead: Bool = true
     public var snapToFrames: Bool = true
     public var showInspector: Bool = false
-    public var showLicenseSheet: Bool = false
     public var showUnmatchedDrawer: Bool = false
     public var renamingTrackId: UInt32? = nil
     public var renameTrackDraft: String = ""
@@ -117,7 +115,6 @@ public final class SyncWorkspaceViewModel {
     public let videoController = LipSyncVideoController()
 
     private var session: SyncSession
-    private let licenseManager: LicenseManager?
     private let decoder = AVFoundationMediaDecoder()
     private let resolveBridge = ResolveBridgeService()
     private let cacheDirectory: String
@@ -171,12 +168,7 @@ public final class SyncWorkspaceViewModel {
         return snapshot.clips.first(where: { $0.id == cid })
     }
 
-    public var canExport: Bool {
-        switch entitlement {
-        case .licensed, .trialActive: return true
-        case .trialExpired: return false
-        }
-    }
+    public var canExport: Bool { true }
 
     public var hasAmwaAafSdk: Bool {
         session.hasAmwaAafSdk()
@@ -203,15 +195,6 @@ public final class SyncWorkspaceViewModel {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
         let appCache = caches.appendingPathComponent("com.resolvesync.app/cache", isDirectory: true)
         self.cacheDirectory = appCache.path
-
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        let licPath = appSupport
-            .appendingPathComponent("com.resolvesync.app", isDirectory: true)
-            .appendingPathComponent("license.json")
-        self.licenseManager = try? LicenseManager.openDefault(statePath: licPath.path)
-        if let evaluated = try? self.licenseManager?.evaluate() {
-            self.entitlement = evaluated
-        }
 
         let initialSession = try! SyncSession(name: "Untitled Shoot", fps: .fps23976, cacheDir: appCache.path)
         self.session = initialSession
@@ -1431,15 +1414,7 @@ public final class SyncWorkspaceViewModel {
     }
 
     private func ensureExportAllowed() -> Bool {
-        if let evaluated = try? licenseManager?.evaluate() {
-            entitlement = evaluated
-        }
-        if !canExport {
-            showLicenseSheet = true
-            statusBanner = "Trial expired — activate a perpetual license key to export."
-            return false
-        }
-        return true
+        true
     }
 
     // MARK: - Recursive Folder Import Scanner
@@ -1623,23 +1598,5 @@ public final class SyncWorkspaceViewModel {
             AVFoundationMediaDecoder.audioOnlyExtensions.contains($0.pathExtension.lowercased())
         }
         return allAudio ? .externalAudio : .camera
-    }
-
-    // MARK: - License Management
-
-    public func activateLicenseKey(_ key: String) throws {
-        guard let lm = licenseManager else {
-            throw FfiError.Io(message: "License storage unavailable.")
-        }
-        entitlement = try lm.activateKey(key: key.trimmingCharacters(in: .whitespacesAndNewlines))
-        statusBanner = "Perpetual license activated!"
-    }
-
-    public func deactivateLicense() {
-        guard let lm = licenseManager else { return }
-        if let next = try? lm.deactivate() {
-            entitlement = next
-            statusBanner = "License removed from this Mac."
-        }
     }
 }

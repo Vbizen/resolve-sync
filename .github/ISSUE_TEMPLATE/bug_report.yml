@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a sync issue, crash, or timeline bug
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug or crash.
+    validations:
+      required: true
+  - type: textarea
+    id: footage
+    attributes:
+      label: Footage & Cameras
+      description: Camera models, container/codec (e.g. Sony FX3 XAVC-S, Canon MXF, Zoom F6 32-bit float WAV), clip count, and frame rate.
+  - type: input
+    id: version
+    attributes:
+      label: ResolveSync & macOS Version
+      placeholder: "e.g. ResolveSync v0.3.0 on macOS 15.2 (Mac Studio M2 Max), DaVinci Resolve 20"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Import folder / FCPXML...
+        2. Click Sync...
+        3. Press Spacebar / Export...
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Report (Optional)
+      description: Use `ResolveSync → Export Diagnostic Report...` (privacy-safe — no filenames or paths) and paste here if relevant.

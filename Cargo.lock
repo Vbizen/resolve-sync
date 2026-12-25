@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "sync-bench"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rand",
  "rayon",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "sync-cache"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "serde",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "sync-cli"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "sync-cache",
@@ -1036,7 +1036,7 @@ dependencies = [
 
 [[package]]
 name = "sync-dsp"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rayon",
  "rustfft",
@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "sync-engine"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "hound",
  "rayon",
@@ -1059,7 +1059,7 @@ dependencies = [
 
 [[package]]
 name = "sync-ffi"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "rayon",
  "serde_json",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "sync-interchange"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "cc",
@@ -1087,7 +1087,7 @@ dependencies = [
 
 [[package]]
 name = "sync-license"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "clap",
@@ -1100,7 +1100,7 @@ dependencies = [
 
 [[package]]
 name = "sync-model"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "sync-solver"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "sync-dsp",

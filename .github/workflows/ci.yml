@@ -66,7 +66,7 @@ jobs:
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/ResolveSync-macos-universal.zip
 
-      - name: Upload downloadable ResolveSync.app artifact (private)
+      - name: Upload downloadable ResolveSync.app artifact
         uses: actions/upload-artifact@v4
         with:
           name: ResolveSync-macos-universal

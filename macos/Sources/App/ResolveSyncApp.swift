@@ -23,9 +23,6 @@ struct ResolveSyncApp: App {
                 .onOpenURL { url in
                     vm.handleOpenedURL(url)
                 }
-                .sheet(isPresented: $vm.showLicenseSheet) {
-                    LicenseSheetView(vm: vm)
-                }
                 .sheet(isPresented: Binding(
                     get: { vm.renamingTrackId != nil },
                     set: { if !$0 { vm.renamingTrackId = nil } }
@@ -40,6 +37,12 @@ struct ResolveSyncApp: App {
                 }
                 Button("Export Diagnostic Report...") {
                     presentExportDiagnosticsPanel(vm: vm)
+                }
+                Divider()
+                Button("ResolveSync on GitHub...") {
+                    if let url = URL(string: "https://github.com/Vbizen/resolve-sync") {
+                        NSWorkspace.shared.open(url)
+                    }
                 }
             }
             CommandGroup(after: .newItem) {
@@ -158,8 +161,6 @@ struct ResolveSyncApp: App {
 
                 Button("Toggle Clip Inspector") { vm.showInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
-
-                Button("Manage License...") { vm.showLicenseSheet = true }
             }
         }
     }
@@ -291,7 +292,7 @@ struct MainWorkspaceView: View {
         let viewModel = vm
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let handled: Bool = MainActor.assumeIsolated {
-                if viewModel.showLicenseSheet || viewModel.renamingTrackId != nil {
+                if viewModel.renamingTrackId != nil {
                     return false
                 }
                 if let responder = NSApp.keyWindow?.firstResponder,
@@ -461,8 +462,6 @@ struct MainWorkspaceView: View {
             .tint(vm.showInspector ? .blue : nil)
             .controlSize(.small)
             .help("Toggle Clip Inspector (⌥⌘I)")
-
-            licenseBadgeButton
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
@@ -486,25 +485,6 @@ struct MainWorkspaceView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(Color.orange.opacity(0.16))
-    }
-
-    @ViewBuilder
-    private var licenseBadgeButton: some View {
-        Button(action: { vm.showLicenseSheet = true }) {
-            switch vm.entitlement {
-            case .licensed:
-                Label("Pro", systemImage: "checkmark.seal.fill")
-                    .foregroundStyle(.green)
-            case .trialActive(let days, _):
-                Label("\(days)d", systemImage: "clock")
-                    .foregroundStyle(.secondary)
-            case .trialExpired:
-                Label("Activate", systemImage: "key.fill")
-                    .foregroundStyle(.orange)
-            }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
     }
 
     // MARK: - Zone 1: Full-Width Multicam Viewer (1x1 / 2x2 / 3x3 / 4x4)

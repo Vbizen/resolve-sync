@@ -36,15 +36,7 @@ public enum DiagnosticExporter {
         let arch = "x86_64"
         #endif
 
-        let entSummary: String
-        switch vm.entitlement {
-        case .licensed(_, _, _, let ed):
-            entSummary = "Licensed (\(ed))"
-        case .trialActive(let days, _):
-            entSummary = "TrialActive (\(days)d remaining)"
-        case .trialExpired(_, let tampered):
-            entSummary = "TrialExpired (clockTampered=\(tampered))"
-        }
+        let entSummary = "Open Source (GPL-3.0)"
 
         let report = DiagnosticReport(
             generatedAtISO8601: ISO8601DateFormatter().string(from: Date()),

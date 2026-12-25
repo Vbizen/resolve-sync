@@ -1,28 +1,33 @@
 <div align="center">
 
-<img src="docs/assets/hero-banner.svg" alt="ResolveSync — Multicam Audio Sync for DaVinci Resolve" width="100%" />
+<img src="docs/assets/logo.png" alt="ResolveSync App Icon" width="128" height="128" />
 
-<br/>
+# ResolveSync
 
-![Platform](https://img.shields.io/badge/macOS-14%2B%20Universal%20(Apple%20Silicon%20%2B%20Intel)-0ea5e9?style=for-the-badge&logo=apple&logoColor=white)
-![Core](https://img.shields.io/badge/Core-Rust%20DSP%20%2B%20UniFFI%200.33-f97316?style=for-the-badge&logo=rust&logoColor=white)
-![UI](https://img.shields.io/badge/UI-Swift%206%20%C2%B7%20SwiftUI%20%C2%B7%20Metal-6366f1?style=for-the-badge&logo=swift&logoColor=white)
-![Target](https://img.shields.io/badge/DaVinci%20Resolve-18%E2%80%9321%2B%20Free%20%26%20Studio-10b981?style=for-the-badge)
-![Repo](https://img.shields.io/badge/Repository-Private-334155?style=for-the-badge&logo=github&logoColor=white)
+**Free, open-source, wedding-scale multicam audio sync built natively for DaVinci Resolve editors.**
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPL--3.0-22c55e?style=for-the-badge)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/Vbizen/resolve-sync?style=for-the-badge&color=0ea5e9)](https://github.com/Vbizen/resolve-sync/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/Vbizen/resolve-sync/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/Vbizen/resolve-sync/actions/workflows/ci.yml)
+[![Platform](https://img.shields.io/badge/macOS-14%2B%20Universal-6366f1?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Vbizen/resolve-sync/releases/latest)
+[![Core](https://img.shields.io/badge/Core-Rust%20DSP%20%2B%20Swift%206%20%C2%B7%20Metal-f97316?style=for-the-badge&logo=rust&logoColor=white)](#%EF%B8%8F-architecture)
 
 <p align="center">
-  <strong>Commercial-grade, wedding-scale multicam audio sync built natively for DaVinci Resolve editors.</strong><br/>
-  Drop 100–500+ stop-start camera &amp; recorder clips (6–12 hr shoots), preview at 120 fps on Metal GPU waveforms, and export Native Resolve Multicam Clips or Stacked Timelines with automatic clock-drift correction.
+  Drop 100–500+ stop-start camera &amp; external recorder clips (6–12 hr shoots), verify lip-sync on a <strong>DaVinci Resolve-style 2×2 / 3×3 / 4×4 multicam viewer</strong> and <strong>120 fps Metal GPU waveform timeline</strong>, and export <strong>Native Resolve Multicam Clips</strong> or <strong>Stacked Timelines</strong> with automatic clock-drift correction.
 </p>
 
 <p align="center">
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download Latest macOS DMG</strong></a> &nbsp;•&nbsp;
   <a href="#-key-features">Features</a> &nbsp;•&nbsp;
   <a href="#-verified-500-clip-benchmark">Benchmarks</a> &nbsp;•&nbsp;
   <a href="#-install--quick-start-macos">Quick Start</a> &nbsp;•&nbsp;
-  <a href="#-architecture">Architecture</a> &nbsp;•&nbsp;
-  <a href="#-cli-usage">CLI</a> &nbsp;•&nbsp;
-  <a href="#-build-from-source">Build</a>
+  <a href="#-open-source-roadmap">Roadmap</a> &nbsp;•&nbsp;
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
+
+<br/>
+
+<img src="docs/assets/hero-banner.svg" alt="ResolveSync — Multicam Audio Sync for DaVinci Resolve" width="100%" />
 
 </div>
 
@@ -32,14 +37,14 @@
 
 | Capability | What ResolveSync Does |
 | :--- | :--- |
+| **DaVinci Resolve-Style Multicam Workspace** | Full-width **`1×1` / `2×2` / `3×3` / `4×4` live multicam preview grid**, `Vn..V1` video & `A1..Am` audio Resolve track headers, Eye / `M` / `S` toggles, per-track height resize, clip-count pills, J/K/L shuttle, frame nudge (`⌥←/→`), and collapsible Clip Inspector. |
 | **Native Multicam Clip Export (`⌥⌘E`)** | Emits Resolve-ready FCPXML v1.10 `<media><multicam><mc-angle>` + `<mc-clip>` with exact stop-start `<gap>`s, automatic camera video + external recorder master audio `<mc-source>` binding, and `-96dB` camera scratch muting. |
 | **Automatic Clock-Drift Correction** | Detects crystal drift (`ppm`) across long recordings, anchors each sync island to its consensus master clock (`0 ppm`), applies non-destructive FCPXML `<timeMap>` speed conforms on export, and includes a **16-tap Hann-windowed sinc resampler** to bake drift-corrected 32-bit float WAVs in one click. |
 | **Wedding-Scale 2-Stage Rust DSP** | Handles 500+ stop-start clips across 3–6 cameras + external recorders in reverberant/noisy venues using STFT peak-pair landmarks (`FxHash`), spectral-flux onset-envelope FFT rescue, band-limited GCC-PHAT sub-sample alignment, triangle cycle pruning, and Huber IRLS refinement. |
-| **120 FPS Metal Waveform Timeline** | Viewport-tracked `MTKView` GPU waveform renderer with 4-level `BLAKE3`-cached mipmaps, Option+Scroll & pinch zoom, Sync Group navigation, Unmatched B-roll drawer, Lock-and-Re-Sync (`⌘L`), and Undo/Redo (`⌘Z`). |
-| **Live Multi-Track M/S & Lip-Sync** | Host-time scheduled `AVAudioEngine` playback (mono/stereo/mixed rates) with Spacebar play/pause, per-track Mute/Solo monitoring, and frame-accurate `AVPlayer` lip-sync video preview. |
+| **120 FPS Metal Waveform Timeline** | Viewport-tracked `MTKView` GPU waveform renderer with 4-level `BLAKE3`-cached mipmaps, Option+Scroll & pinch zoom, `Shift+Z` Zoom-to-Fit, Sync Group navigation, Unmatched B-roll drawer, Lock-and-Re-Sync (`⌘L`), and lossless Undo/Redo (`⌘Z`). |
+| **Save & Reopen Sync Projects (`.syncproj`)** | Save your full synced timeline, track heights, grid layout, and manual nudges as a `.syncproj` project file — with Finder double-click support and automatic Offline Media Relink if external drives move. |
 | **DaVinci Resolve Studio Bridge** | Pull active timelines directly from Resolve (`Pull Resolve`) and push synced Stacked or Multicam timelines straight back (`Push Resolve`), plus FCPXML v1.10 & Linked-Media AAF export for Resolve Free & Studio. |
-| **Collision-Free Media Linking** | Assigns every unique file a deterministic `BLAKE3` UID + RFC 8089 `file://` `<media-rep>` URI so duplicate camera card filenames (`C0001.MP4` across 4 cards) never mis-link inside Resolve. |
-| **Offline Commercial Licensing** | Full-featured 14-day trial with clock-rollback protection and offline Ed25519 perpetual license keys (`RSYNC1.<payload>.<sig>`). |
+| **100% Free, Open Source & Auto-Updating** | Licensed under **GNU GPL-3.0** with zero trial limits, zero subscriptions, and built-in **Sparkle 2** update notifications (`ResolveSync → Check for Updates...`). |
 
 ---
 
@@ -64,24 +69,38 @@ Benchmarked via `cargo run --release -p sync-bench` on a synthetic full-day wedd
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 18–21+ (Free or Studio).
 
-### 1. Download the Latest Private Build
-1. Open the **Actions** tab in this repository and select the latest green **`CI`** run.
-2. Scroll to **Artifacts** and download **`ResolveSync-macos-universal`**.
-3. Unzip and drag **`ResolveSync.app`** into `/Applications`.
-4. *(One-time step for ad-hoc dev builds prior to Apple Developer ID notarization)*:
+### 1. Download from GitHub Releases
+1. Open [**Latest Release**](https://github.com/Vbizen/resolve-sync/releases/latest) and download **`ResolveSync-*-universal.dmg`**.
+2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
+3. *(One-time step for open-source ad-hoc builds prior to Apple Developer ID notarization)*:
    ```bash
    xattr -cr /Applications/ResolveSync.app
    ```
+4. To stay updated anytime, open **`ResolveSync → Check for Updates...`** in the macOS menu bar.
 
 ### 2. 60-Second Built-In Smoke Test
-1. Launch **ResolveSync** and click **Load Sample Wedding Shoot**.
+1. Launch **ResolveSync** and click **Import → Load Sample Wedding Shoot** (or drop a root shoot folder containing `Cam A`, `Cam B`, `Zoom` subfolders — or an FCPXML exported from Resolve).
 2. Click **Sync** — waveforms snap into alignment across all tracks.
-3. Press **Spacebar** to monitor multi-track audio and toggle **M** / **S** in the track sidebar.
+3. Press **Spacebar** (or **J / K / L**) to verify lip-sync across the `2×2` / `3×3` / `4×4` multicam viewer and toggle **Eye / M / S** in the track headers.
 4. Click **Export → Export Native Multicam Clip (FCPXML)... (`⌥⌘E`)**.
 5. In **DaVinci Resolve**, choose **File → Import → Timeline...** and select the exported `.fcpxml`.
 
 ### 3. Direct Resolve Studio Pull / Push *(Studio Only)*
-In DaVinci Resolve Studio, enable **Preferences → System → General → External scripting using → Local**, restart Resolve, then use **Pull Resolve** and **Push Resolve** directly from the ResolveSync toolbar.
+In DaVinci Resolve Studio, enable **Preferences → System → General → External scripting using → Local**, restart Resolve, then use **Import → Pull from DaVinci Resolve** and **Export → Push to DaVinci Resolve**.
+
+---
+
+## 🗺 Open-Source Roadmap
+
+Now that ResolveSync is **GPL-3.0 open source**, contributors can help bring best-in-class open-source multimedia engines directly into the app:
+
+- [x] **Sparkle 2** (`sparkle-project/Sparkle`) — Native macOS update checks & automated public GitHub Releases DMG
+- [ ] **Symphonia + Rubato** (`pdeljanov/symphonia`, `HEnquist/rubato`) — 100% pure-Rust multi-codec audio demuxing & ultra-fast sinc resampling with zero external binary dependencies
+- [ ] **MPVKit / FFmpegKit** (`mpvkit/MPVKit`, `kingslay/KSPlayer`) — Native hardware-accelerated multicam preview for `MXF`, `BRAW`, `10-bit HEVC`, `ProRes`, `MTS`, and `MKV`
+- [ ] **OpenTimelineIO** (`AcademySoftwareFoundation/OpenTimelineIO`) — Universal interchange across DaVinci Resolve, Premiere Pro, Final Cut Pro, and Avid
+- [ ] **Pro Timeline UX Polish** — Timeline minimap, Ghost Waveform phase overlay, `1–9` live angle-switching HUD, and Sync Health / Drift ribbon
+
+Want to help build any of these? Check out [CONTRIBUTING.md](CONTRIBUTING.md) or open an issue!
 
 ---
 
@@ -104,13 +123,12 @@ In DaVinci Resolve Studio, enable **Preferences → System → General → Exter
 | `crates/sync-solver` | Triangle cycle-consistency pruning, per-track non-overlap enforcement, locked-clip anchoring, Huber IRLS refinement, consensus clock attribution, island compaction, and unmatched tail placement. |
 | `crates/sync-engine` | `MediaDecoder` trait, `WavMediaDecoder`, `conform_drifted_wav`, and parallel cache-backed `SyncEngine` + adversarial QA test suite. |
 | `crates/sync-interchange` | Pure-Rust **FCPXML v1.10** writer/parser (`StackedTimeline`, `NativeMulticam`, `<timeMap>` drift conform) + Linked-Media **AAF** planner (SMPTE ST 330M Basic UMIDs) + C++ FFI validation. |
-| `crates/sync-license` | Offline Ed25519 perpetual keys (`RSYNC1`), rollback-resistant 14-day trial `LicenseStore`, and `license-keygen` CLI. |
-| `crates/sync-ffi` | UniFFI 0.33 bindings (`SyncSession`, `LicenseManager`, `ForeignMediaDecoder`, `ForeignProgressListener`) targeting Swift 6. |
+| `crates/sync-ffi` | UniFFI 0.33 bindings (`SyncSession`, `ForeignMediaDecoder`, `ForeignProgressListener`) targeting Swift 6. |
 | `crates/sync-cli` | Cross-platform CLI (`sync`, `roundtrip`, `conform-drift`, `inspect`). |
 | `crates/sync-bench` | Synthetic 500-clip noisy wedding stress-test harness. |
 | `native/aaf-shim` | C++17 C ABI shim for AMWA AAF SDK linked-media `.aaf` generation & CTest suite. |
 | `scripts/resolve_bridge.py` | Bundled DaVinci Resolve Studio Python Scripting API bridge (`detect`, `pull`, `push`). |
-| `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder`, `MultiTrackAudioEngine`, `LipSyncVideoController`, `MetalWaveformRenderer`, `WaveformTimelineView`, XcodeGen `project.yml`, DMG packager). |
+| `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder`, `MultiTrackAudioEngine`, `LipSyncVideoController`, `MetalWaveformRenderer`, `WaveformTimelineView`, `UpdaterController` via Sparkle 2, XcodeGen `project.yml`, DMG packager). |
 
 </details>
 
@@ -147,33 +165,27 @@ cargo run --release -p sync-cli -- conform-drift \
 
 ## 🛠 Build from Source
 
-### Verify Core Engine (Linux or macOS)
+See [CONTRIBUTING.md](CONTRIBUTING.md) for full developer setup instructions.
+
 ```bash
-# Run all 34 Rust workspace tests
+# Verify Core Engine (Linux or macOS)
 cargo test --workspace
-
-# Run the 500-clip full-day wedding benchmark
 cargo run --release -p sync-bench
-
-# Build and test the C++ linked-media AAF shim
-cmake -S native/aaf-shim -B native/aaf-shim/build
-cmake --build native/aaf-shim/build
-ctest --test-dir native/aaf-shim/build --output-on-failure
-
-# Run DaVinci Resolve Studio bridge tests
+cmake -S native/aaf-shim -B native/aaf-shim/build && cmake --build native/aaf-shim/build && ctest --test-dir native/aaf-shim/build --output-on-failure
 python3 -m unittest scripts/test_resolve_bridge.py -v
-```
 
-### Build Universal macOS App (macOS 14+ · Xcode 16+ · XcodeGen)
-```bash
+# Build Universal macOS App (macOS 14+ · Xcode 16+ · XcodeGen)
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-chmod +x macos/scripts/build_rust_xcframework.sh
 ./macos/scripts/build_rust_xcframework.sh
 cd macos && xcodegen generate && open ResolveSync.xcodeproj
 ```
 
 ---
 
+## 📄 License
+
+ResolveSync is free and open-source software licensed under the **[GNU General Public License v3.0](LICENSE)** (`GPL-3.0-only`).
+
 <div align="center">
-  <sub>Private repository · Built for DaVinci Resolve editors</sub>
+  <sub>Open Source (GPL-3.0) · Built for DaVinci Resolve editors</sub>
 </div>
