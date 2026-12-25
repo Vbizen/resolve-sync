@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" width="1120" height="260" role="img" aria-label="ResolveSync Architecture Pipeline">
+  <defs>
+    <linearGradient id="pipeBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="260" rx="16" fill="url(#pipeBg)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="32" y="38" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" fill="#38bdf8" letter-spacing="1.2">END-TO-END SYNC PIPELINE</text>
+
+  <!-- Stage 1 -->
+  <g transform="translate(32, 60)">
+    <rect x="0" y="0" width="232" height="164" rx="12" fill="#131c2e" stroke="#25334a" stroke-width="1.5"/>
+    <text x="16" y="28" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#38bdf8">01 · INGEST &amp; CACHE</text>
+    <text x="16" y="54" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">Finder + Resolve Pull</text>
+    <text x="16" y="78" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• AVFoundation MOV/MP4/WAV</text>
+    <text x="16" y="98" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• BLAKE3 fast content hash</text>
+    <text x="16" y="118" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• 4-level waveform mipmaps</text>
+    <text x="16" y="138" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Persistent LRU disk cache</text>
+  </g>
+
+  <line x1="268" y1="142" x2="300" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Stage 2 -->
+  <g transform="translate(306, 60)">
+    <rect x="0" y="0" width="232" height="164" rx="12" fill="#131c2e" stroke="#25334a" stroke-width="1.5"/>
+    <text x="16" y="28" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#818cf8">02 · RUST DSP CORE</text>
+    <text x="16" y="54" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">2-Stage Audio Sync</text>
+    <text x="16" y="78" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• STFT landmarks + FxHash</text>
+    <text x="16" y="98" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Spectral-flux FFT rescue</text>
+    <text x="16" y="118" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Band-limited GCC-PHAT</text>
+    <text x="16" y="138" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Start-vs-end PPM drift</text>
+  </g>
+
+  <line x1="542" y1="142" x2="574" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Stage 3 -->
+  <g transform="translate(580, 60)">
+    <rect x="0" y="0" width="232" height="164" rx="12" fill="#131c2e" stroke="#25334a" stroke-width="1.5"/>
+    <text x="16" y="28" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#2dd4bf">03 · GRAPH SOLVER &amp; UI</text>
+    <text x="16" y="54" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">Review &amp; Fine-Tune</text>
+    <text x="16" y="78" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Cycle pruning + Huber IRLS</text>
+    <text x="16" y="98" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Metal GPU 120fps timeline</text>
+    <text x="16" y="118" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Multi-track M/S + Lip-Sync</text>
+    <text x="16" y="138" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Lock-and-resync + Undo</text>
+  </g>
+
+  <line x1="816" y1="142" x2="848" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Stage 4 -->
+  <g transform="translate(854, 60)">
+    <rect x="0" y="0" width="234" height="164" rx="12" fill="#131c2e" stroke="#25334a" stroke-width="1.5"/>
+    <text x="16" y="28" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#34d399">04 · RESOLVE EXPORT</text>
+    <text x="16" y="54" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700" fill="#f8fafc">Resolve Ready Output</text>
+    <text x="16" y="78" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Native Multicam (&lt;mc-clip&gt;)</text>
+    <text x="16" y="98" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Stacked FCPXML v1.10</text>
+    <text x="16" y="118" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• &lt;timeMap&gt; + Sinc WAV fix</text>
+    <text x="16" y="138" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" fill="#94a3b8">• Linked AAF + Studio Push</text>
+  </g>
+</svg>
