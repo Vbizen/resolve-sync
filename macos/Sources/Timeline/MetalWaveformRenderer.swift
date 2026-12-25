@@ -144,6 +144,7 @@ public final class MetalWaveformRenderer {
         return bars
     }
 
+    @MainActor
     public func render(
         into view: MTKView,
         bars: [MetalWaveformBarInstance],

@@ -416,17 +416,13 @@ struct MainWorkspaceView: View {
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
-        var collected: [URL] = []
-        let group = DispatchGroup()
         for provider in providers {
-            group.enter()
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                if let url { collected.append(url) }
-                group.leave()
+                guard let url else { return }
+                Task { @MainActor in
+                    vm.importURLs([url])
+                }
             }
-        }
-        group.notify(queue: .main) {
-            if !collected.isEmpty { vm.importURLs(collected) }
         }
         return true
     }
