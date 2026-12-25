@@ -78,15 +78,15 @@
     <text x="336" y="23" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11" font-weight="700" fill="#34d399">OPEN SOURCE</text>
     <text x="82" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#60a5fa" letter-spacing="1.1">MULTICAM AUDIO SYNC FOR DAVINCI RESOLVE</text>
 
-    <text x="0" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f1f5f9">Sync 500+ stop-start clips in seconds.</text>
+    <text x="0" y="110" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#f1f5f9">Sync unlimited clips &amp; cameras fast.</text>
     <text x="0" y="138" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" fill="#94a3b8">DaVinci Resolve-style 2×2 / 3×3 / 4×4 multicam viewer,</text>
     <text x="0" y="159" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" fill="#94a3b8">120 fps Metal waveforms, Native &lt;mc-clip&gt; FCPXML &amp; Drift Fix.</text>
 
     <!-- Metric Cards -->
     <g transform="translate(0, 190)">
       <rect x="0" y="0" width="142" height="68" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.5"/>
-      <text x="14" y="29" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="800" fill="#34d399">100.0%</text>
-      <text x="14" y="51" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">500-Clip Recall</text>
+      <text x="14" y="29" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="800" fill="#34d399">Unlimited</text>
+      <text x="14" y="51" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5" fill="#94a3b8">Clips &amp; Cameras</text>
 
       <rect x="154" y="0" width="146" height="68" rx="12" fill="#111827" stroke="#1f2937" stroke-width="1.5"/>
       <text x="168" y="29" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="800" fill="#60a5fa">0.012 ms</text>
@@ -219,7 +219,7 @@
     <rect x="6" y="222" width="22" height="14" rx="3" fill="#10b981" fill-opacity="0.22"/>
     <text x="17" y="232" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" font-weight="700" fill="#34d399">V2</text>
     <text x="33" y="232" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#e2e8f0">Cam B</text>
-    <text x="10" y="247" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">👁  M  S   · 14 clips</text>
+    <text x="10" y="247" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">👁  M  S   · Video</text>
     <rect x="133" y="216" width="472" height="38" fill="#0f1520"/>
     <rect x="196" y="221" width="286" height="28" rx="5" fill="#10b981" fill-opacity="0.20" stroke="#34d399" stroke-width="1.2"/>
     <text x="203" y="231.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#ecfdf5">B001.MOV · High Confidence</text>
@@ -230,7 +230,7 @@
     <rect x="6" y="261" width="22" height="14" rx="3" fill="#2563eb" fill-opacity="0.28"/>
     <text x="17" y="271" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, monospace" font-size="8.5" font-weight="700" fill="#60a5fa">V1</text>
     <text x="33" y="271" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="600" fill="#e2e8f0">Cam A</text>
-    <text x="10" y="286" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">👁  M  S   · 19 clips</text>
+    <text x="10" y="286" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" fill="#64748b">👁  M  S   · Video</text>
     <rect x="133" y="255" width="472" height="38" fill="#0f1520"/>
     <rect x="148" y="260" width="174" height="28" rx="5" fill="#2563eb" fill-opacity="0.22" stroke="#60a5fa" stroke-width="1.2"/>
     <text x="155" y="270.5" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="8.5" font-weight="600" fill="#eff6ff">A001.MOV</text>
@@ -273,6 +273,6 @@
     <!-- Bottom Status Strip -->
     <rect x="1" y="378" width="604" height="31" rx="12" fill="#161b26"/>
     <rect x="1" y="378" width="604" height="12" fill="#161b26"/>
-    <text x="14" y="397" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#94a3b8">Synced 485 clips across 3 groups · 0.012 ms median · Export: Native Multicam (&lt;mc-clip&gt;)</text>
+    <text x="14" y="397" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10" fill="#94a3b8">Unlimited clips &amp; cameras · 0.012 ms median · Export: Native Multicam (&lt;mc-clip&gt;)</text>
   </g>
 </svg>

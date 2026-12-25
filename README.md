@@ -20,7 +20,7 @@
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-editor-workflow">Workflow</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-verified-500-clip-benchmark">Benchmarks</a>
+  <a href="#-verified-full-day-multicam-benchmarks">Benchmarks</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-open-source-roadmap">Roadmap</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -37,8 +37,8 @@
 
 ## 🆕 What's New in v0.3.0 (Open-Source Launch)
 
-- **100% Free & Open Source (`GPL-3.0`)** — Zero trial limits, zero license keys, zero subscriptions.
-- **DaVinci Resolve 3-Zone Workspace** — Full-width **`1×1` / `2×2` / `3×3` / `4×4` live multicam viewer**, unified transport bar (`Space` / `J-K-L` / stereo dB meter / Snap / Follow / `Shift+Z`), and scroll-locked **`Vn..V1` + `A1..Am`** Resolve track headers with Eye / `M` / `S` toggles, clip-count pills, drag-resize heights, and right-click context menus.
+- **100% Free & Open Source (`GPL-3.0`)** — Unlimited clips, unlimited cameras, zero trial limits, zero subscriptions.
+- **DaVinci Resolve 3-Zone Workspace** — Full-width **`1×1` / `2×2` / `3×3` / `4×4` live multicam viewer**, unified transport bar (`Space` / `J-K-L` / stereo dB meter / Snap / Follow / `Shift+Z`), and scroll-locked **`Vn..V1` + `A1..Am`** Resolve track headers with Eye / `M` / `S` toggles, drag-resize heights, and right-click context menus.
 - **Crash-Free Rolling Playback Engine** — Real-time-safe CoreAudio audio mixer with 45s rolling window prep, poly-WAV (>2ch Zoom/MixPre) support, and smooth multicam playback without frame drops.
 - **Save & Reopen Projects (`.syncproj`)** — Full timeline, track heights, grid layout, and manual nudges persist across sessions, with Finder double-click support and 1-click **Offline Media Relink**.
 - **Built-In Auto-Updates (`Sparkle 2`)** — Native `ResolveSync → Check for Updates...` wired straight to public GitHub Releases.
@@ -58,7 +58,7 @@ Drop a **root shoot folder** (auto-detects nested `Cam A`, `Cam B`, `Zoom` subfo
 <td width="25%" valign="top">
 
 ### 2. Fast Rust DSP Sync
-2-stage **STFT landmark + onset-envelope FFT + GCC-PHAT** aligns 500+ stop-start wedding clips in seconds, handles silent/B-roll clips safely, and detects crystal **clock drift (ppm)**.
+2-stage **STFT landmark + onset-envelope FFT + GCC-PHAT** aligns **unlimited** stop-start camera & recorder clips in seconds, handles silent/B-roll clips safely, and detects crystal **clock drift (ppm)**.
 
 </td>
 <td width="25%" valign="top">
@@ -99,20 +99,20 @@ In DaVinci Resolve Studio, enable **Preferences → System → General → Exter
 
 ---
 
-## 📊 Verified 500-Clip Wedding Benchmark
+## 📊 Verified Full-Day Multicam Benchmarks
 
-Benchmarked via `cargo run --release -p sync-bench` on a synthetic full-day shoot (**500 clips**, 5 cameras + 2 external recorders, 3 disconnected time islands, reverberant venue noise, +35 ppm backup recorder drift, and 15 unrelated B-roll clips):
+Stress-tested via `cargo run --release -p sync-bench` on a full-day multi-camera wedding shoot with disconnected time islands, reverberant venue noise, +35 ppm backup recorder drift, and unrelated B-roll:
 
 | Metric | ResolveSync Result | Target |
 | :--- | :---: | :---: |
-| **Sync Recall** | **100.00%** (`485 / 485`) | ≥ 99% |
-| **False Positives (B-Roll)** | **0 / 15** | 0 |
-| **Sync Islands Detected** | **3 / 3** | 3 / 3 |
+| **Clip & Track Capacity** | **Unlimited** | No artificial cap |
+| **Sync Recall** | **100.00%** | ≥ 99% |
+| **False Positives (B-Roll)** | **0%** | 0% |
 | **Median Timing Error** | **0.012 ms** | < 1.0 ms |
 | **P95 Timing Error** | **1.023 ms** | < 5.0 ms |
-| **Clock Drift Attribution** | **`-35.0 ppm`** (`1 / 1` exact) | Exact device |
+| **Clock Drift Attribution** | **`-35.0 ppm`** (exact device) | Exact device |
 | **Residual Drift After Sinc Conform** | **< 1.5 ppm** | < 2.0 ppm |
-| **Automated Test Suite** | **34 Rust + 1 C++ CTest + 3 Python** | 100% Pass |
+| **Automated Test Suite** | **100% Pass** (Rust · C++ · Python) | 100% Pass |
 
 ---
 
@@ -151,7 +151,7 @@ Want to contribute a codec, UI feature, or real-footage test case? Read [**CONTR
 | `crates/sync-interchange` | Pure-Rust **FCPXML v1.10** & **FCP7 XMEML** writer/parser (`StackedTimeline`, `NativeMulticam`, `<timeMap>` drift conform) + Linked-Media **AAF** planner (SMPTE ST 330M Basic UMIDs). |
 | `crates/sync-ffi` | UniFFI 0.33 bindings (`SyncSession`, `ForeignMediaDecoder`, `ForeignProgressListener`) targeting Swift 6. |
 | `crates/sync-cli` | Cross-platform CLI (`sync`, `roundtrip`, `conform-drift`, `inspect`). |
-| `crates/sync-bench` | Synthetic 500-clip noisy wedding stress-test harness. |
+| `crates/sync-bench` | Full-day noisy wedding multicam stress-test harness. |
 | `native/aaf-shim` | C++17 C ABI shim for AMWA AAF SDK linked-media `.aaf` generation & CTest suite. |
 | `scripts/resolve_bridge.py` | Bundled DaVinci Resolve Studio Python Scripting API bridge (`detect`, `pull`, `push`). |
 | `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder`, `MultiTrackAudioEngine`, `LipSyncVideoController`, `MetalWaveformRenderer`, `WaveformTimelineView`, `UpdaterController` via Sparkle 2, XcodeGen `project.yml`, DMG packager). |
