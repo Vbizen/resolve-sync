@@ -28,9 +28,17 @@ public final class LipSyncVideoController {
             snapshot.tracks.filter { $0.kind == .camera }.map(\.id)
         )
 
+        let audioOnlyExts: Set<String> = ["wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"]
+        let isVideoFile: (FfiClip) -> Bool = { clip in
+            let ext = URL(fileURLWithPath: clip.media.path).pathExtension.lowercased()
+            return !audioOnlyExts.contains(ext)
+        }
+
         let activeClip: FfiClip? = {
             if let preferred = preferredClipId,
-               let clip = snapshot.clips.first(where: { $0.id == preferred && cameraTrackIds.contains($0.trackId) }),
+               let clip = snapshot.clips.first(where: {
+                   $0.id == preferred && cameraTrackIds.contains($0.trackId) && isVideoFile($0)
+               }),
                playheadSeconds >= clip.timelineOffsetSeconds,
                playheadSeconds <= clip.timelineOffsetSeconds + clip.media.durationSeconds
             {
@@ -38,6 +46,7 @@ public final class LipSyncVideoController {
             }
             return snapshot.clips.first { clip in
                 cameraTrackIds.contains(clip.trackId)
+                    && isVideoFile(clip)
                     && playheadSeconds >= clip.timelineOffsetSeconds
                     && playheadSeconds <= clip.timelineOffsetSeconds + clip.media.durationSeconds
             }

@@ -1,3 +1,4 @@
+import AppKit
 import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
@@ -78,6 +79,13 @@ struct ResolveSyncApp: App {
                     .disabled(!vm.canRedo)
             }
             CommandMenu("Sync") {
+                Button(vm.isPlaying ? "Pause Playback" : "Play Timeline") {
+                    vm.togglePlayback()
+                }
+                .disabled(vm.snapshot.clips.isEmpty)
+
+                Divider()
+
                 Button("Sync All Clips") { vm.runSync() }
                     .keyboardShortcut("r", modifiers: [.command])
                     .disabled(vm.isSyncing)
@@ -116,6 +124,7 @@ private let allFrameRates: [(FfiFrameRate, String)] = [
 
 struct MainWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
+    @State private var keyMonitor: Any?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -168,6 +177,29 @@ struct MainWorkspaceView: View {
             statusFooter
         }
         .preferredColorScheme(.dark)
+        .onAppear {
+            guard keyMonitor == nil else { return }
+            let viewModel = vm
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.keyCode == 49 else { return event }
+                let disallowed: NSEvent.ModifierFlags = [.command, .option, .control]
+                guard event.modifierFlags.intersection(disallowed).isEmpty else { return event }
+                let handled: Bool = MainActor.assumeIsolated {
+                    if viewModel.showLicenseSheet { return false }
+                    if NSApp.keyWindow?.firstResponder is NSTextView { return false }
+                    if viewModel.snapshot.clips.isEmpty { return false }
+                    viewModel.togglePlayback()
+                    return true
+                }
+                return handled ? nil : event
+            }
+        }
+        .onDisappear {
+            if let monitor = keyMonitor {
+                NSEvent.removeMonitor(monitor)
+                keyMonitor = nil
+            }
+        }
     }
 
     private var emptyOnboardingOverlay: some View {
@@ -388,7 +420,7 @@ struct MainWorkspaceView: View {
                     Button(action: { vm.togglePlayback() }) {
                         Label(vm.isPlaying ? "Pause" : "Play", systemImage: vm.isPlaying ? "pause.fill" : "play.fill")
                     }
-                    .keyboardShortcut(.space, modifiers: [])
+                    .disabled(vm.snapshot.clips.isEmpty)
 
                     Button("-1f") { vm.nudgeSelectedClip(deltaSeconds: -vm.frameDurationSeconds) }
                         .disabled(vm.selectedClipId == nil)
@@ -445,6 +477,8 @@ struct MainWorkspaceView: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(vm.snapshot.tracks, id: \.id) { track in
+                        let isMuted = vm.audioEngine.isTrackMuted(track.id)
+                        let isSoloed = vm.audioEngine.isTrackSoloed(track.id)
                         HStack(spacing: 6) {
                             Image(systemName: track.kind == .camera ? "video.fill" : "waveform")
                                 .foregroundStyle(track.kind == .camera ? .blue : .teal)
@@ -462,23 +496,35 @@ struct MainWorkspaceView: View {
                                 }
                             }
                             Spacer()
-                            Button("M") {
-                                vm.audioEngine.setTrackMuted(
-                                    track.id,
-                                    muted: !vm.audioEngine.isTrackMuted(track.id)
-                                )
+                            if isMuted {
+                                Button("M") {
+                                    vm.audioEngine.setTrackMuted(track.id, muted: false)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.red)
+                                .controlSize(.mini)
+                            } else {
+                                Button("M") {
+                                    vm.audioEngine.setTrackMuted(track.id, muted: true)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
 
-                            Button("S") {
-                                vm.audioEngine.setTrackSoloed(
-                                    track.id,
-                                    soloed: !vm.audioEngine.isTrackSoloed(track.id)
-                                )
+                            if isSoloed {
+                                Button("S") {
+                                    vm.audioEngine.setTrackSoloed(track.id, soloed: false)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.yellow)
+                                .controlSize(.mini)
+                            } else {
+                                Button("S") {
+                                    vm.audioEngine.setTrackSoloed(track.id, soloed: true)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
                             }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
                         }
                         .padding(.horizontal, 8)
                         .frame(height: 68)

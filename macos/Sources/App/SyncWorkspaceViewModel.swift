@@ -116,6 +116,17 @@ public final class SyncWorkspaceViewModel {
                 isPlaying: self.isPlaying
             )
         }
+
+        audioEngine.onPlaybackEnded = { [weak self] in
+            guard let self else { return }
+            self.isPlaying = false
+            self.videoController.syncPreview(
+                snapshot: self.snapshot,
+                playheadSeconds: self.playheadSeconds,
+                preferredClipId: self.selectedClipId,
+                isPlaying: false
+            )
+        }
     }
 
     public func setTimelineFps(_ fps: FfiFrameRate) {
@@ -306,13 +317,20 @@ public final class SyncWorkspaceViewModel {
         if isPlaying {
             stopPlayback()
         } else {
-            isPlaying = true
+            guard !snapshot.clips.isEmpty else { return }
+            let maxEnd = snapshot.clips
+                .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
+                .max() ?? 0.0
+            if maxEnd > 0.0 && playheadSeconds >= maxEnd - 0.05 {
+                playheadSeconds = 0.0
+            }
             audioEngine.play(snapshot: snapshot, from: playheadSeconds)
+            isPlaying = audioEngine.isPlaying
             videoController.syncPreview(
                 snapshot: snapshot,
                 playheadSeconds: playheadSeconds,
                 preferredClipId: selectedClipId,
-                isPlaying: true
+                isPlaying: isPlaying
             )
         }
     }
