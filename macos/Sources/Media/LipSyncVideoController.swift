@@ -25,21 +25,31 @@ public enum MulticamGridMode: String, Codable, CaseIterable, Sendable {
     public var capacity: Int { columns * columns }
 }
 
+private final class WeakVideoControllerBox: @unchecked Sendable {
+    weak var value: LipSyncVideoController?
+    init(_ value: LipSyncVideoController) { self.value = value }
+}
+
 /// Drives up to 16 hardware-accelerated muted `AVPlayer` tiles for DaVinci Resolve-style
 /// `1×1`, `2×2`, `3×3`, and `4×4` multicam lip-sync verification.
 ///
-/// Performance & Crash-Safety Engineering:
+/// Performance & Pro-Codec Engineering:
 /// - Diff-checks `visibleSlots` so 60 Hz playback ticks NEVER rebuild SwiftUI's multicam grid
 ///   unless tracks or active clips actually change.
 /// - Caches `AVURLAsset` with `PreferPreciseDurationAndTiming = false` so clip transitions open
 ///   in < 1 ms without scanning 4K GOP tables on the Main Thread.
-/// - Safely skips offline files and non-AVFoundation containers (`MXF`, `BRAW`, `MTS`, `MKV`)
-///   so `AVPlayer` never stalls or crashes on unsupported codecs.
+/// - Automatically remuxes / hardware-proxies `.MXF`, `.MKV`, `.MTS`, `.M2TS`, `.WEBM`, and `.AVI`
+///   clips in the background (lossless `-c:v copy` first, then `h264_videotoolbox` fallback) into a
+///   local preview cache so pro camera containers play smoothly in the multicam grid while keeping
+///   original untouched media paths on export to DaVinci Resolve.
 @MainActor
 @Observable
 public final class LipSyncVideoController {
     private static let avFoundationVideoExtensions: Set<String> = [
         "mov", "mp4", "m4v", "qt"
+    ]
+    private static let remuxableVideoExtensions: Set<String> = [
+        "mxf", "mkv", "mts", "m2ts", "avi", "webm", "ts"
     ]
 
     public struct TileSlot: Identifiable, Equatable {
@@ -50,6 +60,7 @@ public final class LipSyncVideoController {
         public var trackName: String = ""
         public var activeClip: FfiClip?
         public var currentClipId: UInt32?
+        public var isPreparingPreviewProxy: Bool = false
         public var unsupportedPreviewCodec: Bool = false
 
         public static func == (lhs: TileSlot, rhs: TileSlot) -> Bool {
@@ -60,6 +71,7 @@ public final class LipSyncVideoController {
                 && lhs.trackName == rhs.trackName
                 && lhs.activeClip?.id == rhs.activeClip?.id
                 && lhs.currentClipId == rhs.currentClipId
+                && lhs.isPreparingPreviewProxy == rhs.isPreparingPreviewProxy
                 && lhs.unsupportedPreviewCodec == rhs.unsupportedPreviewCodec
         }
     }
@@ -71,13 +83,30 @@ public final class LipSyncVideoController {
     public private(set) var activeCameraCount: Int = 0
     public private(set) var visibleSlots: [TileSlot] = []
 
+    /// Invoked on `@MainActor` when a background MXF/MKV hardware preview finishes building.
+    public var onProxyReady: (() -> Void)?
+
     @ObservationIgnored private var playerPool: [AVPlayer] = []
     @ObservationIgnored private var assetCache: [String: AVURLAsset] = [:]
     @ObservationIgnored private var slotClipIds: [Int: UInt32] = [:]
     @ObservationIgnored private var lastGridSeekTime: [Int: CFTimeInterval] = [:]
     @ObservationIgnored private var preZoomGridMode: MulticamGridMode = .grid2x2
+    @ObservationIgnored private var proxyPathsByKey: [String: String] = [:]
+    @ObservationIgnored private var inFlightProxyKeys: Set<String> = []
+    @ObservationIgnored private var failedProxyKeys: Set<String> = []
+    @ObservationIgnored private let proxyQueue = DispatchQueue(
+        label: "com.resolvesync.preview-proxy",
+        qos: .utility,
+        attributes: .concurrent
+    )
+    @ObservationIgnored private let proxyGate = DispatchSemaphore(value: 2)
+    @ObservationIgnored private let ffmpegPath: String?
+    @ObservationIgnored private let proxyCacheDir: URL
 
     public init() {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        self.proxyCacheDir = caches.appendingPathComponent("com.resolvesync.app/preview-proxies", isDirectory: true)
+        self.ffmpegPath = Self.locateFFmpeg()
         ensurePoolSize(4)
     }
 
@@ -208,18 +237,35 @@ public final class LipSyncVideoController {
                     && playheadSeconds <= c.timelineOffsetSeconds + c.media.durationSeconds
             }
 
+            var preparingProxy = false
             var unsupportedCodec = false
             if let clip = clip {
                 let ext = URL(fileURLWithPath: clip.media.path).pathExtension.lowercased()
-                let playableByAVF = Self.avFoundationVideoExtensions.contains(ext)
-                    && FileManager.default.fileExists(atPath: clip.media.path)
+                let fileExists = FileManager.default.fileExists(atPath: clip.media.path)
+                var playablePath: String? = nil
 
-                if playableByAVF {
+                if fileExists && Self.avFoundationVideoExtensions.contains(ext) {
+                    playablePath = clip.media.path
+                } else if fileExists && Self.remuxableVideoExtensions.contains(ext) {
+                    let proxyKey = Self.proxyKey(for: clip)
+                    if let cached = resolveCachedProxyPath(forKey: proxyKey) {
+                        playablePath = cached
+                    } else if ffmpegPath != nil && !failedProxyKeys.contains(proxyKey) {
+                        preparingProxy = true
+                        ensureBackgroundProxy(for: clip, key: proxyKey)
+                    } else {
+                        unsupportedCodec = true
+                    }
+                } else if fileExists {
+                    unsupportedCodec = true
+                }
+
+                if let resolvedPath = playablePath {
                     let localTimeSec = max(0.0, playheadSeconds - clip.timelineOffsetSeconds)
                     let targetTime = CMTime(seconds: localTimeSec, preferredTimescale: 600)
 
                     if slotClipIds[idx] != clip.id {
-                        let asset = cachedAsset(for: clip.media.path)
+                        let asset = cachedAsset(for: resolvedPath)
                         let item = AVPlayerItem(asset: asset)
                         player.replaceCurrentItem(with: item)
                         slotClipIds[idx] = clip.id
@@ -260,7 +306,6 @@ public final class LipSyncVideoController {
                         player.pause()
                     }
                 } else {
-                    unsupportedCodec = FileManager.default.fileExists(atPath: clip.media.path)
                     if slotClipIds[idx] != nil {
                         player.pause()
                         player.replaceCurrentItem(with: nil)
@@ -284,6 +329,7 @@ public final class LipSyncVideoController {
                     trackName: track.name,
                     activeClip: clip,
                     currentClipId: slotClipIds[idx],
+                    isPreparingPreviewProxy: preparingProxy,
                     unsupportedPreviewCodec: unsupportedCodec
                 )
             )
@@ -293,6 +339,144 @@ public final class LipSyncVideoController {
         if visibleSlots != nextSlots {
             visibleSlots = nextSlots
         }
+    }
+
+    private static func proxyKey(for clip: FfiClip) -> String {
+        let raw = clip.contentHash.isEmpty ? clip.media.path : clip.contentHash
+        let cleaned = raw.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "_" }
+        return String(cleaned.prefix(48))
+    }
+
+    private func resolveCachedProxyPath(forKey key: String) -> String? {
+        if let path = proxyPathsByKey[key], FileManager.default.fileExists(atPath: path) {
+            return path
+        }
+        let diskURL = proxyCacheDir.appendingPathComponent("\(key).mp4")
+        if FileManager.default.fileExists(atPath: diskURL.path) {
+            proxyPathsByKey[key] = diskURL.path
+            return diskURL.path
+        }
+        return nil
+    }
+
+    private func ensureBackgroundProxy(for clip: FfiClip, key: String) {
+        guard let ffmpeg = ffmpegPath else { return }
+        guard !inFlightProxyKeys.contains(key) && !failedProxyKeys.contains(key) else { return }
+        inFlightProxyKeys.insert(key)
+
+        let srcPath = clip.media.path
+        let dstURL = proxyCacheDir.appendingPathComponent("\(key).mp4")
+        let tmpURL = proxyCacheDir.appendingPathComponent("\(key).tmp.mp4")
+        let gate = proxyGate
+        let weakBox = WeakVideoControllerBox(self)
+
+        proxyQueue.async {
+            gate.wait()
+            defer { gate.signal() }
+
+            let success = Self.buildPreviewProxy(
+                ffmpeg: ffmpeg,
+                srcPath: srcPath,
+                tmpURL: tmpURL,
+                dstURL: dstURL
+            )
+
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let controller = weakBox.value else { return }
+                    controller.inFlightProxyKeys.remove(key)
+                    if success {
+                        controller.proxyPathsByKey[key] = dstURL.path
+                    } else {
+                        controller.failedProxyKeys.insert(key)
+                    }
+                    controller.onProxyReady?()
+                }
+            }
+        }
+    }
+
+    nonisolated private static func buildPreviewProxy(
+        ffmpeg: String,
+        srcPath: String,
+        tmpURL: URL,
+        dstURL: URL
+    ) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dstURL.path) {
+            return true
+        }
+        try? fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? fm.removeItem(at: tmpURL)
+
+        // Pass 1: Instant lossless video remux (~0.2s, zero re-encode) for H.264/HEVC/ProRes in MXF/MKV/MTS
+        if runFFmpeg(ffmpeg, args: [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-i", srcPath,
+            "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-c:v", "copy",
+            "-movflags", "+faststart",
+            tmpURL.path,
+        ]) {
+            if let _ = try? fm.moveItem(at: tmpURL, to: dstURL) {
+                return true
+            }
+        }
+        try? fm.removeItem(at: tmpURL)
+
+        // Pass 2: Apple VideoToolbox hardware 720p proxy for XAVC-I / MPEG-2 / DNxHD / VP9
+        if runFFmpeg(ffmpeg, args: [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-i", srcPath,
+            "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-vf", "scale='min(960,iw)':-2",
+            "-c:v", "h264_videotoolbox", "-b:v", "3M",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            tmpURL.path,
+        ]) {
+            if let _ = try? fm.moveItem(at: tmpURL, to: dstURL) {
+                return true
+            }
+        }
+        try? fm.removeItem(at: tmpURL)
+        return false
+    }
+
+    nonisolated private static func runFFmpeg(_ executable: String, args: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = args
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    nonisolated private static func locateFFmpeg() -> String? {
+        let candidates = [
+            "/opt/homebrew/bin/ffmpeg",
+            "/usr/local/bin/ffmpeg",
+            "/opt/local/bin/ffmpeg",
+            "/usr/bin/ffmpeg",
+        ]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            return path
+        }
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in envPath.split(separator: ":") {
+                let candidate = "\(dir)/ffmpeg"
+                if FileManager.default.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
     }
 
     private func cachedAsset(for path: String) -> AVURLAsset {

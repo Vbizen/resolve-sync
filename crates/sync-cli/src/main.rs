@@ -2,7 +2,10 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use sync_cache::{compute_file_content_hash, DiskCache};
-use sync_engine::{conform_drifted_wav, MediaDecoder, SyncEngine, WavMediaDecoder};
+use sync_engine::{
+    conform_drifted_wav, HybridMediaDecoder, MediaDecoder, SymphoniaMediaDecoder, SyncEngine,
+    WavMediaDecoder,
+};
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, export_xmeml, parse_resolve_timeline_xml,
     AafExportOptions, FcpXmlExportOptions, FcpXmlTimelineMode, XmemlExportOptions,
@@ -22,7 +25,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Sync folders of camera/recorder audio clips and export a Resolve-ready FCPXML or FCP7 XML timeline.
+    /// Sync folders of camera/recorder clips (MP4, MOV, MKV, WAV, AIFF, FLAC, M4A, MP3) and export a Resolve timeline.
     Sync {
         /// Camera track folder in `Name=/path/to/dir` or `/path/to/dir` format (repeatable).
         #[arg(long = "cam")]
@@ -130,7 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let timeline_fps = FrameRate::from_approx_fps(fps)
                 .ok_or_else(|| format!("Unsupported timeline frame rate: {fps}"))?;
-            let decoder = WavMediaDecoder;
+            let decoder = HybridMediaDecoder::new(WavMediaDecoder);
             let mut project = Project::new(name, timeline_fps);
 
             for spec in cameras {
@@ -147,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
 
             if project.clips.is_empty() {
-                return Err("No readable .wav clips found in the specified folders.".into());
+                return Err("No readable media clips found in the specified folders.".into());
             }
 
             let export_as_xmeml = xmeml
@@ -182,7 +185,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let xml = std::fs::read_to_string(&input)?;
             let mut project = parse_resolve_timeline_xml(&xml)?;
-            let decoder = WavMediaDecoder;
+            let decoder = HybridMediaDecoder::new(WavMediaDecoder);
 
             // Refresh accurate metadata & BLAKE3 content hashes from disk for every clip
             for clip in &mut project.clips {
@@ -356,13 +359,7 @@ fn ingest_folder(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|ext| ext.to_str())
-                    .map(|ext| ext.eq_ignore_ascii_case("wav"))
-                    .unwrap_or(false)
-        })
+        .filter(|p| p.is_file() && SymphoniaMediaDecoder::is_candidate_extension(p))
         .collect();
     files.sort();
 
@@ -372,7 +369,7 @@ fn ingest_folder(
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "clip.wav".to_string());
+            .unwrap_or_else(|| "clip".to_string());
         project.add_clip(track_id, name, meta, hash);
     }
     Ok(())

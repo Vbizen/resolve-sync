@@ -605,14 +605,26 @@ struct MainWorkspaceView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if slot.isPreparingPreviewProxy {
+                Color.black.opacity(0.75)
+                VStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Preparing hardware preview…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if slot.unsupportedPreviewCodec {
                 Color.black.opacity(0.75)
                 VStack(spacing: 4) {
                     Image(systemName: "film")
                         .foregroundStyle(.secondary)
-                    Text("Codec preview in Resolve • Audio synced")
+                    Text("Install ffmpeg for MXF/MKV preview • Audio synced")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 8)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

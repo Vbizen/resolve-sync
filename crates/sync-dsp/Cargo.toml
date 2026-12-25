@@ -7,5 +7,6 @@ repository.workspace = true
 
 [dependencies]
 rayon.workspace = true
+rubato.workspace = true
 rustfft.workspace = true
 serde.workspace = true

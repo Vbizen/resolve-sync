@@ -121,8 +121,9 @@ Stress-tested via `cargo run --release -p sync-bench` on a full-day multi-camera
 Going **GPL-3.0** unlocks top open-source multimedia engines to make ResolveSync even stronger for real-world camera formats:
 
 - [x] **Sparkle 2** (`sparkle-project/Sparkle`) — Native macOS update checks & automated public GitHub Releases DMG
-- [ ] **Symphonia + Rubato** (`pdeljanov/symphonia`, `HEnquist/rubato`) — Pure-Rust multi-codec audio demuxing & faster sinc resampling with zero external binaries
-- [ ] **MPVKit / FFmpegKit** (`mpvkit/MPVKit`, `kingslay/KSPlayer`) — Smooth hardware-accelerated multicam preview for `MXF`, `BRAW`, `10-bit HEVC`, `ProRes`, `MTS`, and `MKV`
+- [x] **Symphonia + Rubato** (`pdeljanov/symphonia`, `HEnquist/rubato`) — Pure-Rust multi-codec audio decoding (`MP4`/`MOV`/`MKV`/`WAV`/`FLAC`/`AIFF`/`M4A`/`MP3`) + 128-tap Blackman-Harris sinc & FFT resampling with NEON/AVX SIMD
+- [x] **MXF / MKV / MTS Hardware Preview Proxy** — Automatic background lossless remux (`-c:v copy`) + Apple VideoToolbox `h264_videotoolbox` preview cache for pro camera containers while keeping original untouched media paths on Resolve export
+- [ ] **Native BRAW / libmpv Direct Decode** (`MPVKit` / Blackmagic RAW SDK) — Direct GPU preview for `.BRAW` & `.R3D` without external tools
 - [ ] **OpenTimelineIO** (`AcademySoftwareFoundation/OpenTimelineIO`) — Universal timeline interchange across DaVinci Resolve, Premiere Pro, Final Cut Pro, and Avid
 - [ ] **Pro Timeline UX Polish** — Timeline minimap, Ghost Waveform phase check, `1–9` angle-key HUD, and Sync Health / Drift ribbon
 

@@ -1,7 +1,9 @@
+use rubato::{FftFixedIn, Resampler};
 use std::f32::consts::PI;
 
 /// Mix interleaved multi-channel audio down to mono and resample to `dst_rate`
-/// with a lightweight Hann-windowed sinc anti-aliasing low-pass filter when downsampling.
+/// using `rubato`'s brick-wall FFT synchronous resampler when applicable, with a
+/// Hann-windowed FIR fallback for very short buffers.
 pub fn mixdown_and_resample(
     interleaved: &[f32],
     channels: usize,
@@ -31,7 +33,8 @@ pub fn mixdown_and_resample(
     resample_mono(&mono, src_rate, dst_rate)
 }
 
-/// Resample mono `f32` PCM from `src_rate` to `dst_rate` with anti-alias filtering.
+/// Resample mono `f32` PCM from `src_rate` to `dst_rate` with phase-compensated
+/// brick-wall anti-aliasing powered by `rubato::FftFixedIn`.
 pub fn resample_mono(mono: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     if mono.is_empty() || src_rate == 0 || dst_rate == 0 {
         return Vec::new();
@@ -41,15 +44,82 @@ pub fn resample_mono(mono: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
     }
 
     let ratio = src_rate as f64 / dst_rate as f64;
-    let out_len = ((mono.len() as f64) / ratio).floor() as usize;
-    if out_len == 0 {
+    let expected_len = ((mono.len() as f64) / ratio).floor() as usize;
+    if expected_len == 0 {
         return Vec::new();
     }
+
+    // Use Rubato's high-speed FFT synchronous resampler for real clips (>= 2048 samples).
+    // Compensate its deterministic group delay (`output_delay()`) so time alignment at t=0
+    // stays sample-accurate for GCC-PHAT sync.
+    if mono.len() >= 2048 {
+        if let Some(resampled) = resample_with_rubato_fft(mono, src_rate, dst_rate, expected_len) {
+            return resampled;
+        }
+    }
+
+    resample_mono_fir_fallback(mono, src_rate, dst_rate, expected_len)
+}
+
+fn resample_with_rubato_fft(
+    mono: &[f32],
+    src_rate: u32,
+    dst_rate: u32,
+    expected_len: usize,
+) -> Option<Vec<f32>> {
+    let chunk_size = 4096usize;
+    let mut resampler =
+        FftFixedIn::<f32>::new(src_rate as usize, dst_rate as usize, chunk_size, 2, 1).ok()?;
+    let delay = resampler.output_delay();
+    let ratio = dst_rate as f64 / src_rate as f64;
+    let pad_in = ((delay as f64 / ratio).ceil() as usize) + chunk_size;
+
+    let mut raw_out = Vec::with_capacity(expected_len + delay + chunk_size);
+    let mut pos = 0usize;
+
+    while pos + chunk_size <= mono.len() {
+        let waves_in = [&mono[pos..pos + chunk_size]];
+        let out = resampler.process(&waves_in, None).ok()?;
+        raw_out.extend_from_slice(&out[0]);
+        pos += chunk_size;
+    }
+
+    // Flush remaining input samples + zero-padding to drain the FFT filter delay cleanly.
+    let mut tail = Vec::with_capacity((mono.len() - pos) + pad_in);
+    tail.extend_from_slice(&mono[pos..]);
+    tail.resize(tail.len() + pad_in, 0.0f32);
+
+    let mut tpos = 0usize;
+    while tpos + chunk_size <= tail.len() && raw_out.len() < expected_len + delay {
+        let waves_in = [&tail[tpos..tpos + chunk_size]];
+        let out = resampler.process(&waves_in, None).ok()?;
+        raw_out.extend_from_slice(&out[0]);
+        tpos += chunk_size;
+    }
+    if tpos < tail.len() && raw_out.len() < expected_len + delay {
+        let waves_in = [&tail[tpos..]];
+        if let Ok(out) = resampler.process_partial(Some(&waves_in), None) {
+            raw_out.extend_from_slice(&out[0]);
+        }
+    }
+
+    if raw_out.len() < delay + expected_len {
+        raw_out.resize(delay + expected_len, 0.0f32);
+    }
+
+    Some(raw_out[delay..delay + expected_len].to_vec())
+}
+
+fn resample_mono_fir_fallback(
+    mono: &[f32],
+    src_rate: u32,
+    dst_rate: u32,
+    out_len: usize,
+) -> Vec<f32> {
+    let ratio = src_rate as f64 / dst_rate as f64;
     let mut out = Vec::with_capacity(out_len);
 
     if dst_rate < src_rate {
-        // Evaluate the Hann-windowed low-pass FIR directly at decimated output centers,
-        // avoiding a full-rate convolution allocation (6x faster for 48 kHz -> 8 kHz).
         let cutoff = 0.45 * (dst_rate as f32 / src_rate as f32);
         let ratio_ceil = (src_rate as f32 / dst_rate as f32).ceil() as usize;
         let half_taps = (ratio_ceil * 3).clamp(8, 32);
@@ -67,7 +137,6 @@ pub fn resample_mono(mono: &[f32], src_rate: u32, dst_rate: u32) -> Vec<f32> {
             acc
         };
 
-        // Fast path for exact integer decimation (e.g. 48 kHz -> 8 kHz, 96 kHz -> 8 kHz)
         if src_rate % dst_rate == 0 {
             let step = (src_rate / dst_rate) as usize;
             for i in 0..out_len {
@@ -139,5 +208,27 @@ mod tests {
         assert_eq!(down.len(), 8_000);
         let rms: f32 = (down.iter().map(|x| x * x).sum::<f32>() / down.len() as f32).sqrt();
         assert!(rms > 0.65 && rms < 0.75, "unexpected rms {rms}");
+    }
+
+    #[test]
+    fn rubato_downsample_preserves_zero_phase_alignment_on_impulse() {
+        let sr = 48_000usize;
+        let mut signal = vec![0.0f32; sr];
+        // Short burst centered at exactly t = 0.500s (sample 24000 -> sample 4000 at 8 kHz)
+        for k in 0..12 {
+            signal[24_000 + k - 6] = 1.0;
+        }
+        let down = resample_mono(&signal, 48_000, 8_000);
+        assert_eq!(down.len(), 8_000);
+        let (peak_idx, _) = down
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.abs().partial_cmp(&b.1.abs()).unwrap())
+            .unwrap();
+        let err_samples = (peak_idx as isize - 4_000).abs();
+        assert!(
+            err_samples <= 2,
+            "rubato phase delay shifted impulse by {err_samples} samples (peak at {peak_idx})"
+        );
     }
 }

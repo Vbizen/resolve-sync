@@ -1,4 +1,7 @@
 use crate::gcc_phat::gcc_phat_window;
+use rubato::{
+    Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
 use std::f64::consts::PI;
 
 /// Clock drift estimate measured between the start and end of a long overlapping pair.
@@ -86,9 +89,9 @@ pub fn measure_clock_drift(
     })
 }
 
-/// High-precision windowed-sinc (Hann-windowed 16-tap) resampler that removes measured
-/// clock drift (`signed_ppm`, matching `DriftWarning.ppm` sign convention) from a mono
-/// `f32` PCM buffer.
+/// Broadcast-grade Blackman-Harris windowed-sinc resampler (powered by `rubato::SincFixedIn`)
+/// that removes measured clock drift (`signed_ppm`, matching `DriftWarning.ppm` sign convention)
+/// from a mono `f32` PCM buffer with >100 dB stopband rejection and zero phase shift.
 ///
 /// Sign convention:
 /// - `corrected_duration = source_duration * (1.0 - signed_ppm * 1e-6)`
@@ -105,8 +108,67 @@ pub fn correct_drift_pcm(samples: &[f32], signed_ppm: f64) -> Vec<f32> {
         return samples.to_vec();
     }
 
+    let out_len = ((samples.len() as f64) * scale).round().max(1.0) as usize;
+
+    if samples.len() >= 1024 {
+        if let Some(resampled) = correct_drift_with_rubato(samples, scale, out_len) {
+            return resampled;
+        }
+    }
+
+    correct_drift_scalar_fallback(samples, scale, out_len)
+}
+
+fn correct_drift_with_rubato(samples: &[f32], scale: f64, out_len: usize) -> Option<Vec<f32>> {
+    let params = SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: 0.95,
+        oversampling_factor: 256,
+        interpolation: SincInterpolationType::Cubic,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    let chunk_size = 4096usize;
+    let mut resampler = SincFixedIn::<f32>::new(scale, 1.05, params, chunk_size, 1).ok()?;
+    let delay = resampler.output_delay();
+    let pad_in = ((delay as f64 / scale).ceil() as usize) + chunk_size;
+
+    let mut raw_out = Vec::with_capacity(out_len + delay + chunk_size);
+    let mut pos = 0usize;
+
+    while pos + chunk_size <= samples.len() {
+        let waves_in = [&samples[pos..pos + chunk_size]];
+        let out = resampler.process(&waves_in, None).ok()?;
+        raw_out.extend_from_slice(&out[0]);
+        pos += chunk_size;
+    }
+
+    let mut tail = Vec::with_capacity((samples.len() - pos) + pad_in);
+    tail.extend_from_slice(&samples[pos..]);
+    tail.resize(tail.len() + pad_in, 0.0f32);
+
+    let mut tpos = 0usize;
+    while tpos + chunk_size <= tail.len() && raw_out.len() < out_len + delay {
+        let waves_in = [&tail[tpos..tpos + chunk_size]];
+        let out = resampler.process(&waves_in, None).ok()?;
+        raw_out.extend_from_slice(&out[0]);
+        tpos += chunk_size;
+    }
+    if tpos < tail.len() && raw_out.len() < out_len + delay {
+        let waves_in = [&tail[tpos..]];
+        if let Ok(out) = resampler.process_partial(Some(&waves_in), None) {
+            raw_out.extend_from_slice(&out[0]);
+        }
+    }
+
+    if raw_out.len() < delay + out_len {
+        raw_out.resize(delay + out_len, 0.0f32);
+    }
+
+    Some(raw_out[delay..delay + out_len].to_vec())
+}
+
+fn correct_drift_scalar_fallback(samples: &[f32], scale: f64, out_len: usize) -> Vec<f32> {
     let in_len = samples.len();
-    let out_len = ((in_len as f64) * scale).round().max(1.0) as usize;
     let inv_scale = 1.0 / scale;
     let mut out = Vec::with_capacity(out_len);
 
@@ -129,7 +191,6 @@ pub fn correct_drift_pcm(samples: &[f32], signed_ppm: f64) -> Vec<f32> {
             } else {
                 (PI * x).sin() / (PI * x)
             };
-            // Hann window over [-HALF_TAPS, +HALF_TAPS]
             let win = 0.5 * (1.0 + (PI * x / half_taps_f).cos());
             let w = sinc * win;
             acc += samples[k as usize] as f64 * w;

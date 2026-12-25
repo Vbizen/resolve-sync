@@ -9,6 +9,7 @@ repository.workspace = true
 hound.workspace = true
 rayon.workspace = true
 serde.workspace = true
+symphonia.workspace = true
 thiserror.workspace = true
 sync-model.workspace = true
 sync-cache.workspace = true

@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use sync_cache::{compute_file_content_hash, DiskCache, WaveformMipmaps};
 use sync_engine::{
-    conform_drifted_wav, DecodeError, MediaDecoder, SyncEngine, SyncMetrics, SyncPhase,
-    SyncProgress,
+    conform_drifted_wav, DecodeError, MediaDecoder, SymphoniaMediaDecoder, SyncEngine,
+    SyncMetrics, SyncPhase, SyncProgress,
 };
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_xmeml,
@@ -438,6 +438,11 @@ struct DecoderAdapter {
 
 impl MediaDecoder for DecoderAdapter {
     fn probe(&self, path: &Path) -> Result<MediaMetadata, DecodeError> {
+        if SymphoniaMediaDecoder::is_audio_only_extension(path) {
+            if let Ok(meta) = SymphoniaMediaDecoder.probe(path) {
+                return Ok(meta);
+            }
+        }
         self.inner
             .probe(path.to_string_lossy().into_owned())
             .map(Into::into)
@@ -452,6 +457,13 @@ impl MediaDecoder for DecoderAdapter {
         path: &Path,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, DecodeError> {
+        if SymphoniaMediaDecoder::is_candidate_extension(path) {
+            if let Ok(pcm) = SymphoniaMediaDecoder.decode_mono_pcm(path, target_sample_rate) {
+                if !pcm.is_empty() {
+                    return Ok(pcm);
+                }
+            }
+        }
         self.inner
             .decode_mono_pcm(path.to_string_lossy().into_owned(), target_sample_rate)
             .map_err(|e| DecodeError::Unsupported {

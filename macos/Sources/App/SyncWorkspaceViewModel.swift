@@ -212,6 +212,10 @@ public final class SyncWorkspaceViewModel {
             self.isPlaying = false
             self.syncVideoPreview()
         }
+
+        videoController.onProxyReady = { [weak self] in
+            self?.syncVideoPreview()
+        }
     }
 
     // MARK: - Video Preview & Multicam Grid
