@@ -132,7 +132,7 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
     private let metalRenderer: MetalWaveformRenderer?
     private var metalView: PassThroughMTKView?
     private weak var observedScrollView: NSScrollView?
-    private var boundsObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
 
     override var isFlipped: Bool { true }
 
