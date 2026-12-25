@@ -71,7 +71,7 @@ private final class WeakAudioEngineBox: @unchecked Sendable {
 public final class MultiTrackAudioEngine {
     private static let lookaheadWindowSeconds: Double = 45.0
     private static let maxConcurrentAudioNodes: Int = 16
-    private static let playbackSampleRate: Double = 48_000.0
+    private nonisolated static let playbackSampleRate: Double = 48_000.0
 
     @ObservationIgnored private let engine = AVAudioEngine()
     @ObservationIgnored private var activeNodes: [(trackId: UInt32, node: AVAudioPlayerNode)] = []
