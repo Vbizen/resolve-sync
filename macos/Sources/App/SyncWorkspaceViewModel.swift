@@ -208,9 +208,72 @@ public final class SyncWorkspaceViewModel {
 
     public func importURLs(_ urls: [URL], defaultKind: FfiTrackKind = .camera) {
         guard !urls.isEmpty else { return }
+
+        // If the user drops or picks a DaVinci Resolve timeline XML (.fcpxml or FCP7 .xml),
+        // load it directly via our Syncaila-style Resolve XML roundtrip importer!
+        if let xmlURL = urls.first(where: {
+            let ext = $0.pathExtension.lowercased()
+            return ext == "fcpxml" || ext == "xml"
+        }) {
+            importResolveTimeline(from: xmlURL)
+            return
+        }
+
         pendingImportBatches.append((urls: urls, defaultKind: defaultKind))
         if !isImporting {
             drainNextImportBatch()
+        }
+    }
+
+    /// Import a DaVinci Resolve timeline exported as FCPXML (.fcpxml) or FCP7 XML (.xml),
+    /// preserving every camera layer (V1..Vn) and external audio track (A1..An) for syncing.
+    public func importResolveTimeline(from url: URL) {
+        stopPlayback()
+        isImporting = true
+        progressText = "Importing \(url.lastPathComponent)..."
+        statusBanner = "Reading DaVinci Resolve timeline XML..."
+
+        let cacheDir = cacheDirectory
+        let activeDecoder = decoder
+        let path = url.path
+        let fileName = url.lastPathComponent
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let imported = try SyncSession.importFcpxml(fcpxmlPath: path, cacheDir: cacheDir)
+                let initialSnap = imported.snapshot()
+                await MainActor.run { [weak self] in
+                    self?.progressText = "Probing \(initialSnap.clips.count) clip(s) from \(fileName)..."
+                }
+                let refreshed = try imported.refreshImportedClips(decoder: activeDecoder)
+                let finalSnap = imported.snapshot()
+
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.session = imported
+                    self.snapshot = finalSnap
+                    self.mipmaps = [:]
+                    self.undoStack.removeAll()
+                    self.redoStack.removeAll()
+                    self.selectedClipId = nil
+                    self.playheadSeconds = 0.0
+                    self.isImporting = false
+                    self.progressText = "Ready"
+                    let missing = max(0, finalSnap.clips.count - Int(refreshed))
+                    if missing > 0 {
+                        self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed)/\(finalSnap.clips.count) clips probed, \(missing) offline/unreadable)."
+                    } else {
+                        self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed) clips) — click Sync!"
+                    }
+                }
+            } catch {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.isImporting = false
+                    self.progressText = "Ready"
+                    self.statusBanner = "Failed to import \(fileName): \(error.localizedDescription)"
+                }
+            }
         }
     }
 
@@ -566,6 +629,13 @@ public final class SyncWorkspaceViewModel {
         let kindLabel = mode == .nativeMulticam ? "Native Multicam FCPXML" : "FCPXML"
         let driftSuffix = applyDriftCorrectionOnExport ? " (drift auto-conformed)" : ""
         statusBanner = "Exported \(kindLabel) to \(url.lastPathComponent)\(driftSuffix)"
+    }
+
+    public func exportXmeml(to url: URL) throws {
+        guard ensureExportAllowed() else { return }
+        let dropFrame = snapshot.timelineFps == .fps2997 || snapshot.timelineFps == .fps5994
+        try session.exportXmemlToFile(outPath: url.path, width: 1920, height: 1080, dropFrame: dropFrame)
+        statusBanner = "Exported FCP7 XML to \(url.lastPathComponent)"
     }
 
     public func conformDriftedWav(clipId: UInt32, to url: URL) throws {

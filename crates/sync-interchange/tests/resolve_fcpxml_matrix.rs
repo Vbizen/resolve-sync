@@ -310,3 +310,64 @@ fn exports_timemap_drift_conform_for_drifted_clip() {
     assert!(!xml_warn_only.contains("<timeMap>"));
     assert!(xml_warn_only.contains("DRIFT WARNING: Tascam.wav (-35.0 ppm"));
 }
+
+#[test]
+fn parses_resolve_nested_clip_video_audio_without_merging_lanes_or_duplicating_scratch() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE fcpxml>
+<fcpxml version="1.10">
+  <resources>
+    <format id="r1" name="FFVideoFormat1080p2398" frameDuration="1001/24000s" width="1920" height="1080"/>
+    <asset id="r2" name="Cam1.MP4" start="0s" duration="240240/24000s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+      <media-rep kind="original-media" src="file:///Volumes/SSD/Cam1/C0001.MP4"/>
+    </asset>
+    <asset id="r3" name="Cam2.MP4" start="0s" duration="240240/24000s" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+      <media-rep kind="original-media" src="file:///Volumes/SSD/Cam2/C0001.MP4"/>
+    </asset>
+    <asset id="r4" name="Zoom.WAV" start="0s" duration="480000/48000s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000">
+      <media-rep kind="original-media" src="file:///Volumes/SSD/Audio/Zoom.WAV"/>
+    </asset>
+  </resources>
+  <library>
+    <event name="Timeline 1">
+      <project name="Resolve Syncaila Test">
+        <sequence format="r1" duration="30s" tcStart="3600s" tcFormat="NDF">
+          <spine>
+            <clip name="Cam1.MP4" offset="3600s" start="0s" duration="10s">
+              <video ref="r2" offset="0s" start="0s" duration="10s">
+                <audio ref="r2" lane="-1" offset="0s" start="0s" duration="10s"/>
+              </video>
+              <clip name="Cam2.MP4" lane="1" offset="2s" start="0s" duration="10s">
+                <video ref="r3" offset="0s" start="0s" duration="10s">
+                  <audio ref="r3" lane="-1" offset="0s" start="0s" duration="10s"/>
+                </video>
+              </clip>
+              <asset-clip ref="r4" lane="-1" offset="0s" name="Zoom.WAV" start="0s" duration="10s"/>
+            </clip>
+          </spine>
+        </sequence>
+      </project>
+    </event>
+  </library>
+</fcpxml>"#;
+
+    let project = sync_interchange::parse_resolve_timeline_xml(xml).unwrap();
+    assert_eq!(project.name, "Resolve Syncaila Test");
+    // Must produce 2 separate Camera tracks (V1 + V2) + 1 ExternalAudio track (Zoom),
+    // NOT merge V2 into V1 and NOT duplicate r2/r3 embedded camera scratch audio!
+    assert_eq!(project.tracks.len(), 3);
+    assert_eq!(project.tracks[0].kind, TrackKind::Camera);
+    assert_eq!(project.tracks[1].kind, TrackKind::Camera);
+    assert_eq!(project.tracks[2].kind, TrackKind::ExternalAudio);
+    assert_eq!(project.clips.len(), 3);
+    assert_eq!(project.clips[0].name, "Cam1.MP4");
+    assert_eq!(project.clips[1].name, "Cam2.MP4");
+    assert_eq!(project.clips[2].name, "Zoom.WAV");
+    assert!((project.clips[1].timeline_offset_seconds - 2.0).abs() < 1e-6);
+
+    // Export as FCP7 XML and auto-parse back through unified parse_resolve_timeline_xml
+    let xmeml = sync_interchange::export_xmeml(&project, &sync_interchange::XmemlExportOptions::default()).unwrap();
+    let reparsed = sync_interchange::parse_resolve_timeline_xml(&xmeml).unwrap();
+    assert_eq!(reparsed.tracks.len(), 3);
+    assert_eq!(reparsed.clips.len(), 3);
+}

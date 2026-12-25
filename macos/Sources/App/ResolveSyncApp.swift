@@ -52,6 +52,11 @@ struct ResolveSyncApp: App {
                 }
                 .keyboardShortcut("i", modifiers: [.command])
 
+                Button("Import Resolve XML / FCPXML...") {
+                    presentImportResolveXmlPanel(vm: vm)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
                 Divider()
 
                 Button("Export Stacked Timeline (FCPXML)...") {
@@ -63,6 +68,10 @@ struct ResolveSyncApp: App {
                     presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .option])
+
+                Button("Export FCP7 XML (Syncaila-style .xml)...") {
+                    presentExportXmemlPanel(vm: vm)
+                }
 
                 Button("Export Linked-Media AAF...") {
                     presentExportAafPanel(vm: vm)
@@ -207,14 +216,19 @@ struct MainWorkspaceView: View {
             Image(systemName: "waveform.path.ecg.rectangle")
                 .font(.system(size: 40))
                 .foregroundStyle(.secondary)
-            Text("Drop Camera & Audio Recorder Folders Here")
+            Text("Drop Camera Folders or a Resolve XML / FCPXML Here")
                 .font(.headline)
-            Text("Or pull an active timeline from DaVinci Resolve Studio, or load our built-in sample wedding shoot.")
+            Text("Import an exported DaVinci Resolve timeline (.fcpxml / .xml), drop your shoot folders, pull from Resolve Studio, or test our sample wedding shoot.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
+                .frame(maxWidth: 420)
             HStack(spacing: 10) {
+                Button("Import Resolve XML...") {
+                    presentImportResolveXmlPanel(vm: vm)
+                }
+                .buttonStyle(.bordered)
+
                 Button("Add Media Folders...") {
                     presentImportPanel(vm: vm)
                 }
@@ -233,6 +247,10 @@ struct MainWorkspaceView: View {
 
     private var toolbarHeader: some View {
         HStack(spacing: 10) {
+            Button(action: { presentImportResolveXmlPanel(vm: vm) }) {
+                Label("Import XML", systemImage: "doc.badge.plus")
+            }
+
             Button(action: { presentImportPanel(vm: vm) }) {
                 Label("Add Folders", systemImage: "folder.badge.plus")
             }
@@ -254,7 +272,7 @@ struct MainWorkspaceView: View {
                     Label("Sync", systemImage: "waveform.path.ecg")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(vm.snapshot.clips.isEmpty)
+                .disabled(vm.snapshot.clips.isEmpty || vm.isImporting)
             }
 
             Picker("FPS", selection: Binding(
@@ -278,11 +296,14 @@ struct MainWorkspaceView: View {
             }
 
             Menu {
-                Button("Export Stacked Timeline (FCPXML)...") {
+                Button("Export Stacked Timeline (FCPXML v1.10)...") {
                     presentExportFcpxmlPanel(vm: vm, mode: .stackedTimeline)
                 }
-                Button("Export Native Multicam Clip (FCPXML)...") {
+                Button("Export Native Multicam Clip (FCPXML v1.10)...") {
                     presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
+                }
+                Button("Export FCP7 XML (Syncaila-style .xml)...") {
+                    presentExportXmemlPanel(vm: vm)
                 }
                 Button("Export Linked-Media AAF...") {
                     presentExportAafPanel(vm: vm)
@@ -595,6 +616,23 @@ private func presentImportPanel(vm: SyncWorkspaceViewModel) {
 }
 
 @MainActor
+private func presentImportResolveXmlPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = false
+    panel.canChooseFiles = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Import Timeline XML"
+    var types: [UTType] = [.xml]
+    if let fcpxml = UTType(filenameExtension: "fcpxml") {
+        types.insert(fcpxml, at: 0)
+    }
+    panel.allowedContentTypes = types
+    if panel.runModal() == .OK, let url = panel.url {
+        vm.importResolveTimeline(from: url)
+    }
+}
+
+@MainActor
 private func presentOpenProjectPanel(vm: SyncWorkspaceViewModel) {
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [UTType(filenameExtension: "syncproj") ?? .json]
@@ -624,6 +662,16 @@ private func presentExportFcpxmlPanel(
     panel.nameFieldStringValue = "\(vm.snapshot.name)_\(suffix).fcpxml"
     if panel.runModal() == .OK, let url = panel.url {
         try? vm.exportFcpxml(to: url, mode: mode)
+    }
+}
+
+@MainActor
+private func presentExportXmemlPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.xml]
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_Synced.xml"
+    if panel.runModal() == .OK, let url = panel.url {
+        try? vm.exportXmeml(to: url)
     }
 }
 

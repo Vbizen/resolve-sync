@@ -847,6 +847,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     func exportLinkedAafToFile(outPath: String, includeVideo: Bool) throws 
     
+    /**
+     * Export a Syncaila-style Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+     */
+    func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool) throws 
+    
     func hasAmwaAafSdk()  -> Bool
     
     func loadWaveformMipmaps(clipId: UInt32) throws  -> FfiWaveformMipmaps?
@@ -1030,6 +1035,21 @@ open func exportLinkedAafToFile(outPath: String, includeVideo: Bool)throws   {tr
             self.uniffiCloneHandle(),
         FfiConverterString.lower(outPath),
         FfiConverterBool.lower(includeVideo),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Export a Syncaila-style Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+     */
+open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_export_xmeml_to_file(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(outPath),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterBool.lower(dropFrame),uniffiCallStatus
     )
 }
 }
@@ -3441,6 +3461,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_linked_aaf_to_file() != 26464) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 57393) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_has_amwa_aaf_sdk() != 65) {

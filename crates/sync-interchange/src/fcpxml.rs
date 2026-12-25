@@ -614,12 +614,19 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
         muted_audio: bool,
     }
 
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone)]
     struct ContainerFrame {
         /// Absolute sequence time (seconds) where this container begins.
         seq_origin_sec: f64,
         /// Container's internal `start` time (seconds).
         local_start_sec: f64,
+        /// Inherited lane (e.g. from Resolve `<clip lane="1"><video ref="r3"/></clip>`).
+        lane: Option<i32>,
+        /// Inherited clip display name from enclosing `<clip name="...">`.
+        name: Option<String>,
+        /// Asset ref of the enclosing `<video>` or `<asset-clip>` so linked embedded `<audio>`
+        /// referencing the exact same camera asset does not duplicate as an ExternalAudio clip.
+        owner_asset_ref: Option<String>,
     }
 
     let mut reader = Reader::from_str(xml);
@@ -681,12 +688,18 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                         container_stack.push(ContainerFrame {
                             seq_origin_sec: 0.0,
                             local_start_sec: seq_tc_start_sec,
+                            lane: None,
+                            name: None,
+                            owner_asset_ref: None,
                         });
                     }
                     "gap" if in_spine => {
-                        let parent = container_stack.last().copied().unwrap_or(ContainerFrame {
+                        let parent = container_stack.last().cloned().unwrap_or(ContainerFrame {
                             seq_origin_sec: 0.0,
                             local_start_sec: 0.0,
+                            lane: None,
+                            name: None,
+                            owner_asset_ref: None,
                         });
                         let off = attrs
                             .get("offset")
@@ -701,12 +714,18 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                         container_stack.push(ContainerFrame {
                             seq_origin_sec: parent.seq_origin_sec + (off - parent.local_start_sec),
                             local_start_sec: start,
+                            lane: None,
+                            name: None,
+                            owner_asset_ref: None,
                         });
                     }
-                    "asset-clip" | "clip" | "video" | "audio" if in_spine => {
-                        let parent = container_stack.last().copied().unwrap_or(ContainerFrame {
+                    "asset-clip" | "clip" | "sync-clip" | "video" | "audio" if in_spine => {
+                        let parent = container_stack.last().cloned().unwrap_or(ContainerFrame {
                             seq_origin_sec: 0.0,
                             local_start_sec: 0.0,
+                            lane: None,
+                            name: None,
+                            owner_asset_ref: None,
                         });
                         let off = attrs
                             .get("offset")
@@ -724,31 +743,54 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                             .and_then(|s| parse_fcpxml_time(s))
                             .map(|r| r.to_seconds())
                             .unwrap_or(0.0);
-                        let lane = attrs
-                            .get("lane")
-                            .and_then(|s| s.parse::<i32>().ok())
-                            .unwrap_or(0);
+                        let explicit_lane = attrs.get("lane").and_then(|s| s.parse::<i32>().ok());
+                        let lane = explicit_lane.or(parent.lane).unwrap_or(0);
                         let muted = attrs.get("enabled").map(|s| s == "0").unwrap_or(false);
+                        let explicit_name = attrs.get("name").cloned();
 
+                        let mut next_owner_ref = parent.owner_asset_ref.clone();
                         if let Some(asset_ref) = attrs.get("ref").cloned() {
-                            let name = attrs
-                                .get("name")
-                                .cloned()
-                                .unwrap_or_else(|| asset_ref.clone());
-                            let idx = placements.len();
-                            placements.push(ParsedPlacement {
-                                asset_ref,
-                                name,
-                                lane,
-                                seq_offset_sec: seq_off,
-                                duration_sec: dur,
-                                muted_audio: muted,
-                            });
-                            current_placement_idx = Some(idx);
+                            // Skip embedded camera scratch <audio ref="rX"> inside <video ref="rX">
+                            let is_duplicate_embedded_audio = tag == "audio"
+                                && parent.owner_asset_ref.as_deref() == Some(asset_ref.as_str());
+                            if !is_duplicate_embedded_audio {
+                                let name = explicit_name
+                                    .clone()
+                                    .or_else(|| parent.name.clone())
+                                    .unwrap_or_else(|| asset_ref.clone());
+                                let idx = placements.len();
+                                placements.push(ParsedPlacement {
+                                    asset_ref: asset_ref.clone(),
+                                    name,
+                                    lane,
+                                    seq_offset_sec: seq_off,
+                                    duration_sec: dur,
+                                    muted_audio: muted,
+                                });
+                                current_placement_idx = Some(idx);
+                            }
+                            if tag != "audio" {
+                                next_owner_ref = Some(asset_ref);
+                            }
                         }
+
+                        let inherit_lane = if matches!(tag.as_str(), "clip" | "sync-clip") {
+                            Some(lane)
+                        } else {
+                            None
+                        };
+                        let inherit_name = if matches!(tag.as_str(), "clip" | "sync-clip") {
+                            explicit_name
+                        } else {
+                            None
+                        };
+
                         container_stack.push(ContainerFrame {
                             seq_origin_sec: seq_off,
                             local_start_sec: start,
+                            lane: inherit_lane,
+                            name: inherit_name,
+                            owner_asset_ref: next_owner_ref,
                         });
                     }
                     "adjust-volume" if in_spine => {
@@ -780,9 +822,12 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                         }
                     }
                     "asset-clip" | "video" | "audio" if in_spine => {
-                        let parent = container_stack.last().copied().unwrap_or(ContainerFrame {
+                        let parent = container_stack.last().cloned().unwrap_or(ContainerFrame {
                             seq_origin_sec: 0.0,
                             local_start_sec: 0.0,
+                            lane: None,
+                            name: None,
+                            owner_asset_ref: None,
                         });
                         let off = attrs
                             .get("offset")
@@ -798,22 +843,28 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                         let lane = attrs
                             .get("lane")
                             .and_then(|s| s.parse::<i32>().ok())
+                            .or(parent.lane)
                             .unwrap_or(0);
                         let muted = attrs.get("enabled").map(|s| s == "0").unwrap_or(false);
 
                         if let Some(asset_ref) = attrs.get("ref").cloned() {
-                            let name = attrs
-                                .get("name")
-                                .cloned()
-                                .unwrap_or_else(|| asset_ref.clone());
-                            placements.push(ParsedPlacement {
-                                asset_ref,
-                                name,
-                                lane,
-                                seq_offset_sec: seq_off,
-                                duration_sec: dur,
-                                muted_audio: muted,
-                            });
+                            let is_duplicate_embedded_audio = tag == "audio"
+                                && parent.owner_asset_ref.as_deref() == Some(asset_ref.as_str());
+                            if !is_duplicate_embedded_audio {
+                                let name = attrs
+                                    .get("name")
+                                    .cloned()
+                                    .or_else(|| parent.name.clone())
+                                    .unwrap_or_else(|| asset_ref.clone());
+                                placements.push(ParsedPlacement {
+                                    asset_ref,
+                                    name,
+                                    lane,
+                                    seq_offset_sec: seq_off,
+                                    duration_sec: dur,
+                                    muted_audio: muted,
+                                });
+                            }
                         }
                     }
                     "adjust-volume" if in_spine => {
@@ -838,7 +889,7 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                     "gap" if in_spine => {
                         container_stack.pop();
                     }
-                    "asset-clip" | "clip" | "video" | "audio" if in_spine => {
+                    "asset-clip" | "clip" | "sync-clip" | "video" | "audio" if in_spine => {
                         container_stack.pop();
                         current_placement_idx = None;
                     }

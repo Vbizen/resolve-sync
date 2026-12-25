@@ -7,9 +7,9 @@ use sync_engine::{
     SyncProgress,
 };
 use sync_interchange::{
-    build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, has_amwa_aaf_sdk,
-    parse_fcpxml, validate_aaf_plan_native, AafExportOptions, FcpXmlExportOptions,
-    FcpXmlTimelineMode,
+    build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_xmeml,
+    has_amwa_aaf_sdk, parse_resolve_timeline_xml, validate_aaf_plan_native, AafExportOptions,
+    FcpXmlExportOptions, FcpXmlTimelineMode, XmemlExportOptions,
 };
 use sync_license::{EntitlementState, LicenseEdition, LicenseStore};
 use sync_model::{
@@ -504,7 +504,7 @@ impl SyncSession {
         cache_dir: Option<String>,
     ) -> Result<Arc<Self>, FfiError> {
         let xml = std::fs::read_to_string(&fcpxml_path)?;
-        let project = parse_fcpxml(&xml).map_err(|e| FfiError::Interchange {
+        let project = parse_resolve_timeline_xml(&xml).map_err(|e| FfiError::Interchange {
             message: e.to_string(),
         })?;
         let cache = open_opt_cache(cache_dir)?;
@@ -725,6 +725,31 @@ impl SyncSession {
                 include_island_markers: opts.include_island_markers,
                 include_drift_markers: opts.include_drift_markers,
                 include_unmatched_markers: opts.include_unmatched_markers,
+            },
+        )
+        .map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
+        std::fs::write(out_path, xml)?;
+        Ok(())
+    }
+
+    /// Export a Syncaila-style Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+    pub fn export_xmeml_to_file(
+        &self,
+        out_path: String,
+        width: u32,
+        height: u32,
+        drop_frame: bool,
+    ) -> Result<(), FfiError> {
+        let guard = self.project.lock().unwrap();
+        let xml = export_xmeml(
+            &guard,
+            &XmemlExportOptions {
+                width,
+                height,
+                drop_frame,
+                ..Default::default()
             },
         )
         .map_err(|e| FfiError::Interchange {

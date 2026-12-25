@@ -4,8 +4,8 @@ use std::sync::atomic::AtomicBool;
 use sync_cache::{compute_file_content_hash, DiskCache};
 use sync_engine::{conform_drifted_wav, MediaDecoder, SyncEngine, WavMediaDecoder};
 use sync_interchange::{
-    build_aaf_export_plan, export_fcpxml, parse_fcpxml, AafExportOptions, FcpXmlExportOptions,
-    FcpXmlTimelineMode,
+    build_aaf_export_plan, export_fcpxml, export_xmeml, parse_resolve_timeline_xml,
+    AafExportOptions, FcpXmlExportOptions, FcpXmlTimelineMode, XmemlExportOptions,
 };
 use sync_model::{FrameRate, Project, TrackKind};
 
@@ -13,7 +13,7 @@ use sync_model::{FrameRate, Project, TrackKind};
 #[command(
     name = "sync-cli",
     version,
-    about = "Multicam audio sync CLI for DaVinci Resolve (FCPXML v1.10 + Linked-Media AAF planner)"
+    about = "Multicam audio sync CLI for DaVinci Resolve (FCPXML v1.10 + FCP7 XML + Linked-Media AAF)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -22,7 +22,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Sync folders of camera/recorder audio clips and export a Resolve-ready FCPXML timeline.
+    /// Sync folders of camera/recorder audio clips and export a Resolve-ready FCPXML or FCP7 XML timeline.
     Sync {
         /// Camera track folder in `Name=/path/to/dir` or `/path/to/dir` format (repeatable).
         #[arg(long = "cam")]
@@ -30,7 +30,7 @@ enum Commands {
         /// External audio recorder folder in `Name=/path/to/dir` or `/path/to/dir` format (repeatable).
         #[arg(long = "audio")]
         audio_tracks: Vec<String>,
-        /// Output FCPXML v1.10 timeline path.
+        /// Output FCPXML (.fcpxml) or FCP7 XML (.xml) path.
         #[arg(long)]
         out: PathBuf,
         /// Timeline name (default: Synced Multicam).
@@ -54,16 +54,19 @@ enum Commands {
         /// Export as a Native DaVinci Resolve Multicam Clip (<mc-clip>) instead of a stacked timeline.
         #[arg(long)]
         multicam: bool,
+        /// Export as Final Cut Pro 7 XML (<xmeml version="5">, Syncaila-style .xml).
+        #[arg(long)]
+        xmeml: bool,
         /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
         #[arg(long)]
         correct_drift: bool,
     },
-    /// Import a Resolve-exported FCPXML timeline, sync its clips by audio, and write a synced FCPXML.
+    /// Import a Resolve-exported FCPXML or FCP7 XML timeline, sync its clips by audio, and write a synced timeline.
     Roundtrip {
-        /// Input FCPXML exported from DaVinci Resolve.
+        /// Input FCPXML (.fcpxml) or FCP7 XML (.xml) exported from DaVinci Resolve.
         #[arg(long = "in")]
         input: PathBuf,
-        /// Output synced FCPXML v1.10 path.
+        /// Output synced FCPXML (.fcpxml) or FCP7 XML (.xml) path.
         #[arg(long)]
         out: PathBuf,
         /// Optional path to save the .syncproj project file.
@@ -81,6 +84,9 @@ enum Commands {
         /// Export as a Native DaVinci Resolve Multicam Clip (<mc-clip>) instead of a stacked timeline.
         #[arg(long)]
         multicam: bool,
+        /// Export as Final Cut Pro 7 XML (<xmeml version="5">, Syncaila-style .xml).
+        #[arg(long)]
+        xmeml: bool,
         /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
         #[arg(long)]
         correct_drift: bool,
@@ -97,9 +103,9 @@ enum Commands {
         #[arg(long, allow_hyphen_values = true)]
         ppm: f64,
     },
-    /// Inspect an FCPXML file and print its frame rate, tracks, and clip paths.
+    /// Inspect an FCPXML or FCP7 XML file and print its frame rate, tracks, and clip paths.
     Inspect {
-        /// Path to an FCPXML document.
+        /// Path to an FCPXML or FCP7 XML document.
         #[arg(long = "in")]
         input: PathBuf,
     },
@@ -119,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cache: cache_dir,
             mute_scratch,
             multicam,
+            xmeml,
             correct_drift,
         } => {
             let timeline_fps = FrameRate::from_approx_fps(fps)
@@ -143,6 +150,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Err("No readable .wav clips found in the specified folders.".into());
             }
 
+            let export_as_xmeml = xmeml
+                || out
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("xml"))
+                    .unwrap_or(false);
+
             run_sync_and_export(
                 &mut project,
                 &decoder,
@@ -151,6 +165,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 aaf_plan.as_deref(),
                 cache_dir.as_deref(),
                 multicam,
+                export_as_xmeml,
                 correct_drift,
             )?;
         }
@@ -162,10 +177,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cache: cache_dir,
             mute_scratch,
             multicam,
+            xmeml,
             correct_drift,
         } => {
             let xml = std::fs::read_to_string(&input)?;
-            let mut project = parse_fcpxml(&xml)?;
+            let mut project = parse_resolve_timeline_xml(&xml)?;
             let decoder = WavMediaDecoder;
 
             // Refresh accurate metadata & BLAKE3 content hashes from disk for every clip
@@ -189,6 +205,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
 
+            let export_as_xmeml = xmeml
+                || out
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("xml"))
+                    .unwrap_or(false);
+
             run_sync_and_export(
                 &mut project,
                 &decoder,
@@ -197,6 +220,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 aaf_plan.as_deref(),
                 cache_dir.as_deref(),
                 multicam,
+                export_as_xmeml,
                 correct_drift,
             )?;
         }
@@ -211,7 +235,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Inspect { input } => {
             let xml = std::fs::read_to_string(&input)?;
-            let project = parse_fcpxml(&xml)?;
+            let project = parse_resolve_timeline_xml(&xml)?;
             println!("Timeline: {}", project.name);
             println!("FPS:      {:.3}", project.timeline_fps.as_f64());
             println!("Tracks:   {}", project.tracks.len());
@@ -245,11 +269,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run_sync_and_export(
     project: &mut Project,
     decoder: &dyn MediaDecoder,
-    out_fcpxml: &Path,
+    out_xml: &Path,
     project_out: Option<&Path>,
     aaf_plan_out: Option<&Path>,
     cache_dir: Option<&Path>,
     multicam: bool,
+    export_as_xmeml: bool,
     correct_drift: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cache = match cache_dir {
@@ -261,22 +286,26 @@ fn run_sync_and_export(
 
     let metrics = engine.sync_project(project, decoder, &cancel, |_| {})?;
 
-    let opts = FcpXmlExportOptions {
-        timeline_mode: if multicam {
-            FcpXmlTimelineMode::NativeMulticam
-        } else {
-            FcpXmlTimelineMode::StackedTimeline
-        },
-        apply_drift_correction: correct_drift,
-        ..Default::default()
+    let xml = if export_as_xmeml {
+        export_xmeml(project, &XmemlExportOptions::default())?
+    } else {
+        let opts = FcpXmlExportOptions {
+            timeline_mode: if multicam {
+                FcpXmlTimelineMode::NativeMulticam
+            } else {
+                FcpXmlTimelineMode::StackedTimeline
+            },
+            apply_drift_correction: correct_drift,
+            ..Default::default()
+        };
+        export_fcpxml(project, &opts)?
     };
-    let xml = export_fcpxml(project, &opts)?;
-    if let Some(parent) = out_fcpxml.parent() {
+    if let Some(parent) = out_xml.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(out_fcpxml, xml)?;
+    std::fs::write(out_xml, xml)?;
 
     if let Some(proj_path) = project_out {
         project.save_to_file(proj_path)?;
@@ -296,7 +325,7 @@ fn run_sync_and_export(
         metrics.drift_warnings,
         metrics.total_ms
     );
-    println!("Wrote FCPXML: {}", out_fcpxml.display());
+    println!("Wrote Timeline XML: {}", out_xml.display());
     if let Some(p) = project_out {
         println!("Wrote Project: {}", p.display());
     }
