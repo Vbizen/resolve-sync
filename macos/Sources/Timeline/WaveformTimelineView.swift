@@ -1,11 +1,13 @@
 import AppKit
+import MetalKit
 import SwiftUI
 
-/// High-FPS multi-track mipmapped waveform timeline canvas.
+/// High-FPS multi-track mipmapped waveform timeline canvas powered by `MetalWaveformRenderer`.
 ///
-/// Supports 4-level adaptive waveform mipmaps, trackpad pinch-to-zoom, Sync Island ruler bands,
-/// confidence borders, drift warning badges, playhead scrubbing, programmatic jump-to-time,
-/// and direct horizontal clip slipping.
+/// Uses a viewport-sized transparent `MTKView` GPU overlay (never exceeding Metal's texture size
+/// cap even on 12-hour wedding timelines) with automatic `CGContext` fallback if no Metal device
+/// is available. Supports trackpad pinch-to-zoom, Option+Scroll mouse zoom, Sync Island ruler
+/// bands, confidence colors, drift warning badges, playhead scrubbing, and Undo-coalesced dragging.
 public struct WaveformTimelineView: NSViewRepresentable {
     public let snapshot: FfiProjectSnapshot
     public let mipmaps: [UInt32: FfiWaveformMipmaps]
@@ -16,6 +18,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
     public let onScrub: (Double) -> Void
     public let onSelectClip: (UInt32?) -> Void
     public let onDragClip: (UInt32, Double) -> Void
+    public let onCommitClipDrag: (UInt32, Double, Double) -> Void
     public let onZoomChange: (CGFloat) -> Void
 
     public init(
@@ -28,6 +31,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         onScrub: @escaping (Double) -> Void,
         onSelectClip: @escaping (UInt32?) -> Void,
         onDragClip: @escaping (UInt32, Double) -> Void,
+        onCommitClipDrag: @escaping (UInt32, Double, Double) -> Void = { _, _, _ in },
         onZoomChange: @escaping (CGFloat) -> Void = { _ in }
     ) {
         self.snapshot = snapshot
@@ -39,6 +43,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         self.onScrub = onScrub
         self.onSelectClip = onSelectClip
         self.onDragClip = onDragClip
+        self.onCommitClipDrag = onCommitClipDrag
         self.onZoomChange = onZoomChange
     }
 
@@ -48,9 +53,11 @@ public struct WaveformTimelineView: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = true
         scroll.backgroundColor = NSColor(calibratedWhite: 0.11, alpha: 1.0)
+        scroll.contentView.postsBoundsChangedNotifications = true
 
         let canvas = TimelineCanvasNSView()
         scroll.documentView = canvas
+        canvas.attachScrollObserver(scrollView: scroll)
         updateCanvas(canvas, in: scroll)
         return scroll
     }
@@ -69,6 +76,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         canvas.onScrub = onScrub
         canvas.onSelectClip = onSelectClip
         canvas.onDragClip = onDragClip
+        canvas.onCommitClipDrag = onCommitClipDrag
         canvas.onZoomChange = onZoomChange
         canvas.resizeToFitTimeline()
 
@@ -79,11 +87,20 @@ public struct WaveformTimelineView: NSViewRepresentable {
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
+        canvas.syncMetalOverlay()
         canvas.needsDisplay = true
     }
 }
 
-final class TimelineCanvasNSView: NSView {
+/// Non-interactive transparent MTKView layered inside `TimelineCanvasNSView` to render
+/// GPU-instanced mipmapped waveforms at 120 fps without intercepting mouse events.
+private final class PassThroughMTKView: MTKView {
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+final class TimelineCanvasNSView: NSView, MTKViewDelegate {
     var snapshot: FfiProjectSnapshot = FfiProjectSnapshot(
         name: "",
         timelineFps: .fps23976,
@@ -99,6 +116,7 @@ final class TimelineCanvasNSView: NSView {
     var onScrub: ((Double) -> Void)?
     var onSelectClip: ((UInt32?) -> Void)?
     var onDragClip: ((UInt32, Double) -> Void)?
+    var onCommitClipDrag: ((UInt32, Double, Double) -> Void)?
     var onZoomChange: ((CGFloat) -> Void)?
 
     let rulerHeight: CGFloat = 34
@@ -109,8 +127,94 @@ final class TimelineCanvasNSView: NSView {
     private var draggingClipId: UInt32?
     private var dragStartX: CGFloat = 0
     private var dragOriginalOffset: Double = 0
+    private var dragCurrentOffset: Double = 0
+
+    private let metalRenderer: MetalWaveformRenderer?
+    private var metalView: PassThroughMTKView?
+    private weak var observedScrollView: NSScrollView?
+    private var boundsObserver: NSObjectProtocol?
 
     override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        self.metalRenderer = MetalWaveformRenderer()
+        super.init(frame: frameRect)
+        wantsLayer = true
+        if let renderer = metalRenderer {
+            let mtk = PassThroughMTKView(frame: .zero, device: renderer.device)
+            mtk.delegate = self
+            mtk.isPaused = true
+            mtk.enableSetNeedsDisplay = true
+            mtk.framebufferOnly = true
+            mtk.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+            mtk.wantsLayer = true
+            mtk.layer?.isOpaque = false
+            mtk.layer?.backgroundColor = NSColor.clear.cgColor
+            addSubview(mtk)
+            self.metalView = mtk
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let obs = boundsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    func attachScrollObserver(scrollView: NSScrollView) {
+        self.observedScrollView = scrollView
+        if let obs = boundsObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncMetalOverlay()
+            }
+        }
+    }
+
+    func syncMetalOverlay() {
+        guard let mtk = metalView else { return }
+        let vis = visibleRect
+        guard vis.width > 1 && vis.height > 1 else {
+            mtk.isHidden = true
+            return
+        }
+        mtk.isHidden = false
+        if mtk.frame != vis {
+            mtk.frame = vis
+        }
+        mtk.needsDisplay = true
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        guard let renderer = metalRenderer else { return }
+        let vis = visibleRect
+        guard vis.width > 1 && vis.height > 1 else { return }
+        let bars = MetalWaveformRenderer.buildVisibleBars(
+            snapshot: snapshot,
+            mipmaps: mipmaps,
+            pixelsPerSecond: Double(pixelsPerSecond),
+            leftPadding: Double(leftPadding),
+            rulerHeight: Double(rulerHeight),
+            trackHeight: Double(trackHeight),
+            trackSpacing: Double(trackSpacing),
+            visibleMinX: Double(vis.minX),
+            visibleMaxX: Double(vis.maxX),
+            visibleMinY: Double(vis.minY)
+        )
+        renderer.render(into: view, bars: bars, viewportSize: vis.size)
+    }
 
     func resizeToFitTimeline() {
         let maxEnd = snapshot.clips
@@ -127,6 +231,17 @@ final class TimelineCanvasNSView: NSView {
         let factor = max(0.5, min(2.0, 1.0 + event.magnification))
         let nextZoom = max(0.5, min(240.0, pixelsPerSecond * factor))
         onZoomChange?(nextZoom)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) {
+            let delta = event.scrollingDeltaY
+            let factor = max(0.75, min(1.35, 1.0 + delta * 0.015))
+            let nextZoom = max(0.5, min(240.0, pixelsPerSecond * factor))
+            onZoomChange?(nextZoom)
+        } else {
+            super.scrollWheel(with: event)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -153,11 +268,18 @@ final class TimelineCanvasNSView: NSView {
             uniqueKeysWithValues: snapshot.tracks.enumerated().map { ($1.id, $0) }
         )
 
+        let useCpuWaveformFallback = (metalRenderer == nil)
         for clip in snapshot.clips {
             guard let row = trackRow[clip.trackId] else { continue }
             let rect = rectForClip(clip, row: row)
             guard rect.intersects(dirtyRect) else { continue }
-            drawClip(ctx: ctx, clip: clip, rect: rect, dirtyRect: dirtyRect)
+            drawClip(
+                ctx: ctx,
+                clip: clip,
+                rect: rect,
+                dirtyRect: dirtyRect,
+                drawCpuWaveform: useCpuWaveformFallback
+            )
         }
 
         // Playhead line
@@ -176,7 +298,6 @@ final class TimelineCanvasNSView: NSView {
         ctx.setFillColor(NSColor(calibratedWhite: 0.16, alpha: 1.0).cgColor)
         ctx.fill(rulerRect)
 
-        // Subtle Sync Island range bands at the bottom of the ruler
         let islandAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 9.5, weight: .semibold),
             .foregroundColor: NSColor.systemTeal,
@@ -195,7 +316,6 @@ final class TimelineCanvasNSView: NSView {
             }
         }
 
-        // Adaptive tick spacing targeting ~90px between labels
         let targetSec = 90.0 / Double(max(pixelsPerSecond, 0.05))
         let intervals: [Double] = [0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
         let step = intervals.first(where: { $0 >= targetSec }) ?? 3600.0
@@ -224,7 +344,13 @@ final class TimelineCanvasNSView: NSView {
         }
     }
 
-    private func drawClip(ctx: CGContext, clip: FfiClip, rect: CGRect, dirtyRect: NSRect) {
+    private func drawClip(
+        ctx: CGContext,
+        clip: FfiClip,
+        rect: CGRect,
+        dirtyRect: NSRect,
+        drawCpuWaveform: Bool
+    ) {
         let accent = accentColor(for: clip)
         let fillColor = accent.withAlphaComponent(clip.id == selectedClipId ? 0.34 : 0.20)
 
@@ -238,8 +364,8 @@ final class TimelineCanvasNSView: NSView {
         ctx.setLineWidth(clip.id == selectedClipId ? 2.0 : 1.0)
         ctx.strokePath()
 
-        if let mm = mipmaps[clip.id], !mm.levels.isEmpty {
-            drawWaveform(ctx: ctx, mipmaps: mm, clipRect: rect, dirtyRect: dirtyRect, color: accent)
+        if drawCpuWaveform, let mm = mipmaps[clip.id], !mm.levels.isEmpty {
+            drawWaveformCpu(ctx: ctx, mipmaps: mm, clipRect: rect, dirtyRect: dirtyRect, color: accent)
         }
 
         let titleAttrs: [NSAttributedString.Key: Any] = [
@@ -257,7 +383,7 @@ final class TimelineCanvasNSView: NSView {
         (label as NSString).draw(in: textRect, withAttributes: titleAttrs)
     }
 
-    private func drawWaveform(
+    private func drawWaveformCpu(
         ctx: CGContext,
         mipmaps: FfiWaveformMipmaps,
         clipRect: CGRect,
@@ -345,6 +471,7 @@ final class TimelineCanvasNSView: NSView {
                 draggingClipId = clip.id
                 dragStartX = pt.x
                 dragOriginalOffset = clip.timelineOffsetSeconds
+                dragCurrentOffset = clip.timelineOffsetSeconds
                 return
             }
         }
@@ -358,7 +485,9 @@ final class TimelineCanvasNSView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         if let clipId = draggingClipId {
             let deltaSec = Double(pt.x - dragStartX) / Double(pixelsPerSecond)
-            onDragClip?(clipId, max(0.0, dragOriginalOffset + deltaSec))
+            let next = max(0.0, dragOriginalOffset + deltaSec)
+            dragCurrentOffset = next
+            onDragClip?(clipId, next)
         } else {
             let sec = max(0.0, Double(pt.x - leftPadding) / Double(pixelsPerSecond))
             onScrub?(sec)
@@ -366,6 +495,9 @@ final class TimelineCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let clipId = draggingClipId, abs(dragCurrentOffset - dragOriginalOffset) > 1e-6 {
+            onCommitClipDrag?(clipId, dragOriginalOffset, dragCurrentOffset)
+        }
         draggingClipId = nil
     }
 

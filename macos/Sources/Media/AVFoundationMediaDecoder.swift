@@ -2,14 +2,39 @@ import AVFoundation
 import CoreMedia
 import Foundation
 
-/// Native macOS `ForeignMediaDecoder` backed by `AVFoundation` / `CoreAudio`.
+/// Safe synchronous bridge for calling macOS 14+ async `AVFoundation` loading APIs from
+/// Rust Rayon worker threads (never blocks MainActor).
+private final class SendableResultBox<T: Sendable>: @unchecked Sendable {
+    var result: Result<T, Error>?
+}
+
+private func runBlocking<T: Sendable>(
+    _ operation: @escaping @Sendable () async throws -> T
+) throws -> T {
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = SendableResultBox<T>()
+    Task.detached(priority: .userInitiated) {
+        do {
+            box.result = .success(try await operation())
+        } catch {
+            box.result = .failure(error)
+        }
+        semaphore.signal()
+    }
+    semaphore.wait()
+    switch box.result! {
+    case .success(let value):
+        return value
+    case .failure(let error):
+        throw error
+    }
+}
+
+/// Native macOS `ForeignMediaDecoder` backed by modern macOS 14+ `AVFoundation` / `CoreAudio`.
 ///
 /// Decodes MOV/MP4 (H.264, HEVC, ProRes) and WAV/MP3/AAC/AIFF directly to mono `Float32` PCM
 /// at the Rust sync core's target analysis sample rate (default 8 kHz) using CoreAudio's
 /// hardware-accelerated resampling and downmixing.
-///
-/// Thread-safe: every call creates local `AVURLAsset` and `AVAssetReader` instances, so
-/// Rust's Rayon worker pool can decode clips concurrently across all CPU cores.
 public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sendable {
     public static let supportedExtensions: Set<String> = [
         "mov", "mp4", "m4v", "wav", "mp3", "aac", "m4a", "aif", "aiff", "caf"
@@ -26,137 +51,166 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         let attrs = try FileManager.default.attributesOfItem(atPath: path)
         let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         let fsCreation = (attrs[.creationDate] as? Date) ?? (attrs[.modificationDate] as? Date)
+        let fsCreationUnix = fsCreation.map { Int64($0.timeIntervalSince1970) }
 
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let durationSec = CMTimeGetSeconds(asset.duration)
-        guard durationSec.isFinite, durationSec > 0 else {
-            throw FfiError.Decode(message: "Invalid or zero duration for \(url.lastPathComponent)")
-        }
-
-        // Video frame rate (if camera clip)
-        var detectedFps: FfiFrameRate? = nil
-        if let videoTrack = asset.tracks(withMediaType: .video).first {
-            let nominal = Double(videoTrack.nominalFrameRate)
-            if nominal > 0 {
-                detectedFps = Self.mapFrameRate(nominal)
+        return try runBlocking {
+            let asset = AVURLAsset(
+                url: url,
+                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+            )
+            let cmDuration = try await asset.load(.duration)
+            let durationSec = CMTimeGetSeconds(cmDuration)
+            guard durationSec.isFinite, durationSec > 0 else {
+                throw FfiError.Decode(
+                    message: "Invalid or zero duration for \(url.lastPathComponent)"
+                )
             }
-        }
 
-        // Audio format properties (sample rate & channel count)
-        var sampleRate: UInt32 = 48_000
-        var channels: UInt16 = 2
-        if let audioTrack = asset.tracks(withMediaType: .audio).first,
-           let fmtDesc = audioTrack.formatDescriptions.first
-        {
-            let cmDesc = fmtDesc as! CMAudioFormatDescription
-            if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(cmDesc)?.pointee {
-                if asbd.mSampleRate > 0 {
-                    sampleRate = UInt32(asbd.mSampleRate.rounded())
-                }
-                if asbd.mChannelsPerFrame > 0 {
-                    channels = UInt16(asbd.mChannelsPerFrame)
+            // Video frame rate (if camera clip)
+            var detectedFps: FfiFrameRate? = nil
+            let videoTracks = try await asset.loadTracks(withMediaType: .video)
+            if let videoTrack = videoTracks.first {
+                let nominal = Double(try await videoTrack.load(.nominalFrameRate))
+                if nominal > 0 {
+                    detectedFps = Self.mapFrameRate(nominal)
                 }
             }
-        }
 
-        // Prefer container creationDate metadata over filesystem mtime when available
-        var creationUnix: Int64? = fsCreation.map { Int64($0.timeIntervalSince1970) }
-        if let metaDate = asset.creationDate?.dateValue {
-            creationUnix = Int64(metaDate.timeIntervalSince1970)
-        }
+            // Audio format properties (sample rate & channel count)
+            var sampleRate: UInt32 = 48_000
+            var channels: UInt16 = 2
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            if let audioTrack = audioTracks.first {
+                let formatDescriptions = try await audioTrack.load(.formatDescriptions)
+                if let cmDesc = formatDescriptions.first,
+                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(cmDesc)?.pointee
+                {
+                    if asbd.mSampleRate > 0 {
+                        sampleRate = UInt32(asbd.mSampleRate.rounded())
+                    }
+                    if asbd.mChannelsPerFrame > 0 {
+                        channels = UInt16(asbd.mChannelsPerFrame)
+                    }
+                }
+            }
 
-        return FfiMediaMetadata(
-            path: path,
-            fileSize: fileSize,
-            sampleRate: sampleRate,
-            channels: channels,
-            durationSeconds: durationSec,
-            frameRate: detectedFps,
-            startTimecodeSeconds: nil,
-            creationTimestampUnix: creationUnix
-        )
+            // Prefer container creationDate metadata over filesystem mtime when available
+            var creationUnix = fsCreationUnix
+            if let creationItem = try? await asset.load(.creationDate),
+               let metaDate = try? await creationItem.load(.dateValue)
+            {
+                creationUnix = Int64(metaDate.timeIntervalSince1970)
+            }
+
+            return FfiMediaMetadata(
+                path: path,
+                fileSize: fileSize,
+                sampleRate: sampleRate,
+                channels: channels,
+                durationSeconds: durationSec,
+                frameRate: detectedFps,
+                startTimecodeSeconds: nil,
+                creationTimestampUnix: creationUnix
+            )
+        }
     }
 
     public func decodeMonoPcm(path: String, targetSampleRate: UInt32) throws -> [Float] {
         let url = URL(fileURLWithPath: path)
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let audioTracks = asset.tracks(withMediaType: .audio)
-        guard !audioTracks.isEmpty else {
-            throw FfiError.Decode(message: "No audio tracks found in \(url.lastPathComponent)")
-        }
-
-        let reader: AVAssetReader
-        do {
-            reader = try AVAssetReader(asset: asset)
-        } catch {
-            throw FfiError.Decode(message: "AVAssetReader init failed for \(url.lastPathComponent): \(error.localizedDescription)")
-        }
-
-        let outputSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: Double(targetSampleRate),
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false,
-        ]
-
-        // AVAssetReaderAudioMixOutput automatically mixes multi-track audio to mono
-        let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: outputSettings)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw FfiError.Decode(message: "Cannot attach audio mix output for \(url.lastPathComponent)")
-        }
-        reader.add(output)
-
-        guard reader.startReading() else {
-            let reason = reader.error?.localizedDescription ?? "unknown AVAssetReader error"
-            throw FfiError.Decode(message: "AVAssetReader failed to start for \(url.lastPathComponent): \(reason)")
-        }
-
-        let estDuration = CMTimeGetSeconds(asset.duration)
-        let estSamples = estDuration.isFinite && estDuration > 0
-            ? Int((estDuration * Double(targetSampleRate)).rounded()) + 1024
-            : 65_536
-        var samples: [Float] = []
-        samples.reserveCapacity(estSamples)
-
-        while reader.status == .reading {
-            guard let sampleBuffer = output.copyNextSampleBuffer() else {
-                break
-            }
-            guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
-                continue
-            }
-
-            var lengthAtOffset = 0
-            var totalLength = 0
-            var dataPointer: UnsafeMutablePointer<Int8>?
-            let status = CMBlockBufferGetDataPointer(
-                blockBuffer,
-                atOffset: 0,
-                lengthAtOffsetOut: &lengthAtOffset,
-                totalLengthOut: &totalLength,
-                dataPointerOut: &dataPointer
+        return try runBlocking {
+            let asset = AVURLAsset(
+                url: url,
+                options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]
             )
-            guard status == kCMBlockBufferNoErr, let ptr = dataPointer, totalLength > 0 else {
-                continue
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            guard !audioTracks.isEmpty else {
+                throw FfiError.Decode(message: "No audio tracks found in \(url.lastPathComponent)")
             }
 
-            let floatCount = totalLength / MemoryLayout<Float>.size
-            ptr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
-                let buf = UnsafeBufferPointer(start: floatPtr, count: floatCount)
-                samples.append(contentsOf: buf)
+            let cmDuration = try await asset.load(.duration)
+            let reader: AVAssetReader
+            do {
+                reader = try AVAssetReader(asset: asset)
+            } catch {
+                throw FfiError.Decode(
+                    message: "AVAssetReader init failed for \(url.lastPathComponent): \(error.localizedDescription)"
+                )
             }
-        }
 
-        if reader.status == .failed {
-            let reason = reader.error?.localizedDescription ?? "unknown decode error"
-            throw FfiError.Decode(message: "AVAssetReader failed mid-stream for \(url.lastPathComponent): \(reason)")
-        }
+            let outputSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: Double(targetSampleRate),
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
 
-        return samples
+            let output = AVAssetReaderAudioMixOutput(
+                audioTracks: audioTracks,
+                audioSettings: outputSettings
+            )
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else {
+                throw FfiError.Decode(
+                    message: "Cannot attach audio mix output for \(url.lastPathComponent)"
+                )
+            }
+            reader.add(output)
+
+            guard reader.startReading() else {
+                let reason = reader.error?.localizedDescription ?? "unknown AVAssetReader error"
+                throw FfiError.Decode(
+                    message: "AVAssetReader failed to start for \(url.lastPathComponent): \(reason)"
+                )
+            }
+
+            let estDuration = CMTimeGetSeconds(cmDuration)
+            let estSamples = estDuration.isFinite && estDuration > 0
+                ? Int((estDuration * Double(targetSampleRate)).rounded()) + 1024
+                : 65_536
+            var samples: [Float] = []
+            samples.reserveCapacity(estSamples)
+
+            while reader.status == .reading {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                    break
+                }
+                guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+                    continue
+                }
+
+                var lengthAtOffset = 0
+                var totalLength = 0
+                var dataPointer: UnsafeMutablePointer<Int8>?
+                let status = CMBlockBufferGetDataPointer(
+                    blockBuffer,
+                    atOffset: 0,
+                    lengthAtOffsetOut: &lengthAtOffset,
+                    totalLengthOut: &totalLength,
+                    dataPointerOut: &dataPointer
+                )
+                guard status == kCMBlockBufferNoErr, let ptr = dataPointer, totalLength > 0 else {
+                    continue
+                }
+
+                let floatCount = totalLength / MemoryLayout<Float>.size
+                ptr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
+                    let buf = UnsafeBufferPointer(start: floatPtr, count: floatCount)
+                    samples.append(contentsOf: buf)
+                }
+            }
+
+            if reader.status == .failed {
+                let reason = reader.error?.localizedDescription ?? "unknown decode error"
+                throw FfiError.Decode(
+                    message: "AVAssetReader failed mid-stream for \(url.lastPathComponent): \(reason)"
+                )
+            }
+
+            return samples
+        }
     }
 
     private static func mapFrameRate(_ fps: Double) -> FfiFrameRate? {

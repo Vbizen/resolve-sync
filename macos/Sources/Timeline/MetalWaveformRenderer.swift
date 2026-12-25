@@ -85,7 +85,8 @@ public final class MetalWaveformRenderer {
         trackHeight: Double,
         trackSpacing: Double,
         visibleMinX: Double,
-        visibleMaxX: Double
+        visibleMaxX: Double,
+        visibleMinY: Double = 0.0
     ) -> [MetalWaveformBarInstance] {
         let trackRow: [UInt32: Int] = Dictionary(
             uniqueKeysWithValues: snapshot.tracks.enumerated().map { ($1.id, $0) }
@@ -111,7 +112,7 @@ public final class MetalWaveformRenderer {
             let bucketCount = min(level.mins.count, level.maxs.count)
             guard bucketCount > 0 else { continue }
 
-            let laneTop = rulerHeight + 6.0 + Double(row) * (trackHeight + trackSpacing) + 20.0
+            let laneTop = rulerHeight + 6.0 + Double(row) * (trackHeight + trackSpacing) + 20.0 - visibleMinY
             let waveHeight = max(8.0, trackHeight - 26.0)
             let midY = Float(laneTop + waveHeight * 0.5)
             let halfH = Float(waveHeight * 0.48)

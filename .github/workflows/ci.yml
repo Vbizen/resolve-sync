@@ -58,3 +58,17 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Ad-hoc sign and zip universal ResolveSync.app for testing
+        run: |
+          APP_PATH="macos/build/Build/Products/Release/ResolveSync.app"
+          codesign --force --deep --sign - "$APP_PATH"
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/ResolveSync-macos-universal.zip
+
+      - name: Upload downloadable ResolveSync.app artifact (private)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ResolveSync-macos-universal
+          path: dist/ResolveSync-macos-universal.zip
+          retention-days: 14

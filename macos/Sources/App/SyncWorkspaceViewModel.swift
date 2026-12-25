@@ -15,9 +15,14 @@ private final class ProgressForwarder: ForeignProgressListener, @unchecked Senda
     }
 }
 
+private enum TimelineEditAction {
+    case moveClip(clipId: UInt32, oldOffset: Double, newOffset: Double)
+    case lockClip(clipId: UInt32, oldLocked: Bool, newLocked: Bool)
+}
+
 /// Main view model orchestrating the Rust `SyncSession`, `LicenseManager`,
 /// native `AVFoundationMediaDecoder`, multi-track `AVAudioEngine`, active-track
-/// lip-sync video preview, and DaVinci Resolve Studio bridge.
+/// lip-sync video preview, Undo/Redo, and DaVinci Resolve Studio bridge.
 @MainActor
 @Observable
 public final class SyncWorkspaceViewModel {
@@ -47,6 +52,11 @@ public final class SyncWorkspaceViewModel {
     private let decoder = AVFoundationMediaDecoder()
     private let resolveBridge = ResolveBridgeService()
     private let cacheDirectory: String
+    private var undoStack: [TimelineEditAction] = []
+    private var redoStack: [TimelineEditAction] = []
+
+    public var canUndo: Bool { !undoStack.isEmpty }
+    public var canRedo: Bool { !redoStack.isEmpty }
 
     public var unmatchedClips: [FfiClip] {
         snapshot.clips.filter { $0.status == .unmatched }
@@ -61,6 +71,19 @@ public final class SyncWorkspaceViewModel {
 
     public var hasAmwaAafSdk: Bool {
         session.hasAmwaAafSdk()
+    }
+
+    public var frameDurationSeconds: Double {
+        switch snapshot.timelineFps {
+        case .fps23976: return 1001.0 / 24_000.0
+        case .fps24: return 1.0 / 24.0
+        case .fps25: return 1.0 / 25.0
+        case .fps2997: return 1001.0 / 30_000.0
+        case .fps30: return 1.0 / 30.0
+        case .fps50: return 1.0 / 50.0
+        case .fps5994: return 1001.0 / 60_000.0
+        case .fps60: return 1.0 / 60.0
+        }
     }
 
     public init() {
@@ -90,6 +113,44 @@ public final class SyncWorkspaceViewModel {
                 preferredClipId: self.selectedClipId,
                 isPlaying: self.isPlaying
             )
+        }
+    }
+
+    public func setTimelineFps(_ fps: FfiFrameRate) {
+        session.setTimelineFps(fps: fps)
+        snapshot = session.snapshot()
+    }
+
+    public func loadSampleWeddingShoot() {
+        stopPlayback()
+        do {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+            let sampleDir = caches.appendingPathComponent("com.resolvesync.app/SampleWeddingShoot", isDirectory: true)
+            let tracks = try SampleShootGenerator.generate(in: sampleDir)
+
+            let fresh = try SyncSession(name: "Sample Wedding Shoot", fps: .fps23976, cacheDir: cacheDirectory)
+            var clipCount = 0
+            for tr in tracks {
+                let tid = fresh.addTrack(name: tr.name, kind: tr.kind)
+                if tr.kind == .camera {
+                    try? fresh.setTrackMuteScratch(trackId: tid, muted: true)
+                }
+                for file in tr.files {
+                    _ = try fresh.addClipWithDecoder(trackId: tid, filePath: file.path, decoder: decoder)
+                    clipCount += 1
+                }
+            }
+            self.session = fresh
+            self.snapshot = fresh.snapshot()
+            self.mipmaps = [:]
+            self.undoStack.removeAll()
+            self.redoStack.removeAll()
+            self.selectedClipId = nil
+            self.playheadSeconds = 0
+            self.pixelsPerSecond = 28.0
+            self.statusBanner = "Loaded Sample Wedding Shoot (\(clipCount) clips) — click Sync to test!"
+        } catch {
+            self.statusBanner = "Failed to generate sample shoot: \(error.localizedDescription)"
         }
     }
 
@@ -212,6 +273,8 @@ public final class SyncWorkspaceViewModel {
                     self.lastMetrics = metrics
                     self.isSyncing = false
                     self.progressFraction = 1.0
+                    self.undoStack.removeAll()
+                    self.redoStack.removeAll()
                     self.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(metrics.totalMs) ms"
                     if metrics.driftWarnings > 0 {
                         self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift warnings."
@@ -280,18 +343,55 @@ public final class SyncWorkspaceViewModel {
         snapshot = session.snapshot()
     }
 
+    public func commitClipDrag(_ clipId: UInt32, from oldOffset: Double, to newOffset: Double) {
+        undoStack.append(.moveClip(clipId: clipId, oldOffset: oldOffset, newOffset: newOffset))
+        redoStack.removeAll()
+    }
+
     public func nudgeSelectedClip(deltaSeconds: Double) {
         guard let cid = selectedClipId,
               let clip = snapshot.clips.first(where: { $0.id == cid })
         else { return }
-        moveClip(cid, to: max(0.0, clip.timelineOffsetSeconds + deltaSeconds))
+        let oldOffset = clip.timelineOffsetSeconds
+        let newOffset = max(0.0, oldOffset + deltaSeconds)
+        moveClip(cid, to: newOffset)
+        undoStack.append(.moveClip(clipId: cid, oldOffset: oldOffset, newOffset: newOffset))
+        redoStack.removeAll()
     }
 
     public func toggleLockSelectedClip() {
         guard let cid = selectedClipId,
               let clip = snapshot.clips.first(where: { $0.id == cid })
         else { return }
-        try? session.setClipLocked(clipId: cid, locked: !clip.locked)
+        let oldLocked = clip.locked
+        let newLocked = !oldLocked
+        try? session.setClipLocked(clipId: cid, locked: newLocked)
+        snapshot = session.snapshot()
+        undoStack.append(.lockClip(clipId: cid, oldLocked: oldLocked, newLocked: newLocked))
+        redoStack.removeAll()
+    }
+
+    public func undo() {
+        guard let action = undoStack.popLast() else { return }
+        switch action {
+        case .moveClip(let clipId, let oldOffset, _):
+            try? session.setClipOffset(clipId: clipId, offsetSeconds: oldOffset)
+        case .lockClip(let clipId, let oldLocked, _):
+            try? session.setClipLocked(clipId: clipId, locked: oldLocked)
+        }
+        redoStack.append(action)
+        snapshot = session.snapshot()
+    }
+
+    public func redo() {
+        guard let action = redoStack.popLast() else { return }
+        switch action {
+        case .moveClip(let clipId, _, let newOffset):
+            try? session.setClipOffset(clipId: clipId, offsetSeconds: newOffset)
+        case .lockClip(let clipId, _, let newLocked):
+            try? session.setClipLocked(clipId: clipId, locked: newLocked)
+        }
+        undoStack.append(action)
         snapshot = session.snapshot()
     }
 
@@ -316,6 +416,8 @@ public final class SyncWorkspaceViewModel {
                 self.session = imported
                 self.snapshot = imported.snapshot()
                 self.mipmaps = [:]
+                self.undoStack.removeAll()
+                self.redoStack.removeAll()
                 self.statusBanner = "Pulled '\(res.timelineName ?? "Timeline")' from Resolve (\(refreshed) clips probed)."
             } catch {
                 statusBanner = "Resolve pull failed: \(error.localizedDescription)"
@@ -350,7 +452,7 @@ public final class SyncWorkspaceViewModel {
             width: 1920,
             height: 1080,
             startTimecodeSeconds: 3600.0,
-            dropFrame: false,
+            dropFrame: snapshot.timelineFps == .fps2997 || snapshot.timelineFps == .fps5994,
             includeIslandMarkers: true,
             includeDriftMarkers: true,
             includeUnmatchedMarkers: true
@@ -380,6 +482,8 @@ public final class SyncWorkspaceViewModel {
         let loaded = try SyncSession.openProject(projectPath: url.path, cacheDir: cacheDirectory)
         self.session = loaded
         self.snapshot = loaded.snapshot()
+        self.undoStack.removeAll()
+        self.redoStack.removeAll()
         var loadedMipmaps: [UInt32: FfiWaveformMipmaps] = [:]
         for clip in snapshot.clips {
             if let mm = try? loaded.loadWaveformMipmaps(clipId: clip.id) {

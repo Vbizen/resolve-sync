@@ -28,6 +28,12 @@ struct ResolveSyncApp: App {
                 }
             }
             CommandGroup(after: .newItem) {
+                Button("Load Sample Wedding Shoot") {
+                    vm.loadSampleWeddingShoot()
+                }
+
+                Divider()
+
                 Button("Open Project (.syncproj)...") {
                     presentOpenProjectPanel(vm: vm)
                 }
@@ -52,10 +58,19 @@ struct ResolveSyncApp: App {
                 }
                 .keyboardShortcut("e", modifiers: [.command])
 
-                Button("Export Linked-Media AAF Plan...") {
+                Button("Export Linked-Media AAF...") {
                     presentExportAafPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo Clip Edit") { vm.undo() }
+                    .keyboardShortcut("z", modifiers: [.command])
+                    .disabled(!vm.canUndo)
+
+                Button("Redo Clip Edit") { vm.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!vm.canRedo)
             }
             CommandMenu("Sync") {
                 Button("Sync All Clips") { vm.runSync() }
@@ -68,10 +83,12 @@ struct ResolveSyncApp: App {
 
                 Divider()
 
-                Button("Nudge Left (-10 ms)") { vm.nudgeSelectedClip(deltaSeconds: -0.010) }
+                Button("Nudge Left (-1 Frame)") { vm.nudgeSelectedClip(deltaSeconds: -vm.frameDurationSeconds) }
                     .keyboardShortcut(.leftArrow, modifiers: [.option])
-                Button("Nudge Right (+10 ms)") { vm.nudgeSelectedClip(deltaSeconds: 0.010) }
+                    .disabled(vm.selectedClipId == nil)
+                Button("Nudge Right (+1 Frame)") { vm.nudgeSelectedClip(deltaSeconds: vm.frameDurationSeconds) }
                     .keyboardShortcut(.rightArrow, modifiers: [.option])
+                    .disabled(vm.selectedClipId == nil)
 
                 Divider()
 
@@ -80,6 +97,17 @@ struct ResolveSyncApp: App {
         }
     }
 }
+
+private let allFrameRates: [(FfiFrameRate, String)] = [
+    (.fps23976, "23.976"),
+    (.fps24, "24"),
+    (.fps25, "25"),
+    (.fps2997, "29.97"),
+    (.fps30, "30"),
+    (.fps50, "50"),
+    (.fps5994, "59.94"),
+    (.fps60, "60"),
+]
 
 struct MainWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
@@ -101,20 +129,27 @@ struct MainWorkspaceView: View {
                     topPreviewPane
                         .frame(minHeight: 180, idealHeight: 230)
 
-                    WaveformTimelineView(
-                        snapshot: vm.snapshot,
-                        mipmaps: vm.mipmaps,
-                        playheadSeconds: vm.playheadSeconds,
-                        pixelsPerSecond: vm.pixelsPerSecond,
-                        selectedClipId: vm.selectedClipId,
-                        scrollToRequest: vm.scrollToRequest,
-                        onScrub: { vm.scrub(to: $0) },
-                        onSelectClip: { vm.selectedClipId = $0 },
-                        onDragClip: { vm.moveClip($0, to: $1) },
-                        onZoomChange: { vm.pixelsPerSecond = $0 }
-                    )
-                    .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                        handleDrop(providers: providers)
+                    ZStack {
+                        WaveformTimelineView(
+                            snapshot: vm.snapshot,
+                            mipmaps: vm.mipmaps,
+                            playheadSeconds: vm.playheadSeconds,
+                            pixelsPerSecond: vm.pixelsPerSecond,
+                            selectedClipId: vm.selectedClipId,
+                            scrollToRequest: vm.scrollToRequest,
+                            onScrub: { vm.scrub(to: $0) },
+                            onSelectClip: { vm.selectedClipId = $0 },
+                            onDragClip: { vm.moveClip($0, to: $1) },
+                            onCommitClipDrag: { vm.commitClipDrag($0, from: $1, to: $2) },
+                            onZoomChange: { vm.pixelsPerSecond = $0 }
+                        )
+                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+                            handleDrop(providers: providers)
+                        }
+
+                        if vm.snapshot.clips.isEmpty {
+                            emptyOnboardingOverlay
+                        }
                     }
                 }
 
@@ -128,6 +163,35 @@ struct MainWorkspaceView: View {
             statusFooter
         }
         .preferredColorScheme(.dark)
+    }
+
+    private var emptyOnboardingOverlay: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "waveform.path.ecg.rectangle")
+                .font(.system(size: 40))
+                .foregroundStyle(.secondary)
+            Text("Drop Camera & Audio Recorder Folders Here")
+                .font(.headline)
+            Text("Or pull an active timeline from DaVinci Resolve Studio, or load our built-in sample wedding shoot.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+            HStack(spacing: 10) {
+                Button("Add Media Folders...") {
+                    presentImportPanel(vm: vm)
+                }
+                .buttonStyle(.bordered)
+
+                Button("Load Sample Wedding Shoot") {
+                    vm.loadSampleWeddingShoot()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(24)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private var toolbarHeader: some View {
@@ -147,13 +211,25 @@ struct MainWorkspaceView: View {
                     Label("Cancel", systemImage: "xmark.circle")
                 }
                 ProgressView(value: vm.progressFraction)
-                    .frame(width: 130)
+                    .frame(width: 120)
             } else {
                 Button(action: { vm.runSync() }) {
                     Label("Sync", systemImage: "waveform.path.ecg")
                 }
                 .buttonStyle(.borderedProminent)
+                .disabled(vm.snapshot.clips.isEmpty)
             }
+
+            Picker("FPS", selection: Binding(
+                get: { vm.snapshot.timelineFps },
+                set: { vm.setTimelineFps($0) }
+            )) {
+                ForEach(allFrameRates, id: \.0) { fps, label in
+                    Text("\(label) fps").tag(fps)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 96)
 
             Spacer()
 
@@ -161,14 +237,14 @@ struct MainWorkspaceView: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 Slider(value: $vm.pixelsPerSecond, in: 0.5...200.0)
-                    .frame(width: 110)
+                    .frame(width: 105)
             }
 
             Menu {
                 Button("Export FCPXML v1.10 (Resolve Free & Studio)...") {
                     presentExportFcpxmlPanel(vm: vm)
                 }
-                Button("Export Linked-Media AAF Plan...") {
+                Button("Export Linked-Media AAF...") {
                     presentExportAafPanel(vm: vm)
                 }
                 Divider()
@@ -303,9 +379,9 @@ struct MainWorkspaceView: View {
                     }
                     .keyboardShortcut(.space, modifiers: [])
 
-                    Button("-1f") { vm.nudgeSelectedClip(deltaSeconds: -1.0 / 23.976) }
+                    Button("-1f") { vm.nudgeSelectedClip(deltaSeconds: -vm.frameDurationSeconds) }
                         .disabled(vm.selectedClipId == nil)
-                    Button("+1f") { vm.nudgeSelectedClip(deltaSeconds: 1.0 / 23.976) }
+                    Button("+1f") { vm.nudgeSelectedClip(deltaSeconds: vm.frameDurationSeconds) }
                         .disabled(vm.selectedClipId == nil)
                     Button("Lock") { vm.toggleLockSelectedClip() }
                         .disabled(vm.selectedClipId == nil)
@@ -326,7 +402,7 @@ struct MainWorkspaceView: View {
                         }
                     }
                 } else {
-                    Text("Drop camera/recorder folders onto the timeline or click a clip to inspect, lock, or nudge.")
+                    Text("Click a clip to inspect, lock, or nudge — Option+Scroll or pinch to zoom.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
