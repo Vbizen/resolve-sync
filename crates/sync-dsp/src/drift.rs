@@ -1,9 +1,11 @@
 use crate::gcc_phat::gcc_phat_window;
+use std::f64::consts::PI;
 
 /// Clock drift estimate measured between the start and end of a long overlapping pair.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DriftMeasurement {
-    /// Positive ppm means clip B's clock runs slower (or B drifts later relative to A over time).
+    /// Positive ppm means clip B's local time runs faster than clip A's (so B's samples
+    /// span slightly *more* real-world time than its nominal sample rate indicates).
     pub ppm: f64,
     /// Span between start and end measurement windows in seconds.
     pub span_seconds: f64,
@@ -84,17 +86,76 @@ pub fn measure_clock_drift(
     })
 }
 
+/// High-precision windowed-sinc (Hann-windowed 16-tap) resampler that removes measured
+/// clock drift (`signed_ppm`, matching `DriftWarning.ppm` sign convention) from a mono
+/// `f32` PCM buffer.
+///
+/// Sign convention:
+/// - `corrected_duration = source_duration * (1.0 - signed_ppm * 1e-6)`
+/// - Example: if a recorder carries `signed_ppm = -40.0` (its samples cover 40 ppm more
+///   real time than nominal), `scale = 1.0 + 40e-6`, stretching output length by +40 ppm
+///   so start and end align identically with the reference clock.
+pub fn correct_drift_pcm(samples: &[f32], signed_ppm: f64) -> Vec<f32> {
+    if samples.is_empty() || signed_ppm.abs() < 0.01 {
+        return samples.to_vec();
+    }
+
+    let scale = 1.0 - signed_ppm * 1.0e-6;
+    if scale <= 0.5 || scale >= 2.0 {
+        return samples.to_vec();
+    }
+
+    let in_len = samples.len();
+    let out_len = ((in_len as f64) * scale).round().max(1.0) as usize;
+    let inv_scale = 1.0 / scale;
+    let mut out = Vec::with_capacity(out_len);
+
+    const HALF_TAPS: isize = 8;
+    let half_taps_f = HALF_TAPS as f64;
+
+    for i in 0..out_len {
+        let src_pos = i as f64 * inv_scale;
+        let center = src_pos.floor() as isize;
+        let mut acc = 0.0f64;
+        let mut w_sum = 0.0f64;
+
+        for k in (center - HALF_TAPS + 1)..=(center + HALF_TAPS) {
+            if k < 0 || k >= in_len as isize {
+                continue;
+            }
+            let x = src_pos - k as f64;
+            let sinc = if x.abs() < 1e-9 {
+                1.0
+            } else {
+                (PI * x).sin() / (PI * x)
+            };
+            // Hann window over [-HALF_TAPS, +HALF_TAPS]
+            let win = 0.5 * (1.0 + (PI * x / half_taps_f).cos());
+            let w = sinc * win;
+            acc += samples[k as usize] as f64 * w;
+            w_sum += w;
+        }
+
+        let val = if w_sum.abs() > 1e-9 {
+            (acc / w_sum) as f32
+        } else {
+            0.0
+        };
+        out.push(val);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn detects_40_ppm_clock_drift_over_300_seconds() {
+    fn detects_and_eliminates_40_ppm_clock_drift_over_300_seconds() {
         let sr = 8_000u32;
         let dur_sec = 300;
         let n = sr as usize * dur_sec;
 
-        // Deterministic broadband audio
         let mut s = 12345u64;
         let mut a = Vec::with_capacity(n);
         for _ in 0..n {
@@ -102,7 +163,7 @@ mod tests {
             a.push(((s >> 33) as f32 / (u32::MAX as f32)) * 2.0 - 1.0);
         }
 
-        // Synthesize clip B drifted by +40 ppm (recorder runs slightly fast => reads ahead by 40 ppm)
+        // Synthesize clip B drifted by +40 ppm (reads ahead by 40 ppm)
         let drift_rate = 1.0 + 40.0e-6;
         let b_len = n - 200;
         let mut b = Vec::with_capacity(b_len);
@@ -118,6 +179,15 @@ mod tests {
             (m.ppm.abs() - 40.0).abs() < 3.0,
             "expected ~40 ppm drift, got {:.2} ppm",
             m.ppm
+        );
+
+        // Clip B's signed_ppm relative to reference A is `-m.ppm`
+        let b_corrected = correct_drift_pcm(&b, -m.ppm);
+        let residual = measure_clock_drift(&a, &b_corrected, sr, 0.0, 120.0, 10.0).unwrap();
+        assert!(
+            residual.ppm.abs() < 1.5,
+            "expected residual drift < 1.5 ppm after correction, got {:.2} ppm",
+            residual.ppm
         );
     }
 }

@@ -2,9 +2,10 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use sync_cache::{compute_file_content_hash, DiskCache};
-use sync_engine::{MediaDecoder, SyncEngine, WavMediaDecoder};
+use sync_engine::{conform_drifted_wav, MediaDecoder, SyncEngine, WavMediaDecoder};
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, parse_fcpxml, AafExportOptions, FcpXmlExportOptions,
+    FcpXmlTimelineMode,
 };
 use sync_model::{FrameRate, Project, TrackKind};
 
@@ -50,6 +51,12 @@ enum Commands {
         /// Mute camera scratch audio tracks (-96dB) in exported FCPXML/AAF.
         #[arg(long)]
         mute_scratch: bool,
+        /// Export as a Native DaVinci Resolve Multicam Clip (<mc-clip>) instead of a stacked timeline.
+        #[arg(long)]
+        multicam: bool,
+        /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
+        #[arg(long)]
+        correct_drift: bool,
     },
     /// Import a Resolve-exported FCPXML timeline, sync its clips by audio, and write a synced FCPXML.
     Roundtrip {
@@ -71,6 +78,24 @@ enum Commands {
         /// Mute camera scratch audio tracks on export.
         #[arg(long)]
         mute_scratch: bool,
+        /// Export as a Native DaVinci Resolve Multicam Clip (<mc-clip>) instead of a stacked timeline.
+        #[arg(long)]
+        multicam: bool,
+        /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
+        #[arg(long)]
+        correct_drift: bool,
+    },
+    /// Bake a high-precision sinc-resampled drift-corrected 32-bit float WAV from a drifted source WAV.
+    ConformDrift {
+        /// Source WAV file path.
+        #[arg(long = "in")]
+        input: PathBuf,
+        /// Output conformed WAV file path.
+        #[arg(long)]
+        out: PathBuf,
+        /// Measured signed drift in ppm (e.g. -35.0 to stretch playback by +35 ppm).
+        #[arg(long, allow_hyphen_values = true)]
+        ppm: f64,
     },
     /// Inspect an FCPXML file and print its frame rate, tracks, and clip paths.
     Inspect {
@@ -93,6 +118,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             aaf_plan,
             cache: cache_dir,
             mute_scratch,
+            multicam,
+            correct_drift,
         } => {
             let timeline_fps = FrameRate::from_approx_fps(fps)
                 .ok_or_else(|| format!("Unsupported timeline frame rate: {fps}"))?;
@@ -123,6 +150,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 project_out.as_deref(),
                 aaf_plan.as_deref(),
                 cache_dir.as_deref(),
+                multicam,
+                correct_drift,
             )?;
         }
         Commands::Roundtrip {
@@ -132,6 +161,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             aaf_plan,
             cache: cache_dir,
             mute_scratch,
+            multicam,
+            correct_drift,
         } => {
             let xml = std::fs::read_to_string(&input)?;
             let mut project = parse_fcpxml(&xml)?;
@@ -165,7 +196,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 project_out.as_deref(),
                 aaf_plan.as_deref(),
                 cache_dir.as_deref(),
+                multicam,
+                correct_drift,
             )?;
+        }
+        Commands::ConformDrift { input, out, ppm } => {
+            conform_drifted_wav(&input, &out, ppm)?;
+            println!(
+                "Conformed {} ({:+.2} ppm) -> {}",
+                input.display(),
+                ppm,
+                out.display()
+            );
         }
         Commands::Inspect { input } => {
             let xml = std::fs::read_to_string(&input)?;
@@ -199,6 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_sync_and_export(
     project: &mut Project,
     decoder: &dyn MediaDecoder,
@@ -206,6 +249,8 @@ fn run_sync_and_export(
     project_out: Option<&Path>,
     aaf_plan_out: Option<&Path>,
     cache_dir: Option<&Path>,
+    multicam: bool,
+    correct_drift: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cache = match cache_dir {
         Some(dir) => Some(DiskCache::open(dir)?),
@@ -216,7 +261,16 @@ fn run_sync_and_export(
 
     let metrics = engine.sync_project(project, decoder, &cancel, |_| {})?;
 
-    let xml = export_fcpxml(project, &FcpXmlExportOptions::default())?;
+    let opts = FcpXmlExportOptions {
+        timeline_mode: if multicam {
+            FcpXmlTimelineMode::NativeMulticam
+        } else {
+            FcpXmlTimelineMode::StackedTimeline
+        },
+        apply_drift_correction: correct_drift,
+        ..Default::default()
+    };
+    let xml = export_fcpxml(project, &opts)?;
     if let Some(parent) = out_fcpxml.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

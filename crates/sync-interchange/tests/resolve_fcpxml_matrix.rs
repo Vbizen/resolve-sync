@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, parse_fcpxml, validate_aaf_plan_native, AafExportOptions,
-    FcpXmlExportOptions,
+    FcpXmlExportOptions, FcpXmlTimelineMode,
 };
-use sync_model::{FrameRate, MediaMetadata, Project, TrackKind};
+use sync_model::{ClipId, DriftWarning, FrameRate, MediaMetadata, Project, TrackKind};
 
 #[test]
 fn roundtrips_all_broadcast_frame_rates_and_drop_frame() {
@@ -165,4 +165,148 @@ fn parses_resolve_multi_gap_and_nonzero_tcstart_sequence() {
     assert!((parsed.clips[0].timeline_offset_seconds - 5.0).abs() < 1e-6);
     // Second gap starts at 3620s - 3600s = 20s, plus child offset 4s = 24s
     assert!((parsed.clips[1].timeline_offset_seconds - 24.0).abs() < 1e-6);
+}
+
+#[test]
+fn exports_native_multicam_clip_with_angles_gaps_and_master_audio_source() {
+    let mut p = Project::new("Wedding Ceremony", FrameRate::Fps23_976);
+    let cam_a = p.add_track("Cam A (Wide)", TrackKind::Camera);
+    let cam_b = p.add_track("Cam B (Tight)", TrackKind::Camera);
+    let rec = p.add_track("Zoom F3 Master", TrackKind::ExternalAudio);
+    p.tracks[cam_a.0 as usize].mute_scratch_audio_on_export = true;
+
+    let make_meta = |path: &str, dur: f64, is_video: bool| MediaMetadata {
+        path: PathBuf::from(path),
+        file_size: 4096,
+        sample_rate: 48_000,
+        channels: 2,
+        duration_seconds: dur,
+        frame_rate: if is_video {
+            Some(FrameRate::Fps23_976)
+        } else {
+            None
+        },
+        start_timecode: None,
+        creation_timestamp_unix: None,
+    };
+
+    // Cam A has two stop-start takes with a 15s gap between them
+    let a1 = p.add_clip(cam_a, "A001.MOV", make_meta("/Volumes/CardA/A001.MOV", 10.0, true), "ha1".into());
+    let a2 = p.add_clip(cam_a, "A002.MOV", make_meta("/Volumes/CardA/A002.MOV", 12.0, true), "ha2".into());
+    // Cam B starts 5s in
+    let b1 = p.add_clip(cam_b, "B001.MOV", make_meta("/Volumes/CardB/B001.MOV", 20.0, true), "hb1".into());
+    // Zoom runs continuously from 0s for 40s
+    let z1 = p.add_clip(rec, "ZOOM001.WAV", make_meta("/Volumes/Zoom/ZOOM001.WAV", 40.0, false), "hz1".into());
+
+    p.clips[a1.0 as usize].timeline_offset_seconds = 0.0;
+    p.clips[a2.0 as usize].timeline_offset_seconds = 25.0;
+    p.clips[b1.0 as usize].timeline_offset_seconds = 5.0;
+    p.clips[z1.0 as usize].timeline_offset_seconds = 0.0;
+
+    let xml = export_fcpxml(
+        &p,
+        &FcpXmlExportOptions {
+            timeline_mode: FcpXmlTimelineMode::NativeMulticam,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(xml.contains("<media id=\"rMC\" name=\"Wedding Ceremony (Multicam)\""));
+    assert!(xml.contains("<multicam format=\"r1\" tcStart=\"0s\" tcFormat=\"NDF\">"));
+    assert!(xml.contains("<mc-angle name=\"Cam A (Wide)\" angleID=\"angle_0\">"));
+    assert!(xml.contains("<mc-angle name=\"Cam B (Tight)\" angleID=\"angle_1\">"));
+    assert!(xml.contains("<mc-angle name=\"Zoom F3 Master\" angleID=\"angle_2\">"));
+    // Gap inside Cam A between A001 (ends ~10s) and A002 (starts 25s), and leading 5s gap on Cam B
+    assert!(xml.contains("<gap name=\"Gap\""));
+    // Active video = first camera angle (angle_0), active audio = external recorder angle (angle_2)
+    assert!(xml.contains("<mc-clip ref=\"rMC\""));
+    assert!(xml.contains("<mc-source angleID=\"angle_0\" srcEnable=\"video\"/>"));
+    assert!(xml.contains("<mc-source angleID=\"angle_2\" srcEnable=\"audio\"/>"));
+    // Camera scratch audio muted cleanly via -96dB without disabling video
+    assert!(xml.contains("<adjust-volume amount=\"-96dB\"/>"));
+    assert!(!xml.contains("lane=\""));
+}
+
+#[test]
+fn exports_timemap_drift_conform_for_drifted_clip() {
+    let mut p = Project::new("Drift Conform Test", FrameRate::Fps23_976);
+    let rec_master = p.add_track("Zoom Master", TrackKind::ExternalAudio);
+    let rec_drifted = p.add_track("Tascam Backup", TrackKind::ExternalAudio);
+
+    let c_master = p.add_clip(
+        rec_master,
+        "Zoom.wav",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Audio/Zoom.wav"),
+            file_size: 100_000,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 600.0,
+            frame_rate: None,
+            start_timecode: None,
+            creation_timestamp_unix: None,
+        },
+        "hm".into(),
+    );
+    let c_drift = p.add_clip(
+        rec_drifted,
+        "Tascam.wav",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Audio/Tascam.wav"),
+            file_size: 100_000,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 600.0,
+            frame_rate: None,
+            start_timecode: None,
+            creation_timestamp_unix: None,
+        },
+        "hd".into(),
+    );
+    p.clips[c_master.0 as usize].timeline_offset_seconds = 0.0;
+    p.clips[c_drift.0 as usize].timeline_offset_seconds = 0.0;
+    p.clips[c_drift.0 as usize].drift_warning = Some(DriftWarning {
+        ppm: -35.0,
+        estimated_slip_ms: 21.0,
+        estimated_slip_frames: 0.503,
+        reference_clip_id: ClipId(0),
+    });
+
+    // When apply_drift_correction = true, Tascam gets stretched by +35 ppm (600.0s -> 600.021s)
+    // via a linear <timeMap> and a DRIFT CONFORMED marker.
+    let xml = export_fcpxml(
+        &p,
+        &FcpXmlExportOptions {
+            apply_drift_correction: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    assert!(xml.contains("<timeMap>"), "expected <timeMap> in XML:\n{xml}");
+    assert!(
+        xml.contains("<timept time=\"0s\" value=\"0s\" interp=\"linear\"/>"),
+        "missing start timept"
+    );
+    assert!(
+        xml.contains("<timept time=\"600021/1000s\" value=\"600s\" interp=\"linear\"/>"),
+        "expected exact +35ppm stretched timept (600021/1000s -> 600s) in XML:\n{xml}"
+    );
+    assert!(
+        xml.contains("DRIFT CONFORMED: Tascam.wav (-35.0 ppm"),
+        "missing DRIFT CONFORMED marker"
+    );
+
+    // When apply_drift_correction = false, no <timeMap> is emitted and marker stays DRIFT WARNING
+    let xml_warn_only = export_fcpxml(
+        &p,
+        &FcpXmlExportOptions {
+            apply_drift_correction: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!xml_warn_only.contains("<timeMap>"));
+    assert!(xml_warn_only.contains("DRIFT WARNING: Tascam.wav (-35.0 ppm"));
 }

@@ -2,10 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use sync_cache::{compute_file_content_hash, DiskCache, WaveformMipmaps};
-use sync_engine::{DecodeError, MediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress};
+use sync_engine::{
+    conform_drifted_wav, DecodeError, MediaDecoder, SyncEngine, SyncMetrics, SyncPhase,
+    SyncProgress,
+};
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, has_amwa_aaf_sdk,
     parse_fcpxml, validate_aaf_plan_native, AafExportOptions, FcpXmlExportOptions,
+    FcpXmlTimelineMode,
 };
 use sync_license::{EntitlementState, LicenseEdition, LicenseStore};
 use sync_model::{
@@ -380,6 +384,21 @@ impl From<WaveformMipmaps> for FfiWaveformMipmaps {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiFcpXmlTimelineMode {
+    StackedTimeline,
+    NativeMulticam,
+}
+
+impl From<FfiFcpXmlTimelineMode> for FcpXmlTimelineMode {
+    fn from(m: FfiFcpXmlTimelineMode) -> Self {
+        match m {
+            FfiFcpXmlTimelineMode::StackedTimeline => FcpXmlTimelineMode::StackedTimeline,
+            FfiFcpXmlTimelineMode::NativeMulticam => FcpXmlTimelineMode::NativeMulticam,
+        }
+    }
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiFcpXmlExportOptions {
     pub event_name: String,
@@ -387,6 +406,8 @@ pub struct FfiFcpXmlExportOptions {
     pub height: u32,
     pub start_timecode_seconds: f64,
     pub drop_frame: bool,
+    pub timeline_mode: FfiFcpXmlTimelineMode,
+    pub apply_drift_correction: bool,
     pub include_island_markers: bool,
     pub include_drift_markers: bool,
     pub include_unmatched_markers: bool,
@@ -699,6 +720,8 @@ impl SyncSession {
                 height: opts.height,
                 start_timecode_seconds: opts.start_timecode_seconds,
                 drop_frame: opts.drop_frame,
+                timeline_mode: opts.timeline_mode.into(),
+                apply_drift_correction: opts.apply_drift_correction,
                 include_island_markers: opts.include_island_markers,
                 include_drift_markers: opts.include_drift_markers,
                 include_unmatched_markers: opts.include_unmatched_markers,
@@ -709,6 +732,30 @@ impl SyncSession {
         })?;
         std::fs::write(out_path, xml)?;
         Ok(())
+    }
+
+    /// Bake a sinc-resampled, drift-corrected 32-bit float WAV for a WAV clip carrying a drift warning.
+    pub fn conform_drifted_wav_to_file(
+        &self,
+        clip_id: u32,
+        out_path: String,
+    ) -> Result<(), FfiError> {
+        let (in_path, ppm) = {
+            let guard = self.project.lock().unwrap();
+            let clip = guard
+                .clips
+                .get(clip_id as usize)
+                .ok_or_else(|| FfiError::InvalidArgument {
+                    message: format!("Invalid clip id {clip_id}"),
+                })?;
+            let dw = clip.drift_warning.ok_or_else(|| FfiError::InvalidArgument {
+                message: format!("Clip '{}' has no clock drift warning to conform", clip.name),
+            })?;
+            (clip.media.path.clone(), dw.ppm)
+        };
+        conform_drifted_wav(&in_path, Path::new(&out_path), ppm).map_err(|e| FfiError::Decode {
+            message: e.to_string(),
+        })
     }
 
     pub fn has_amwa_aaf_sdk(&self) -> bool {
@@ -1020,6 +1067,8 @@ mod tests {
                     height: 1080,
                     start_timecode_seconds: 3600.0,
                     drop_frame: false,
+                    timeline_mode: FfiFcpXmlTimelineMode::StackedTimeline,
+                    apply_drift_correction: true,
                     include_island_markers: true,
                     include_drift_markers: true,
                     include_unmatched_markers: true,
@@ -1027,6 +1076,28 @@ mod tests {
             )
             .unwrap();
         assert!(fcpxml_path.is_file());
+
+        let mc_path = tmp.join("out_multicam.fcpxml");
+        session
+            .export_fcpxml_to_file(
+                mc_path.to_string_lossy().into_owned(),
+                FfiFcpXmlExportOptions {
+                    event_name: "Wedding".into(),
+                    width: 1920,
+                    height: 1080,
+                    start_timecode_seconds: 3600.0,
+                    drop_frame: false,
+                    timeline_mode: FfiFcpXmlTimelineMode::NativeMulticam,
+                    apply_drift_correction: true,
+                    include_island_markers: true,
+                    include_drift_markers: true,
+                    include_unmatched_markers: true,
+                },
+            )
+            .unwrap();
+        let mc_xml = std::fs::read_to_string(&mc_path).unwrap();
+        assert!(mc_xml.contains("<multicam"));
+        assert!(mc_xml.contains("<mc-clip"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

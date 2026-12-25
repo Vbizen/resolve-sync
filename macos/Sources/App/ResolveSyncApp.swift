@@ -53,10 +53,15 @@ struct ResolveSyncApp: App {
 
                 Divider()
 
-                Button("Export FCPXML for DaVinci Resolve...") {
-                    presentExportFcpxmlPanel(vm: vm)
+                Button("Export Stacked Timeline (FCPXML)...") {
+                    presentExportFcpxmlPanel(vm: vm, mode: .stackedTimeline)
                 }
                 .keyboardShortcut("e", modifiers: [.command])
+
+                Button("Export Native Multicam Clip (FCPXML)...") {
+                    presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
 
                 Button("Export Linked-Media AAF...") {
                     presentExportAafPanel(vm: vm)
@@ -241,12 +246,18 @@ struct MainWorkspaceView: View {
             }
 
             Menu {
-                Button("Export FCPXML v1.10 (Resolve Free & Studio)...") {
-                    presentExportFcpxmlPanel(vm: vm)
+                Button("Export Stacked Timeline (FCPXML)...") {
+                    presentExportFcpxmlPanel(vm: vm, mode: .stackedTimeline)
+                }
+                Button("Export Native Multicam Clip (FCPXML)...") {
+                    presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
                 }
                 Button("Export Linked-Media AAF...") {
                     presentExportAafPanel(vm: vm)
                 }
+                Divider()
+                Toggle("Auto-Correct Clock Drift on Export", isOn: $vm.applyDriftCorrectionOnExport)
+                Toggle("Push to Resolve as Native Multicam Clip", isOn: $vm.pushAsMulticamClip)
                 Divider()
                 Button("Save Project (.syncproj)...") {
                     presentSaveProjectPanel(vm: vm)
@@ -399,6 +410,13 @@ struct MainWorkspaceView: View {
                             Text(String(format: "⚠️ Clock drift: %+.1f ppm (~%.1f ms / %.2f frames)", dw.ppm, dw.estimatedSlipMs, dw.estimatedSlipFrames))
                                 .font(.caption)
                                 .foregroundStyle(.orange)
+                            if clip.media.path.lowercased().hasSuffix(".wav") {
+                                Button("Bake Drift-Corrected WAV...") {
+                                    presentConformWavPanel(vm: vm, clip: clip)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
                         }
                     }
                 } else {
@@ -535,12 +553,27 @@ private func presentSaveProjectPanel(vm: SyncWorkspaceViewModel) {
 }
 
 @MainActor
-private func presentExportFcpxmlPanel(vm: SyncWorkspaceViewModel) {
+private func presentExportFcpxmlPanel(
+    vm: SyncWorkspaceViewModel,
+    mode: FfiFcpXmlTimelineMode = .stackedTimeline
+) {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
-    panel.nameFieldStringValue = "\(vm.snapshot.name)_Synced.fcpxml"
+    let suffix = mode == .nativeMulticam ? "Multicam" : "Synced"
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_\(suffix).fcpxml"
     if panel.runModal() == .OK, let url = panel.url {
-        try? vm.exportFcpxml(to: url)
+        try? vm.exportFcpxml(to: url, mode: mode)
+    }
+}
+
+@MainActor
+private func presentConformWavPanel(vm: SyncWorkspaceViewModel, clip: FfiClip) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.wav]
+    let stem = URL(fileURLWithPath: clip.name).deletingPathExtension().lastPathComponent
+    panel.nameFieldStringValue = "\(stem)_DriftCorrected.wav"
+    if panel.runModal() == .OK, let url = panel.url {
+        try? vm.conformDriftedWav(clipId: clip.id, to: url)
     }
 }
 

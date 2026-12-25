@@ -4,7 +4,7 @@ pub mod fingerprint;
 pub mod gcc_phat;
 pub mod resample;
 
-pub use drift::{measure_clock_drift, DriftMeasurement};
+pub use drift::{correct_drift_pcm, measure_clock_drift, DriftMeasurement};
 pub use envelope::{find_envelope_offsets, EnvelopeMatch};
 pub use fingerprint::{
     extract_fingerprint, CandidatePair, ClipFingerprint, FingerprintIndex, Landmark, FP_FFT_SIZE,

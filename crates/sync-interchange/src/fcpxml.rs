@@ -25,6 +25,16 @@ pub enum InterchangeError {
     Aaf(String),
 }
 
+/// Output timeline shape inside DaVinci Resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FcpXmlTimelineMode {
+    /// Traditional PluralEyes/Syncaila stacked timeline (one track per camera/recorder).
+    StackedTimeline,
+    /// Native DaVinci Resolve Multicam Clip (`<media><multicam>` + `<mc-clip>`) ready for
+    /// live multi-angle switching (keys 1-9) in Resolve's Edit/Cut pages.
+    NativeMulticam,
+}
+
 /// Configuration for FCPXML v1.10 export targeting DaVinci Resolve.
 #[derive(Debug, Clone)]
 pub struct FcpXmlExportOptions {
@@ -34,6 +44,10 @@ pub struct FcpXmlExportOptions {
     /// Sequence starting timecode in seconds (default 3600.0 = 01:00:00:00, Resolve standard).
     pub start_timecode_seconds: f64,
     pub drop_frame: bool,
+    pub timeline_mode: FcpXmlTimelineMode,
+    /// When true, clips carrying a `DriftWarning` receive an exact FCPXML `<timeMap>`
+    /// linear speed conform to eliminate accumulated clock drift in Resolve.
+    pub apply_drift_correction: bool,
     pub include_island_markers: bool,
     pub include_drift_markers: bool,
     pub include_unmatched_markers: bool,
@@ -47,6 +61,8 @@ impl Default for FcpXmlExportOptions {
             height: 1080,
             start_timecode_seconds: 3600.0,
             drop_frame: false,
+            timeline_mode: FcpXmlTimelineMode::StackedTimeline,
+            apply_drift_correction: false,
             include_island_markers: true,
             include_drift_markers: true,
             include_unmatched_markers: true,
@@ -181,9 +197,7 @@ pub fn export_fcpxml(
         writer.write_event(Event::End(BytesEnd::new("asset")))?;
     }
 
-    writer.write_event(Event::End(BytesEnd::new("resources")))?;
-
-    // Compute total timeline span
+    // Compute total timeline span before closing <resources> (needed by <multicam>)
     let total_end_sec = project
         .clips
         .iter()
@@ -194,7 +208,115 @@ pub fn export_fcpxml(
     let tc_start = RationalTime::snap_to_frame(opts.start_timecode_seconds, seq_fps);
     let tc_format = if opts.drop_frame { "DF" } else { "NDF" };
 
-    // <library><event><project><sequence><spine><gap>
+    // Optional Native Multicam resource (`<media id="rMC"><multicam>...</multicam></media>`)
+    let mut primary_video_angle_id: Option<String> = None;
+    let mut primary_audio_angle_id: Option<String> = None;
+
+    if opts.timeline_mode == FcpXmlTimelineMode::NativeMulticam {
+        let mc_uid = stable_uid("multicam_clip", std::path::Path::new(&project.name));
+        let mc_name = format!("{} (Multicam)", project.name);
+        let mut media_el = BytesStart::new("media");
+        media_el.push_attribute(("id", "rMC"));
+        media_el.push_attribute(("name", mc_name.as_str()));
+        media_el.push_attribute(("uid", mc_uid.as_str()));
+        writer.write_event(Event::Start(media_el))?;
+
+        let mut mc_el = BytesStart::new("multicam");
+        mc_el.push_attribute(("format", "r1"));
+        mc_el.push_attribute(("tcStart", "0s"));
+        mc_el.push_attribute(("tcFormat", tc_format));
+        writer.write_event(Event::Start(mc_el))?;
+
+        // Emit camera angles first, then external audio angles
+        let mut ordered_tracks: Vec<&sync_model::Track> = project.tracks.iter().collect();
+        ordered_tracks.sort_by_key(|t| match t.kind {
+            TrackKind::Camera => (0u8, t.id.0),
+            TrackKind::ExternalAudio => (1u8, t.id.0),
+        });
+
+        for track in ordered_tracks {
+            let angle_id = format!("angle_{}", track.id.0);
+            if track.kind == TrackKind::Camera && primary_video_angle_id.is_none() {
+                primary_video_angle_id = Some(angle_id.clone());
+            }
+            if track.kind == TrackKind::ExternalAudio && primary_audio_angle_id.is_none() {
+                primary_audio_angle_id = Some(angle_id.clone());
+            }
+
+            let mut angle_el = BytesStart::new("mc-angle");
+            angle_el.push_attribute(("name", track.name.as_str()));
+            angle_el.push_attribute(("angleID", angle_id.as_str()));
+            writer.write_event(Event::Start(angle_el))?;
+
+            let mut track_clips: Vec<&sync_model::Clip> = project
+                .clips
+                .iter()
+                .filter(|c| c.track_id == track.id)
+                .collect();
+            track_clips.sort_by(|a, b| {
+                a.timeline_offset_seconds
+                    .total_cmp(&b.timeline_offset_seconds)
+            });
+
+            let is_video = track.kind == TrackKind::Camera;
+            let mut cursor_sec = 0.0f64;
+
+            for clip in track_clips {
+                let start_sec = clip.timeline_offset_seconds.max(cursor_sec);
+                let gap_sec = start_sec - cursor_sec;
+                if gap_sec > 1e-4 {
+                    let gap_off = if is_video {
+                        RationalTime::snap_to_frame(cursor_sec, seq_fps)
+                    } else {
+                        RationalTime::from_seconds_quantized(cursor_sec, 48_000)
+                    };
+                    let gap_dur = if is_video {
+                        RationalTime::snap_to_frame(gap_sec, seq_fps)
+                    } else {
+                        RationalTime::from_seconds_quantized(gap_sec, 48_000)
+                    };
+                    if gap_dur.num > 0 {
+                        let gap_off_s = gap_off.to_fcpxml_string();
+                        let gap_dur_s = gap_dur.to_fcpxml_string();
+                        let mut g = BytesStart::new("gap");
+                        g.push_attribute(("name", "Gap"));
+                        g.push_attribute(("offset", gap_off_s.as_str()));
+                        g.push_attribute(("start", "0s"));
+                        g.push_attribute(("duration", gap_dur_s.as_str()));
+                        writer.write_event(Event::Empty(g))?;
+                    }
+                }
+
+                let key = (clip.media.path.clone(), clip.content_hash.clone());
+                let rid = asset_ids.get(&key).unwrap();
+                let placed_dur_sec = write_asset_clip(
+                    &mut writer,
+                    clip,
+                    rid,
+                    None, // Sequential inside <mc-angle>, no lane attribute
+                    is_video,
+                    track.mute_scratch_audio_on_export,
+                    seq_fps,
+                    opts.apply_drift_correction,
+                    start_sec,
+                )?;
+                cursor_sec = start_sec + placed_dur_sec;
+            }
+
+            writer.write_event(Event::End(BytesEnd::new("mc-angle")))?;
+        }
+
+        if primary_audio_angle_id.is_none() {
+            primary_audio_angle_id = primary_video_angle_id.clone();
+        }
+
+        writer.write_event(Event::End(BytesEnd::new("multicam")))?;
+        writer.write_event(Event::End(BytesEnd::new("media")))?;
+    }
+
+    writer.write_event(Event::End(BytesEnd::new("resources")))?;
+
+    // <library><event><project><sequence><spine>
     writer.write_event(Event::Start(BytesStart::new("library")))?;
 
     let mut ev_el = BytesStart::new("event");
@@ -218,95 +340,222 @@ pub fn export_fcpxml(
 
     writer.write_event(Event::Start(BytesStart::new("spine")))?;
 
-    let mut gap_el = BytesStart::new("gap");
-    gap_el.push_attribute(("name", "Timeline Base"));
-    gap_el.push_attribute(("offset", tc_start_str.as_str()));
-    gap_el.push_attribute(("start", "0s"));
-    gap_el.push_attribute(("duration", dur_str.as_str()));
-    writer.write_event(Event::Start(gap_el))?;
+    let marker_dur_s = seq_frame_dur.to_fcpxml_string();
 
-    // Emit clips ordered deterministically by lane then timeline offset
-    let mut clip_order: Vec<usize> = (0..project.clips.len()).collect();
-    clip_order.sort_by(|&a, &b| {
-        let la = track_lanes.get(&project.clips[a].track_id).copied().unwrap_or(0);
-        let lb = track_lanes.get(&project.clips[b].track_id).copied().unwrap_or(0);
-        la.cmp(&lb).then_with(|| {
-            project.clips[a]
-                .timeline_offset_seconds
-                .total_cmp(&project.clips[b].timeline_offset_seconds)
-        })
-    });
+    match opts.timeline_mode {
+        FcpXmlTimelineMode::StackedTimeline => {
+            let mut gap_el = BytesStart::new("gap");
+            gap_el.push_attribute(("name", "Timeline Base"));
+            gap_el.push_attribute(("offset", tc_start_str.as_str()));
+            gap_el.push_attribute(("start", "0s"));
+            gap_el.push_attribute(("duration", dur_str.as_str()));
+            writer.write_event(Event::Start(gap_el))?;
 
-    for idx in clip_order {
-        let clip = &project.clips[idx];
-        let track = track_by_id.get(&clip.track_id).copied();
-        let is_video = track.map(|t| t.kind == TrackKind::Camera).unwrap_or(false);
-        let mute_audio = track
-            .map(|t| t.mute_scratch_audio_on_export)
-            .unwrap_or(false);
-        let lane = track_lanes.get(&clip.track_id).copied().unwrap_or(1);
-        let key = (clip.media.path.clone(), clip.content_hash.clone());
-        let rid = asset_ids.get(&key).unwrap();
+            let mut clip_order: Vec<usize> = (0..project.clips.len()).collect();
+            clip_order.sort_by(|&a, &b| {
+                let la = track_lanes.get(&project.clips[a].track_id).copied().unwrap_or(0);
+                let lb = track_lanes.get(&project.clips[b].track_id).copied().unwrap_or(0);
+                la.cmp(&lb).then_with(|| {
+                    project.clips[a]
+                        .timeline_offset_seconds
+                        .total_cmp(&project.clips[b].timeline_offset_seconds)
+                })
+            });
 
-        let clip_offset = clip.export_start_time(seq_fps, is_video);
-        let clip_dur = if is_video {
-            RationalTime::snap_to_frame(clip.media.duration_seconds, seq_fps)
-        } else {
-            RationalTime::from_seconds_quantized(
-                clip.media.duration_seconds,
-                clip.media.sample_rate.max(48_000) as i64,
-            )
-        };
-        let clip_src_start = clip.media.start_timecode.unwrap_or(RationalTime::ZERO);
+            for idx in clip_order {
+                let clip = &project.clips[idx];
+                let track = track_by_id.get(&clip.track_id).copied();
+                let is_video = track.map(|t| t.kind == TrackKind::Camera).unwrap_or(false);
+                let mute_audio = track
+                    .map(|t| t.mute_scratch_audio_on_export)
+                    .unwrap_or(false);
+                let lane = track_lanes.get(&clip.track_id).copied().unwrap_or(1);
+                let key = (clip.media.path.clone(), clip.content_hash.clone());
+                let rid = asset_ids.get(&key).unwrap();
 
-        let lane_s = lane.to_string();
-        let off_s = clip_offset.to_fcpxml_string();
-        let start_s = clip_src_start.to_fcpxml_string();
-        let dur_s = clip_dur.to_fcpxml_string();
-        let audio_role = if is_video {
-            if mute_audio {
-                "scratch.muted"
-            } else {
-                "dialogue.camera"
+                let _ = write_asset_clip(
+                    &mut writer,
+                    clip,
+                    rid,
+                    Some(lane),
+                    is_video,
+                    mute_audio,
+                    seq_fps,
+                    opts.apply_drift_correction,
+                    clip.timeline_offset_seconds,
+                )?;
             }
-        } else {
-            "dialogue.master"
-        };
 
-        let mut ac = BytesStart::new("asset-clip");
-        ac.push_attribute(("ref", rid.as_str()));
-        ac.push_attribute(("lane", lane_s.as_str()));
-        ac.push_attribute(("offset", off_s.as_str()));
-        ac.push_attribute(("name", clip.name.as_str()));
-        ac.push_attribute(("start", start_s.as_str()));
-        ac.push_attribute(("duration", dur_s.as_str()));
-        if is_video {
-            ac.push_attribute(("format", "r1"));
-        } else if mute_audio {
-            ac.push_attribute(("enabled", "0"));
+            write_timeline_markers(&mut writer, project, opts, seq_fps, &marker_dur_s)?;
+            writer.write_event(Event::End(BytesEnd::new("gap")))?;
         }
-        ac.push_attribute(("audioRole", audio_role));
+        FcpXmlTimelineMode::NativeMulticam => {
+            let mc_name = format!("{} (Multicam)", project.name);
+            let mut mc_clip = BytesStart::new("mc-clip");
+            mc_clip.push_attribute(("ref", "rMC"));
+            mc_clip.push_attribute(("offset", tc_start_str.as_str()));
+            mc_clip.push_attribute(("name", mc_name.as_str()));
+            mc_clip.push_attribute(("start", "0s"));
+            mc_clip.push_attribute(("duration", dur_str.as_str()));
+            writer.write_event(Event::Start(mc_clip))?;
 
-        if is_video && mute_audio {
-            writer.write_event(Event::Start(ac))?;
-            let mut vol = BytesStart::new("adjust-volume");
-            vol.push_attribute(("amount", "-96dB"));
-            writer.write_event(Event::Empty(vol))?;
-            writer.write_event(Event::End(BytesEnd::new("asset-clip")))?;
-        } else {
-            writer.write_event(Event::Empty(ac))?;
+            if let Some(ref vid_angle) = primary_video_angle_id {
+                let mut src_v = BytesStart::new("mc-source");
+                src_v.push_attribute(("angleID", vid_angle.as_str()));
+                src_v.push_attribute(("srcEnable", "video"));
+                writer.write_event(Event::Empty(src_v))?;
+            }
+            if let Some(ref aud_angle) = primary_audio_angle_id {
+                let mut src_a = BytesStart::new("mc-source");
+                src_a.push_attribute(("angleID", aud_angle.as_str()));
+                src_a.push_attribute(("srcEnable", "audio"));
+                writer.write_event(Event::Empty(src_a))?;
+            }
+
+            write_timeline_markers(&mut writer, project, opts, seq_fps, &marker_dur_s)?;
+            writer.write_event(Event::End(BytesEnd::new("mc-clip")))?;
         }
     }
 
-    // Timeline markers for Sync Islands, Drift Warnings, and Unmatched Clips
-    let marker_dur_s = seq_frame_dur.to_fcpxml_string();
+    writer.write_event(Event::End(BytesEnd::new("spine")))?;
+    writer.write_event(Event::End(BytesEnd::new("sequence")))?;
+    writer.write_event(Event::End(BytesEnd::new("project")))?;
+    writer.write_event(Event::End(BytesEnd::new("event")))?;
+    writer.write_event(Event::End(BytesEnd::new("library")))?;
+    writer.write_event(Event::End(BytesEnd::new("fcpxml")))?;
+
+    let bytes = writer.into_inner().into_inner();
+    Ok(String::from_utf8(bytes)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_asset_clip(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    clip: &sync_model::Clip,
+    rid: &str,
+    lane: Option<i32>,
+    is_video: bool,
+    mute_audio: bool,
+    seq_fps: FrameRate,
+    apply_drift_correction: bool,
+    offset_sec: f64,
+) -> Result<f64, InterchangeError> {
+    let sample_rate_i64 = clip.media.sample_rate.max(48_000) as i64;
+    let clip_offset = if is_video {
+        RationalTime::snap_to_frame(offset_sec, seq_fps)
+    } else {
+        RationalTime::from_seconds_quantized(offset_sec, sample_rate_i64)
+    };
+
+    let source_dur_sec = clip.media.duration_seconds;
+    let drift_ppm = if apply_drift_correction {
+        clip.drift_warning.map(|dw| dw.ppm)
+    } else {
+        None
+    };
+
+    // Corrected timeline duration = source_duration * (1 - signed_ppm * 1e-6)
+    let effective_dur_sec = match drift_ppm {
+        Some(ppm) if ppm.abs() >= 0.5 => source_dur_sec * (1.0 - ppm * 1.0e-6),
+        _ => source_dur_sec,
+    };
+
+    let clip_dur = if is_video {
+        RationalTime::snap_to_frame(effective_dur_sec, seq_fps)
+    } else {
+        RationalTime::from_seconds_quantized(effective_dur_sec, sample_rate_i64)
+    };
+    let source_dur_rt = if is_video {
+        RationalTime::snap_to_frame(source_dur_sec, seq_fps)
+    } else {
+        RationalTime::from_seconds_quantized(source_dur_sec, sample_rate_i64)
+    };
+
+    let clip_src_start = clip.media.start_timecode.unwrap_or(RationalTime::ZERO);
+    let off_s = clip_offset.to_fcpxml_string();
+    let start_s = clip_src_start.to_fcpxml_string();
+    let dur_s = clip_dur.to_fcpxml_string();
+    let lane_s = lane.map(|l| l.to_string());
+
+    let audio_role = if is_video {
+        if mute_audio {
+            "scratch.muted"
+        } else {
+            "dialogue.camera"
+        }
+    } else {
+        "dialogue.master"
+    };
+
+    let mut ac = BytesStart::new("asset-clip");
+    ac.push_attribute(("ref", rid));
+    if let Some(ref l) = lane_s {
+        ac.push_attribute(("lane", l.as_str()));
+    }
+    ac.push_attribute(("offset", off_s.as_str()));
+    ac.push_attribute(("name", clip.name.as_str()));
+    ac.push_attribute(("start", start_s.as_str()));
+    ac.push_attribute(("duration", dur_s.as_str()));
+    if is_video {
+        ac.push_attribute(("format", "r1"));
+    } else if mute_audio {
+        ac.push_attribute(("enabled", "0"));
+    }
+    ac.push_attribute(("audioRole", audio_role));
+
+    let has_timemap = drift_ppm.map(|p| p.abs() >= 0.5).unwrap_or(false);
+    let has_mute_vol = is_video && mute_audio;
+
+    if has_timemap || has_mute_vol {
+        writer.write_event(Event::Start(ac))?;
+        if has_timemap {
+            let src_end = RationalTime::from_seconds_quantized(
+                clip_src_start.to_seconds() + source_dur_rt.to_seconds(),
+                sample_rate_i64,
+            );
+            let src_end_s = src_end.to_fcpxml_string();
+
+            writer.write_event(Event::Start(BytesStart::new("timeMap")))?;
+            let mut tp0 = BytesStart::new("timept");
+            tp0.push_attribute(("time", "0s"));
+            tp0.push_attribute(("value", start_s.as_str()));
+            tp0.push_attribute(("interp", "linear"));
+            writer.write_event(Event::Empty(tp0))?;
+
+            let mut tp1 = BytesStart::new("timept");
+            tp1.push_attribute(("time", dur_s.as_str()));
+            tp1.push_attribute(("value", src_end_s.as_str()));
+            tp1.push_attribute(("interp", "linear"));
+            writer.write_event(Event::Empty(tp1))?;
+            writer.write_event(Event::End(BytesEnd::new("timeMap")))?;
+        }
+        if has_mute_vol {
+            let mut vol = BytesStart::new("adjust-volume");
+            vol.push_attribute(("amount", "-96dB"));
+            writer.write_event(Event::Empty(vol))?;
+        }
+        writer.write_event(Event::End(BytesEnd::new("asset-clip")))?;
+    } else {
+        writer.write_event(Event::Empty(ac))?;
+    }
+
+    Ok(clip_dur.to_seconds())
+}
+
+fn write_timeline_markers(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    project: &Project,
+    opts: &FcpXmlExportOptions,
+    seq_fps: FrameRate,
+    marker_dur_s: &str,
+) -> Result<(), InterchangeError> {
     if opts.include_island_markers {
         for island in &project.islands {
             let m_start = RationalTime::snap_to_frame(island.start_seconds, seq_fps);
             let m_start_s = m_start.to_fcpxml_string();
             let mut m = BytesStart::new("marker");
             m.push_attribute(("start", m_start_s.as_str()));
-            m.push_attribute(("duration", marker_dur_s.as_str()));
+            m.push_attribute(("duration", marker_dur_s));
             m.push_attribute(("value", island.name.as_str()));
             writer.write_event(Event::Empty(m))?;
         }
@@ -317,13 +566,18 @@ pub fn export_fcpxml(
             if let Some(dw) = clip.drift_warning {
                 let m_start = RationalTime::snap_to_frame(clip.timeline_offset_seconds, seq_fps);
                 let m_start_s = m_start.to_fcpxml_string();
+                let action = if opts.apply_drift_correction {
+                    "DRIFT CONFORMED"
+                } else {
+                    "DRIFT WARNING"
+                };
                 let label = format!(
-                    "DRIFT WARNING: {} ({:+.1} ppm / ~{:.2}f)",
+                    "{action}: {} ({:+.1} ppm / ~{:.2}f)",
                     clip.name, dw.ppm, dw.estimated_slip_frames
                 );
                 let mut m = BytesStart::new("marker");
                 m.push_attribute(("start", m_start_s.as_str()));
-                m.push_attribute(("duration", marker_dur_s.as_str()));
+                m.push_attribute(("duration", marker_dur_s));
                 m.push_attribute(("value", label.as_str()));
                 writer.write_event(Event::Empty(m))?;
             }
@@ -338,23 +592,13 @@ pub fn export_fcpxml(
                 let label = format!("UNMATCHED: {}", clip.name);
                 let mut m = BytesStart::new("marker");
                 m.push_attribute(("start", m_start_s.as_str()));
-                m.push_attribute(("duration", marker_dur_s.as_str()));
+                m.push_attribute(("duration", marker_dur_s));
                 m.push_attribute(("value", label.as_str()));
                 writer.write_event(Event::Empty(m))?;
             }
         }
     }
-
-    writer.write_event(Event::End(BytesEnd::new("gap")))?;
-    writer.write_event(Event::End(BytesEnd::new("spine")))?;
-    writer.write_event(Event::End(BytesEnd::new("sequence")))?;
-    writer.write_event(Event::End(BytesEnd::new("project")))?;
-    writer.write_event(Event::End(BytesEnd::new("event")))?;
-    writer.write_event(Event::End(BytesEnd::new("library")))?;
-    writer.write_event(Event::End(BytesEnd::new("fcpxml")))?;
-
-    let bytes = writer.into_inner().into_inner();
-    Ok(String::from_utf8(bytes)?)
+    Ok(())
 }
 
 /// Parse an FCPXML v1.8–v1.11 document (such as an export from DaVinci Resolve or our own exporter)

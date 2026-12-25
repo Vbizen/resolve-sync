@@ -2,7 +2,7 @@ use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use sync_cache::{compute_bytes_hash, DiskCache};
-use sync_engine::{InMemoryDecoder, SyncEngine, SyncError};
+use sync_engine::{InMemoryDecoder, MediaDecoder, SyncEngine, SyncError};
 use sync_model::{FrameRate, MediaMetadata, Project, SyncStatus, TrackKind};
 
 fn synth_speech_like(sr: u32, dur_sec: f64, seed: u64) -> Vec<f32> {
@@ -255,4 +255,72 @@ fn cancellation_aborts_sync_cleanly() {
         })
         .expect_err("expected SyncError::Cancelled");
     assert!(matches!(err, SyncError::Cancelled));
+}
+
+#[test]
+fn conform_drifted_wav_eliminates_clock_drift_on_disk() {
+    let tmp = std::env::temp_dir().join(format!("resolve_sync_drift_wav_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let sr = 8_000u32;
+    let dur_sec = 200.0;
+    let master = synth_speech_like(sr, dur_sec + 1.0, 808);
+
+    // Synthesize a secondary WAV whose clock runs +40 ppm fast (so its samples cover slightly
+    // more real time -> measured drift relative to master is ~ -40 ppm).
+    let n_out = (sr as f64 * dur_sec) as usize;
+    let rate_scale = 1.0 + 40.0e-6;
+    let drifted: Vec<f32> = (0..n_out)
+        .map(|i| {
+            let pos = i as f64 * rate_scale;
+            let idx = pos.floor() as usize;
+            let frac = (pos - idx as f64) as f32;
+            let a = master.get(idx).copied().unwrap_or(0.0);
+            let b = master.get(idx + 1).copied().unwrap_or(a);
+            a + (b - a) * frac
+        })
+        .collect();
+
+    let in_wav = tmp.join("drifted_stereo.wav");
+    let out_wav = tmp.join("conformed_stereo.wav");
+    {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: sr,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&in_wav, spec).unwrap();
+        for &s in &drifted {
+            w.write_sample(s).unwrap();
+            w.write_sample(s * 0.8).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+
+    let ref_slice = &master[..n_out];
+    let before = sync_dsp::measure_clock_drift(ref_slice, &drifted, sr, 0.0, 120.0, 8.0)
+        .expect("should detect ~40 ppm drift before conform");
+    assert!(
+        (before.ppm.abs() - 40.0).abs() < 3.0,
+        "expected ~40 ppm drift before conform, got {:.2} ppm",
+        before.ppm
+    );
+
+    // Clip B's signed_ppm relative to reference A is `-before.ppm` (matches DriftWarning.ppm).
+    sync_engine::conform_drifted_wav(&in_wav, &out_wav, -before.ppm).unwrap();
+
+    // Decode conformed WAV via WavMediaDecoder and verify residual drift is < 2.0 ppm
+    let decoder = sync_engine::WavMediaDecoder;
+    let conformed_mono = decoder.decode_mono_pcm(&out_wav, sr).unwrap();
+    let after = sync_dsp::measure_clock_drift(ref_slice, &conformed_mono, sr, 0.0, 120.0, 8.0)
+        .expect("should still correlate strongly after conform");
+    assert!(
+        after.ppm.abs() < 2.0,
+        "residual drift after WAV conform too high: {:.2} ppm",
+        after.ppm
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

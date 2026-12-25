@@ -42,6 +42,8 @@ public final class SyncWorkspaceViewModel {
     public var isPlaying: Bool = false
     public var showLicenseSheet: Bool = false
     public var showUnmatchedDrawer: Bool = false
+    public var applyDriftCorrectionOnExport: Bool = true
+    public var pushAsMulticamClip: Bool = false
     public var scrollToRequest: (id: UUID, seconds: Double)?
 
     public let audioEngine = MultiTrackAudioEngine()
@@ -277,7 +279,10 @@ public final class SyncWorkspaceViewModel {
                     self.redoStack.removeAll()
                     self.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(metrics.totalMs) ms"
                     if metrics.driftWarnings > 0 {
-                        self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift warnings."
+                        let suffix = self.applyDriftCorrectionOnExport
+                            ? " (auto-conformed on export)"
+                            : ""
+                        self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift\(suffix)."
                     } else if metrics.unmatchedClips > 0 {
                         self.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
                     } else {
@@ -427,12 +432,14 @@ public final class SyncWorkspaceViewModel {
 
     public func pushToResolveStudio() {
         guard ensureExportAllowed() else { return }
+        let mode: FfiFcpXmlTimelineMode = pushAsMulticamClip ? .nativeMulticam : .stackedTimeline
         Task {
             do {
                 let tmp = FileManager.default.temporaryDirectory
                     .appendingPathComponent("resolve_push_\(UUID().uuidString).fcpxml")
-                try exportFcpxml(to: tmp)
-                let name = "\(snapshot.name) (Synced)"
+                try exportFcpxml(to: tmp, mode: mode)
+                let suffix = pushAsMulticamClip ? "(Multicam)" : "(Synced)"
+                let name = "\(snapshot.name) \(suffix)"
                 let res = try await resolveBridge.pushTimeline(fcpxmlURL: tmp, timelineName: name)
                 if res.ok {
                     statusBanner = "Pushed '\(res.timelineName ?? name)' to Resolve Studio (\(res.videoTracks ?? 0)V / \(res.audioTracks ?? 0)A)."
@@ -445,7 +452,7 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
-    public func exportFcpxml(to url: URL) throws {
+    public func exportFcpxml(to url: URL, mode: FfiFcpXmlTimelineMode = .stackedTimeline) throws {
         guard ensureExportAllowed() else { return }
         let opts = FfiFcpXmlExportOptions(
             eventName: "Synced Multicam",
@@ -453,12 +460,22 @@ public final class SyncWorkspaceViewModel {
             height: 1080,
             startTimecodeSeconds: 3600.0,
             dropFrame: snapshot.timelineFps == .fps2997 || snapshot.timelineFps == .fps5994,
+            timelineMode: mode,
+            applyDriftCorrection: applyDriftCorrectionOnExport,
             includeIslandMarkers: true,
             includeDriftMarkers: true,
             includeUnmatchedMarkers: true
         )
         try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
-        statusBanner = "Exported FCPXML to \(url.lastPathComponent)"
+        let kindLabel = mode == .nativeMulticam ? "Native Multicam FCPXML" : "FCPXML"
+        let driftSuffix = applyDriftCorrectionOnExport ? " (drift auto-conformed)" : ""
+        statusBanner = "Exported \(kindLabel) to \(url.lastPathComponent)\(driftSuffix)"
+    }
+
+    public func conformDriftedWav(clipId: UInt32, to url: URL) throws {
+        guard ensureExportAllowed() else { return }
+        try session.conformDriftedWavToFile(clipId: clipId, outPath: url.path)
+        statusBanner = "Baked drift-corrected WAV to \(url.lastPathComponent)"
     }
 
     public func exportAafPlan(to url: URL) throws {

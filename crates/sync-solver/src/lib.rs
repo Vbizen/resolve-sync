@@ -260,9 +260,11 @@ pub fn solve_global_timeline(
     for (members, min_t, max_t, wall_time) in locked_islands {
         let island_id = IslandId(islands_out.len() as u32);
         let clip_ids: Vec<ClipId> = members.iter().map(|&m| clips[m].id).collect();
+        let ref_idx = pick_island_clock_reference(&members, &adj, clips);
         for &m in &members {
             let status = compute_clip_status(&clips[m], &adj[m]);
-            let drift_warning = compute_drift_warning(&clips[m], &adj[m], clips, timeline_fps, config);
+            let drift_warning =
+                compute_drift_warning(m, ref_idx, &clips[m], &adj[m], clips, timeline_fps, config);
             placements[m] = Some(ClipPlacement {
                 clip_index: m,
                 timeline_offset_seconds: rel_pos[m],
@@ -288,10 +290,12 @@ pub fn solve_global_timeline(
         let shift = cursor_time - min_t;
         let duration = (max_t - min_t).max(0.0);
         let clip_ids: Vec<ClipId> = members.iter().map(|&m| clips[m].id).collect();
+        let ref_idx = pick_island_clock_reference(&members, &adj, clips);
 
         for &m in &members {
             let status = compute_clip_status(&clips[m], &adj[m]);
-            let drift_warning = compute_drift_warning(&clips[m], &adj[m], clips, timeline_fps, config);
+            let drift_warning =
+                compute_drift_warning(m, ref_idx, &clips[m], &adj[m], clips, timeline_fps, config);
             placements[m] = Some(ClipPlacement {
                 clip_index: m,
                 timeline_offset_seconds: rel_pos[m] + shift,
@@ -483,27 +487,63 @@ fn compute_clip_status(clip: &Clip, neighbors: &[(usize, f64, f64, MatchEdge)]) 
     }
 }
 
+fn pick_island_clock_reference(
+    members: &[usize],
+    adj: &[Vec<(usize, f64, f64, MatchEdge)>],
+    clips: &[Clip],
+) -> usize {
+    members
+        .iter()
+        .copied()
+        .max_by(|&a, &b| {
+            adj[a]
+                .len()
+                .cmp(&adj[b].len())
+                .then_with(|| {
+                    clips[a]
+                        .media
+                        .duration_seconds
+                        .total_cmp(&clips[b].media.duration_seconds)
+                })
+                .then_with(|| b.cmp(&a))
+        })
+        .unwrap_or(0)
+}
+
 fn compute_drift_warning(
+    clip_idx: usize,
+    island_ref_idx: usize,
     clip: &Clip,
     neighbors: &[(usize, f64, f64, MatchEdge)],
     clips: &[Clip],
     timeline_fps: FrameRate,
     config: &SyncConfig,
 ) -> Option<DriftWarning> {
-    let mut worst: Option<DriftWarning> = None;
+    // The island's primary reference clock (longest / highest-degree anchor) is 0 ppm by convention
+    // so auto-drift-correction never double-retimes both the master and secondary recorder.
+    if clip_idx == island_ref_idx {
+        return None;
+    }
+
+    let mut chosen: Option<DriftWarning> = None;
+    let mut matched_direct_ref = false;
     let fps = timeline_fps.as_f64();
 
     for &(other_idx, _, _, edge) in neighbors {
         let Some(drift) = edge.drift else {
             continue;
         };
+        let is_direct_ref = other_idx == island_ref_idx;
+        if matched_direct_ref && !is_direct_ref {
+            continue;
+        }
         let abs_ppm = drift.ppm.abs();
         let slip_sec = (abs_ppm * 1e-6) * clip.media.duration_seconds;
         let slip_ms = slip_sec * 1000.0;
         let slip_frames = slip_sec * fps;
 
         if abs_ppm >= config.drift_warning_ppm || slip_frames >= config.drift_warning_frames {
-            let signed_ppm = if edge.a == clip.id.0 as usize {
+            let signed_ppm = if edge.a == clip_idx {
                 drift.ppm
             } else {
                 -drift.ppm
@@ -514,16 +554,20 @@ fn compute_drift_warning(
                 estimated_slip_frames: slip_frames,
                 reference_clip_id: clips[other_idx].id,
             };
-            let replace = match worst {
-                None => true,
-                Some(prev) => candidate.ppm.abs() > prev.ppm.abs(),
-            };
+            let replace = is_direct_ref
+                || match chosen {
+                    None => true,
+                    Some(prev) => candidate.ppm.abs() > prev.ppm.abs(),
+                };
             if replace {
-                worst = Some(candidate);
+                chosen = Some(candidate);
+                if is_direct_ref {
+                    matched_direct_ref = true;
+                }
             }
         }
     }
-    worst
+    chosen
 }
 
 #[cfg(test)]

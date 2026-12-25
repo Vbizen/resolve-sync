@@ -836,6 +836,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     func cancelSync() 
     
+    /**
+     * Bake a sinc-resampled, drift-corrected 32-bit float WAV for a WAV clip carrying a drift warning.
+     */
+    func conformDriftedWavToFile(clipId: UInt32, outPath: String) throws 
+    
     func exportAafPlanToFile(outPath: String, includeVideo: Bool) throws 
     
     func exportFcpxmlToFile(outPath: String, opts: FfiFcpXmlExportOptions) throws 
@@ -982,6 +987,19 @@ open func cancelSync()  {try! rustCall() {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_cancel_sync(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Bake a sinc-resampled, drift-corrected 32-bit float WAV for a WAV clip carrying a drift warning.
+     */
+open func conformDriftedWavToFile(clipId: UInt32, outPath: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_conform_drifted_wav_to_file(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(clipId),
+        FfiConverterString.lower(outPath),uniffiCallStatus
     )
 }
 }
@@ -1328,18 +1346,22 @@ public struct FfiFcpXmlExportOptions: Equatable, Hashable {
     public var height: UInt32
     public var startTimecodeSeconds: Double
     public var dropFrame: Bool
+    public var timelineMode: FfiFcpXmlTimelineMode
+    public var applyDriftCorrection: Bool
     public var includeIslandMarkers: Bool
     public var includeDriftMarkers: Bool
     public var includeUnmatchedMarkers: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool) {
+    public init(eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool) {
         self.eventName = eventName
         self.width = width
         self.height = height
         self.startTimecodeSeconds = startTimecodeSeconds
         self.dropFrame = dropFrame
+        self.timelineMode = timelineMode
+        self.applyDriftCorrection = applyDriftCorrection
         self.includeIslandMarkers = includeIslandMarkers
         self.includeDriftMarkers = includeDriftMarkers
         self.includeUnmatchedMarkers = includeUnmatchedMarkers
@@ -1366,6 +1388,8 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
                 height: FfiConverterUInt32.read(from: &buf), 
                 startTimecodeSeconds: FfiConverterDouble.read(from: &buf), 
                 dropFrame: FfiConverterBool.read(from: &buf), 
+                timelineMode: FfiConverterTypeFfiFcpXmlTimelineMode.read(from: &buf), 
+                applyDriftCorrection: FfiConverterBool.read(from: &buf), 
                 includeIslandMarkers: FfiConverterBool.read(from: &buf), 
                 includeDriftMarkers: FfiConverterBool.read(from: &buf), 
                 includeUnmatchedMarkers: FfiConverterBool.read(from: &buf)
@@ -1378,6 +1402,8 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.height, into: &buf)
         FfiConverterDouble.write(value.startTimecodeSeconds, into: &buf)
         FfiConverterBool.write(value.dropFrame, into: &buf)
+        FfiConverterTypeFfiFcpXmlTimelineMode.write(value.timelineMode, into: &buf)
+        FfiConverterBool.write(value.applyDriftCorrection, into: &buf)
         FfiConverterBool.write(value.includeIslandMarkers, into: &buf)
         FfiConverterBool.write(value.includeDriftMarkers, into: &buf)
         FfiConverterBool.write(value.includeUnmatchedMarkers, into: &buf)
@@ -2157,6 +2183,72 @@ public func FfiConverterTypeFfiError_lift(_ buf: RustBuffer) throws -> FfiError 
 @Sendable public func FfiConverterTypeFfiError_lower(_ value: FfiError) -> RustBuffer {
     return FfiConverterTypeFfiError.lower(value)
 }
+
+
+
+public enum FfiFcpXmlTimelineMode: Equatable, Hashable {
+    
+    case stackedTimeline
+    case nativeMulticam
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiFcpXmlTimelineMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiFcpXmlTimelineMode: FfiConverterRustBuffer {
+    typealias SwiftType = FfiFcpXmlTimelineMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiFcpXmlTimelineMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .stackedTimeline
+        
+        case 2: return .nativeMulticam
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiFcpXmlTimelineMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .stackedTimeline:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .nativeMulticam:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiFcpXmlTimelineMode_lift(_ buf: RustBuffer) throws -> FfiFcpXmlTimelineMode {
+    return try FfiConverterTypeFfiFcpXmlTimelineMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiFcpXmlTimelineMode_lower(_ value: FfiFcpXmlTimelineMode) -> RustBuffer {
+    return FfiConverterTypeFfiFcpXmlTimelineMode.lower(value)
+}
+
 
 
 
@@ -3337,6 +3429,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_cancel_sync() != 59257) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_conform_drifted_wav_to_file() != 16359) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_aaf_plan_to_file() != 44557) {
