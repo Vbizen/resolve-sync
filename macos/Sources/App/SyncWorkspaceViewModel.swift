@@ -77,8 +77,9 @@ public final class SyncWorkspaceViewModel {
             self.entitlement = evaluated
         }
 
-        self.session = try! SyncSession(name: "Untitled Shoot", fps: .fps23976, cacheDir: appCache.path)
-        self.snapshot = self.session.snapshot()
+        let initialSession = try! SyncSession(name: "Untitled Shoot", fps: .fps23976, cacheDir: appCache.path)
+        self.session = initialSession
+        self.snapshot = initialSession.snapshot()
 
         audioEngine.onPlayheadTick = { [weak self] t in
             guard let self else { return }
