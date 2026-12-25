@@ -18,8 +18,9 @@ cargo build --release -p sync-ffi --lib --target x86_64-apple-darwin
 echo "==> Regenerating Swift UniFFI bindings..."
 rm -rf macos/Generated
 mkdir -p macos/Generated
+HOST_TRIPLE="$(rustc -vV | awk '/^host:/ {print $2}')"
 cargo run -p sync-ffi --bin uniffi-bindgen -- generate \
-    --library target/aarch64-apple-darwin/release/libresolve_sync_core.dylib \
+    --library "target/${HOST_TRIPLE}/release/libresolve_sync_core.dylib" \
     --language swift \
     --out-dir macos/Generated
 

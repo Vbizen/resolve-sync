@@ -51,7 +51,7 @@ jobs:
   macos-universal-build:
     name: macOS Universal (arm64 + x86_64) Swift App Build
     if: github.actor != 'dependabot[bot]'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
