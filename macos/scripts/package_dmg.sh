@@ -80,7 +80,7 @@ cat > "$DIST_DIR/appcast.xml" <<EOF
       <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <enclosure
-        url="https://github.com/OWNER/resolve-sync/releases/download/v${VERSION}/ResolveSync-${VERSION}-universal.dmg"
+        url="https://github.com/Vbizen/resolve-sync/releases/download/v${VERSION}/ResolveSync-${VERSION}-universal.dmg"
         length="${DMG_BYTES}"
         type="application/octet-stream" />
     </item>

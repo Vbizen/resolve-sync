@@ -132,7 +132,7 @@ fn rejects_unrelated_identical_bpm_metronome_tracks() {
 
     // Two unrelated tracks that both have an identical 120 BPM periodic click (0.5s period)
     // plus completely independent speech/room audio. PSR must reject the periodic false peak!
-    let mut make_beat = |seed: u64| -> Vec<f32> {
+    let make_beat = |seed: u64| -> Vec<f32> {
         let mut base = synth_speech_like(sr, dur_sec as f64, seed);
         for beat in 0..(dur_sec * 2) {
             let idx = beat * (sr as usize / 2);
