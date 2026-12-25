@@ -625,6 +625,16 @@ struct MainWorkspaceView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if slot.unsupportedPreviewCodec {
+                Color.black.opacity(0.75)
+                VStack(spacing: 4) {
+                    Image(systemName: "film")
+                        .foregroundStyle(.secondary)
+                    Text("Codec preview in Resolve • Audio synced")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
             // DaVinci Resolve angle overlay label

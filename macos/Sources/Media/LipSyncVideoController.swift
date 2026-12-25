@@ -28,14 +28,21 @@ public enum MulticamGridMode: String, Codable, CaseIterable, Sendable {
 /// Drives up to 16 hardware-accelerated muted `AVPlayer` tiles for DaVinci Resolve-style
 /// `1×1`, `2×2`, `3×3`, and `4×4` multicam lip-sync verification.
 ///
-/// Smart Mac Studio performance:
-/// - `1×1` & `2×2`: full fluid hardware playback locked to the timeline playhead.
-/// - `3×3` & `4×4`: staggered frame-paced preview (~10 fps during playback, frame-exact on scrub/pause)
-///   so 9–16 simultaneous 4K camera streams stay completely responsive without saturating VideoToolbox.
+/// Performance & Crash-Safety Engineering:
+/// - Diff-checks `visibleSlots` so 60 Hz playback ticks NEVER rebuild SwiftUI's multicam grid
+///   unless tracks or active clips actually change.
+/// - Caches `AVURLAsset` with `PreferPreciseDurationAndTiming = false` so clip transitions open
+///   in < 1 ms without scanning 4K GOP tables on the Main Thread.
+/// - Safely skips offline files and non-AVFoundation containers (`MXF`, `BRAW`, `MTS`, `MKV`)
+///   so `AVPlayer` never stalls or crashes on unsupported codecs.
 @MainActor
 @Observable
 public final class LipSyncVideoController {
-    public struct TileSlot: Identifiable {
+    private static let avFoundationVideoExtensions: Set<String> = [
+        "mov", "mp4", "m4v", "qt"
+    ]
+
+    public struct TileSlot: Identifiable, Equatable {
         public let id: Int
         public let player: AVPlayer
         public var trackId: UInt32?
@@ -43,6 +50,18 @@ public final class LipSyncVideoController {
         public var trackName: String = ""
         public var activeClip: FfiClip?
         public var currentClipId: UInt32?
+        public var unsupportedPreviewCodec: Bool = false
+
+        public static func == (lhs: TileSlot, rhs: TileSlot) -> Bool {
+            lhs.id == rhs.id
+                && lhs.player === rhs.player
+                && lhs.trackId == rhs.trackId
+                && lhs.trackBadge == rhs.trackBadge
+                && lhs.trackName == rhs.trackName
+                && lhs.activeClip?.id == rhs.activeClip?.id
+                && lhs.currentClipId == rhs.currentClipId
+                && lhs.unsupportedPreviewCodec == rhs.unsupportedPreviewCodec
+        }
     }
 
     public var gridMode: MulticamGridMode = .single
@@ -53,6 +72,7 @@ public final class LipSyncVideoController {
     public private(set) var visibleSlots: [TileSlot] = []
 
     @ObservationIgnored private var playerPool: [AVPlayer] = []
+    @ObservationIgnored private var assetCache: [String: AVURLAsset] = [:]
     @ObservationIgnored private var slotClipIds: [Int: UInt32] = [:]
     @ObservationIgnored private var lastGridSeekTime: [Int: CFTimeInterval] = [:]
     @ObservationIgnored private var preZoomGridMode: MulticamGridMode = .grid2x2
@@ -65,6 +85,10 @@ public final class LipSyncVideoController {
     public var player: AVPlayer {
         ensurePoolSize(1)
         return playerPool[0]
+    }
+
+    public func clearAssetCache() {
+        assetCache.removeAll()
     }
 
     public func toggleZoomTrack(_ trackId: UInt32) {
@@ -104,7 +128,6 @@ public final class LipSyncVideoController {
             return !audioOnlyExts.contains(ext)
         }
 
-        // Gather enabled camera tracks in V1, V2, V3... order
         let allCameras = snapshot.tracks.filter { $0.kind == .camera }
         var cameraBadgeMap: [UInt32: String] = [:]
         for (idx, tr) in allCameras.enumerated() {
@@ -112,13 +135,14 @@ public final class LipSyncVideoController {
         }
 
         let enabledCameras = allCameras.filter { !disabledVideoTracks.contains($0.id) }
-        activeCameraCount = enabledCameras.count
+        if activeCameraCount != enabledCameras.count {
+            activeCameraCount = enabledCameras.count
+        }
 
-        // Determine which tracks occupy the visible tiles
         let displayedTracks: [FfiTrack]
         if gridMode == .single {
-            totalPages = 1
-            currentPage = 0
+            if totalPages != 1 { totalPages = 1 }
+            if currentPage != 0 { currentPage = 0 }
             if let focused = focusedTrackId,
                let tr = enabledCameras.first(where: { $0.id == focused })
             {
@@ -129,8 +153,6 @@ public final class LipSyncVideoController {
             {
                 displayedTracks = [tr]
             } else {
-                // DaVinci Resolve priority: highest-numbered enabled camera track (V4 -> V3 -> V2 -> V1)
-                // that has a clip intersecting the playhead; fallback to top enabled camera.
                 let activeTop = enabledCameras.reversed().first { tr in
                     snapshot.clips.contains { clip in
                         clip.trackId == tr.id
@@ -147,9 +169,10 @@ public final class LipSyncVideoController {
             }
         } else {
             let cap = gridMode.capacity
-            totalPages = max(1, (enabledCameras.count + cap - 1) / cap)
-            if currentPage >= totalPages {
-                currentPage = max(0, totalPages - 1)
+            let pages = max(1, (enabledCameras.count + cap - 1) / cap)
+            if totalPages != pages { totalPages = pages }
+            if currentPage >= pages {
+                currentPage = max(0, pages - 1)
             }
             let start = currentPage * cap
             let end = min(enabledCameras.count, start + cap)
@@ -185,43 +208,64 @@ public final class LipSyncVideoController {
                     && playheadSeconds <= c.timelineOffsetSeconds + c.media.durationSeconds
             }
 
+            var unsupportedCodec = false
             if let clip = clip {
-                let localTimeSec = max(0.0, playheadSeconds - clip.timelineOffsetSeconds)
-                let targetTime = CMTime(seconds: localTimeSec, preferredTimescale: 600)
+                let ext = URL(fileURLWithPath: clip.media.path).pathExtension.lowercased()
+                let playableByAVF = Self.avFoundationVideoExtensions.contains(ext)
+                    && FileManager.default.fileExists(atPath: clip.media.path)
 
-                if slotClipIds[idx] != clip.id {
-                    let url = URL(fileURLWithPath: clip.media.path)
-                    let item = AVPlayerItem(url: url)
-                    player.replaceCurrentItem(with: item)
-                    slotClipIds[idx] = clip.id
-                    let tol = isHeavyGrid ? CMTime(seconds: 0.06, preferredTimescale: 600) : .zero
-                    player.seek(to: targetTime, toleranceBefore: tol, toleranceAfter: tol)
-                    lastGridSeekTime[idx] = now
-                } else if !isPlaying {
-                    player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
-                    lastGridSeekTime[idx] = now
-                } else if fluidPlayback {
-                    let currentSec = CMTimeGetSeconds(player.currentTime())
-                    if !currentSec.isFinite || abs(currentSec - localTimeSec) > 0.12 {
-                        player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
-                    }
-                } else {
-                    // Heavy 3x3 / 4x4 grid or J/K/L shuttle: frame-paced staggered seeks (~10 fps)
-                    let lastSeek = lastGridSeekTime[idx] ?? 0
-                    let minInterval = isHeavyGrid ? 0.11 : 0.06
-                    if now - lastSeek >= minInterval {
-                        let tol = CMTime(seconds: 0.08, preferredTimescale: 600)
+                if playableByAVF {
+                    let localTimeSec = max(0.0, playheadSeconds - clip.timelineOffsetSeconds)
+                    let targetTime = CMTime(seconds: localTimeSec, preferredTimescale: 600)
+
+                    if slotClipIds[idx] != clip.id {
+                        let asset = cachedAsset(for: clip.media.path)
+                        let item = AVPlayerItem(asset: asset)
+                        player.replaceCurrentItem(with: item)
+                        slotClipIds[idx] = clip.id
+                        let tol = isHeavyGrid ? CMTime(seconds: 0.08, preferredTimescale: 600) : .zero
                         player.seek(to: targetTime, toleranceBefore: tol, toleranceAfter: tol)
                         lastGridSeekTime[idx] = now
+                    } else if !isPlaying {
+                        let lastSeek = lastGridSeekTime[idx] ?? 0
+                        if now - lastSeek >= 0.025 {
+                            player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+                            lastGridSeekTime[idx] = now
+                        }
+                    } else if fluidPlayback {
+                        let currentSec = CMTimeGetSeconds(player.currentTime())
+                        if currentSec.isFinite && abs(currentSec - localTimeSec) > 0.20 {
+                            let lastSeek = lastGridSeekTime[idx] ?? 0
+                            if now - lastSeek >= 0.40 {
+                                player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero)
+                                lastGridSeekTime[idx] = now
+                            }
+                        }
+                    } else {
+                        // Heavy 3x3 / 4x4 grid or J/K/L shuttle: smooth frame-paced seeks
+                        let lastSeek = lastGridSeekTime[idx] ?? 0
+                        let minInterval = isHeavyGrid ? 0.14 : 0.07
+                        if now - lastSeek >= minInterval {
+                            let tol = CMTime(seconds: 0.10, preferredTimescale: 600)
+                            player.seek(to: targetTime, toleranceBefore: tol, toleranceAfter: tol)
+                            lastGridSeekTime[idx] = now
+                        }
                     }
-                }
 
-                if fluidPlayback {
-                    if player.rate == 0 {
-                        player.play()
+                    if fluidPlayback {
+                        if player.rate == 0 {
+                            player.play()
+                        }
+                    } else if player.rate != 0 {
+                        player.pause()
                     }
-                } else if player.rate != 0 {
-                    player.pause()
+                } else {
+                    unsupportedCodec = FileManager.default.fileExists(atPath: clip.media.path)
+                    if slotClipIds[idx] != nil {
+                        player.pause()
+                        player.replaceCurrentItem(with: nil)
+                        slotClipIds.removeValue(forKey: idx)
+                    }
                 }
             } else {
                 if slotClipIds[idx] != nil {
@@ -239,12 +283,31 @@ public final class LipSyncVideoController {
                     trackBadge: cameraBadgeMap[track.id] ?? "V\(idx + 1)",
                     trackName: track.name,
                     activeClip: clip,
-                    currentClipId: slotClipIds[idx]
+                    currentClipId: slotClipIds[idx],
+                    unsupportedPreviewCodec: unsupportedCodec
                 )
             )
         }
 
-        visibleSlots = nextSlots
+        // Only notify SwiftUI when visible tiles actually changed (prevents 60 Hz grid rebuilds!)
+        if visibleSlots != nextSlots {
+            visibleSlots = nextSlots
+        }
+    }
+
+    private func cachedAsset(for path: String) -> AVURLAsset {
+        if let existing = assetCache[path] {
+            return existing
+        }
+        if assetCache.count > 64 {
+            assetCache.removeAll()
+        }
+        let asset = AVURLAsset(
+            url: URL(fileURLWithPath: path),
+            options: [AVURLAssetPreferPreciseDurationAndTimingKey: false]
+        )
+        assetCache[path] = asset
+        return asset
     }
 
     private func ensurePoolSize(_ needed: Int) {

@@ -635,15 +635,13 @@ public final class SyncWorkspaceViewModel {
         }
 
         let activeSession = session
-        let activeDecoder = decoder
         audioEngine.play(
             snapshot: snapshot,
             from: playheadSeconds,
             rate: rate,
-            cachedPcmProvider: { clipId in
+            cachedPcmLoader: { clipId in
                 try? activeSession.loadCachedPcm(clipId: clipId)
-            },
-            fallbackDecoder: activeDecoder
+            }
         )
         isPlaying = audioEngine.isPlaying
         syncVideoPreview()
@@ -1390,6 +1388,7 @@ public final class SyncWorkspaceViewModel {
         customTrackHeights.removeAll()
         audioEngine.unmuteAllTracks()
         audioEngine.clearCachedAudio()
+        videoController.clearAssetCache()
         playheadSeconds = 0.0
         reloadMipmapsFromCache()
         recomputeOfflineClips()
