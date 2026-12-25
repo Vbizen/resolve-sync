@@ -34,6 +34,13 @@ private final class ProgressForwarder: ForeignProgressListener, @unchecked Senda
     }
 }
 
+private final class WeakViewModelBox: @unchecked Sendable {
+    weak var value: SyncWorkspaceViewModel?
+    init(_ value: SyncWorkspaceViewModel) {
+        self.value = value
+    }
+}
+
 private enum TimelineEditAction {
     case moveClip(clipId: UInt32, oldOffset: Double, newOffset: Double)
     case lockClip(clipId: UInt32, oldLocked: Bool, newLocked: Bool)
@@ -262,14 +269,15 @@ public final class SyncWorkspaceViewModel {
         let activeDecoder = decoder
         let path = url.path
         let fileName = url.lastPathComponent
+        let vmRef = WeakViewModelBox(self)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let imported = try SyncSession.importFcpxml(fcpxmlPath: path, cacheDir: cacheDir)
                 let initialSnap = imported.snapshot()
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.progressText = "Probing \(initialSnap.clips.count) clip(s) from \(fileName)..."
+                        vmRef.value?.progressText = "Probing \(initialSnap.clips.count) clip(s) from \(fileName)..."
                     }
                 }
                 let refreshed = try imported.refreshImportedClips(decoder: activeDecoder)
@@ -277,21 +285,21 @@ public final class SyncWorkspaceViewModel {
 
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.session = imported
-                        self.snapshot = finalSnap
-                        self.mipmaps = [:]
-                        self.undoStack.removeAll()
-                        self.redoStack.removeAll()
-                        self.selectedClipId = nil
-                        self.playheadSeconds = 0.0
-                        self.isImporting = false
-                        self.progressText = "Ready"
+                        guard let vm = vmRef.value else { return }
+                        vm.session = imported
+                        vm.snapshot = finalSnap
+                        vm.mipmaps = [:]
+                        vm.undoStack.removeAll()
+                        vm.redoStack.removeAll()
+                        vm.selectedClipId = nil
+                        vm.playheadSeconds = 0.0
+                        vm.isImporting = false
+                        vm.progressText = "Ready"
                         let missing = max(0, finalSnap.clips.count - Int(refreshed))
                         if missing > 0 {
-                            self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed)/\(finalSnap.clips.count) clips probed, \(missing) offline/unreadable)."
+                            vm.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed)/\(finalSnap.clips.count) clips probed, \(missing) offline/unreadable)."
                         } else {
-                            self.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed) clips) — click Sync!"
+                            vm.statusBanner = "Imported '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(refreshed) clips) — click Sync!"
                         }
                     }
                 }
@@ -299,10 +307,10 @@ public final class SyncWorkspaceViewModel {
                 let message = error.localizedDescription
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.isImporting = false
-                        self.progressText = "Ready"
-                        self.statusBanner = "Failed to import \(fileName): \(message)"
+                        guard let vm = vmRef.value else { return }
+                        vm.isImporting = false
+                        vm.progressText = "Ready"
+                        vm.statusBanner = "Failed to import \(fileName): \(message)"
                     }
                 }
             }
@@ -320,18 +328,19 @@ public final class SyncWorkspaceViewModel {
         let activeDecoder = decoder
         progressText = "Scanning media folders..."
         statusBanner = "Scanning dropped folders..."
+        let vmRef = WeakViewModelBox(self)
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async {
             let trackGroups = Self.resolveImportGroups(urls: batch.urls, defaultKind: batch.defaultKind)
             let totalFiles = trackGroups.reduce(0) { $0 + $1.files.count }
 
             if totalFiles == 0 {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.progressText = "Ready"
-                        self.statusBanner = "No supported media found (MOV, MP4, M4V, MXF, WAV, MP3, AAC, M4A, AIFF, FLAC)."
-                        self.drainNextImportBatch()
+                        guard let vm = vmRef.value else { return }
+                        vm.progressText = "Ready"
+                        vm.statusBanner = "No supported media found (MOV, MP4, M4V, MXF, WAV, MP3, AAC, M4A, AIFF, FLAC)."
+                        vm.drainNextImportBatch()
                     }
                 }
                 return
@@ -351,7 +360,7 @@ public final class SyncWorkspaceViewModel {
                     let fileName = file.lastPathComponent
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
-                            self?.progressText = "Importing \(currentProcessed)/\(totalFiles): \(fileName)"
+                            vmRef.value?.progressText = "Importing \(currentProcessed)/\(totalFiles): \(fileName)"
                         }
                     }
 
@@ -394,7 +403,7 @@ public final class SyncWorkspaceViewModel {
                 let partialSnap = activeSession.snapshot()
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        self?.snapshot = partialSnap
+                        vmRef.value?.snapshot = partialSnap
                     }
                 }
             }
@@ -407,17 +416,17 @@ public final class SyncWorkspaceViewModel {
 
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.snapshot = finalSnap
-                    self.progressText = "Ready"
+                    guard let vm = vmRef.value else { return }
+                    vm.snapshot = finalSnap
+                    vm.progressText = "Ready"
                     if finalAdded == 0 && finalSkipped > 0 {
-                        self.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
+                        vm.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
                     } else if finalSkipped > 0 {
-                        self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s) (\(finalSkipped) skipped)."
+                        vm.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s) (\(finalSkipped) skipped)."
                     } else {
-                        self.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)."
+                        vm.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)."
                     }
-                    self.drainNextImportBatch()
+                    vm.drainNextImportBatch()
                 }
             }
         }
@@ -427,11 +436,12 @@ public final class SyncWorkspaceViewModel {
         syncTimer?.invalidate()
         syncStartDate = Date()
         syncElapsedSeconds = 0.0
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        let vmRef = WeakViewModelBox(self)
+        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
             MainActor.assumeIsolated {
-                guard let self, self.isSyncing, let start = self.syncStartDate else { return }
-                self.syncElapsedSeconds = Date().timeIntervalSince(start)
-                self.updateLiveSyncProgressText()
+                guard let vm = vmRef.value, vm.isSyncing, let start = vm.syncStartDate else { return }
+                vm.syncElapsedSeconds = Date().timeIntervalSince(start)
+                vm.updateLiveSyncProgressText()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -473,10 +483,11 @@ public final class SyncWorkspaceViewModel {
 
         let activeSession = session
         let activeDecoder = decoder
-        let listener = ProgressForwarder { [weak self] prog in
+        let vmRef = WeakViewModelBox(self)
+        let listener = ProgressForwarder { prog in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.isSyncing else { return }
+                    guard let vm = vmRef.value, vm.isSyncing else { return }
                     let label: String
                     switch prog.phase {
                     case .ingesting: label = "Decoding & Fingerprinting"
@@ -486,18 +497,18 @@ public final class SyncWorkspaceViewModel {
                     case .solving: label = "Solving Global Timeline"
                     case .complete: label = "Complete"
                     }
-                    self.activeSyncPhaseLabel = label
-                    self.activeSyncCompleted = prog.completed
-                    self.activeSyncTotal = prog.total
-                    self.progressFraction = prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0
-                    self.updateLiveSyncProgressText()
+                    vm.activeSyncPhaseLabel = label
+                    vm.activeSyncCompleted = prog.completed
+                    vm.activeSyncTotal = prog.total
+                    vm.progressFraction = prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0
+                    vm.updateLiveSyncProgressText()
                 }
             }
         }
 
         // Run synchronously on a dedicated GCD OS thread — NEVER on Swift's cooperative pool —
         // so Rust Rayon workers + AVFoundation track loading can never starve or deadlock.
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let metrics = try activeSession.runSync(decoder: activeDecoder, progress: listener)
                 let newSnapshot = activeSession.snapshot()
@@ -511,32 +522,32 @@ public final class SyncWorkspaceViewModel {
 
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.stopSyncTimer()
-                        self.snapshot = newSnapshot
-                        self.mipmaps = finalMipmaps
-                        self.lastMetrics = metrics
-                        self.isSyncing = false
-                        self.progressFraction = 1.0
-                        self.undoStack.removeAll()
-                        self.redoStack.removeAll()
+                        guard let vm = vmRef.value else { return }
+                        vm.stopSyncTimer()
+                        vm.snapshot = newSnapshot
+                        vm.mipmaps = finalMipmaps
+                        vm.lastMetrics = metrics
+                        vm.isSyncing = false
+                        vm.progressFraction = 1.0
+                        vm.undoStack.removeAll()
+                        vm.redoStack.removeAll()
 
                         let totalStr = Self.formatDurationMs(metrics.totalMs)
                         let decodeStr = Self.formatDurationMs(metrics.ingestMs)
                         let matchMs = metrics.indexMs + metrics.fineAlignMs + metrics.rescueMs
                         let matchStr = Self.formatDurationMs(matchMs)
                         let cacheNote = metrics.cacheHits > 0 ? " • \(metrics.cacheHits) cached" : ""
-                        self.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(totalStr) (decode \(decodeStr), match \(matchStr)\(cacheNote))"
+                        vm.progressText = "Synced \(metrics.syncedClips) clips across \(metrics.islandsFound) group(s) in \(totalStr) (decode \(decodeStr), match \(matchStr)\(cacheNote))"
 
                         if metrics.driftWarnings > 0 {
-                            let suffix = self.applyDriftCorrectionOnExport
+                            let suffix = vm.applyDriftCorrectionOnExport
                                 ? " (auto-conformed on export)"
                                 : ""
-                            self.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift\(suffix)."
+                            vm.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift\(suffix)."
                         } else if metrics.unmatchedClips > 0 {
-                            self.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
+                            vm.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) placed at track tails."
                         } else {
-                            self.statusBanner = nil
+                            vm.statusBanner = nil
                         }
                     }
                 }
@@ -544,10 +555,10 @@ public final class SyncWorkspaceViewModel {
                 let message = error.localizedDescription
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.stopSyncTimer()
-                        self.isSyncing = false
-                        self.progressText = "Sync stopped: \(message)"
+                        guard let vm = vmRef.value else { return }
+                        vm.stopSyncTimer()
+                        vm.isSyncing = false
+                        vm.progressText = "Sync stopped: \(message)"
                     }
                 }
             }

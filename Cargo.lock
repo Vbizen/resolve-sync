@@ -1061,6 +1061,7 @@ dependencies = [
 name = "sync-ffi"
 version = "0.1.0"
 dependencies = [
+ "rayon",
  "sync-cache",
  "sync-engine",
  "sync-interchange",
