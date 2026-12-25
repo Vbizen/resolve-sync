@@ -11,7 +11,6 @@ use sync_interchange::{
     has_amwa_aaf_sdk, parse_resolve_timeline_xml, validate_aaf_plan_native, AafExportOptions,
     FcpXmlExportOptions, FcpXmlTimelineMode, XmemlExportOptions,
 };
-use sync_license::{EntitlementState, LicenseEdition, LicenseStore};
 use sync_model::{
     Clip, DriftWarning, FrameRate, MediaMetadata, Project, RationalTime, SyncConfidence,
     SyncIsland, SyncStatus, Track, TrackId, TrackKind,
@@ -1075,124 +1074,6 @@ fn open_opt_cache(cache_dir: Option<String>) -> Result<Option<DiskCache>, FfiErr
             message: e.to_string(),
         }),
         None => Ok(None),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiLicenseEdition {
-    PerpetualV1,
-    StudioPro,
-}
-
-impl From<LicenseEdition> for FfiLicenseEdition {
-    fn from(e: LicenseEdition) -> Self {
-        match e {
-            LicenseEdition::PerpetualV1 => FfiLicenseEdition::PerpetualV1,
-            LicenseEdition::StudioPro => FfiLicenseEdition::StudioPro,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum FfiEntitlementState {
-    Licensed {
-        license_id: String,
-        customer_name: String,
-        customer_email: String,
-        edition: FfiLicenseEdition,
-    },
-    TrialActive {
-        days_remaining: u32,
-        trial_ends_unix: i64,
-    },
-    TrialExpired {
-        expired_at_unix: i64,
-        clock_tampered: bool,
-    },
-}
-
-impl From<EntitlementState> for FfiEntitlementState {
-    fn from(st: EntitlementState) -> Self {
-        match st {
-            EntitlementState::Licensed {
-                license_id,
-                customer_name,
-                customer_email,
-                edition,
-            } => FfiEntitlementState::Licensed {
-                license_id,
-                customer_name,
-                customer_email,
-                edition: edition.into(),
-            },
-            EntitlementState::TrialActive {
-                days_remaining,
-                trial_ends_unix,
-            } => FfiEntitlementState::TrialActive {
-                days_remaining,
-                trial_ends_unix,
-            },
-            EntitlementState::TrialExpired {
-                expired_at_unix,
-                clock_tampered,
-            } => FfiEntitlementState::TrialExpired {
-                expired_at_unix,
-                clock_tampered,
-            },
-        }
-    }
-}
-
-/// Offline Ed25519 license & 14-day trial manager exposed to macOS Swift UI.
-#[derive(uniffi::Object)]
-pub struct LicenseManager {
-    store: LicenseStore,
-}
-
-#[uniffi::export]
-impl LicenseManager {
-    #[uniffi::constructor]
-    pub fn open_default(state_path: String) -> Result<Arc<Self>, FfiError> {
-        let store = LicenseStore::with_default_vendor_key(state_path).map_err(|e| FfiError::Io {
-            message: e.to_string(),
-        })?;
-        Ok(Arc::new(Self { store }))
-    }
-
-    pub fn evaluate(&self) -> Result<FfiEntitlementState, FfiError> {
-        self.store
-            .evaluate_now()
-            .map(Into::into)
-            .map_err(|e| FfiError::Io {
-                message: e.to_string(),
-            })
-    }
-
-    pub fn can_export(&self) -> Result<bool, FfiError> {
-        self.store
-            .evaluate_now()
-            .map(|st| st.can_export())
-            .map_err(|e| FfiError::Io {
-                message: e.to_string(),
-            })
-    }
-
-    pub fn activate_key(&self, key: String) -> Result<FfiEntitlementState, FfiError> {
-        self.store
-            .activate_key(&key)
-            .map(Into::into)
-            .map_err(|e| FfiError::InvalidArgument {
-                message: e.to_string(),
-            })
-    }
-
-    pub fn deactivate(&self) -> Result<FfiEntitlementState, FfiError> {
-        self.store
-            .deactivate()
-            .map(Into::into)
-            .map_err(|e| FfiError::Io {
-                message: e.to_string(),
-            })
     }
 }
 

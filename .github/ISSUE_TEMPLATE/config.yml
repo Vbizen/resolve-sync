@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: ⬇️ Download Latest macOS Release
+    url: https://github.com/Vbizen/resolve-sync/releases/latest
+    about: Grab the latest Universal macOS build before reporting a bug.
+  - name: 💬 Community Discussions & Workflow Tips
+    url: https://github.com/Vbizen/resolve-sync/discussions
+    about: Ask questions, share multicam workflows, or suggest camera formats.

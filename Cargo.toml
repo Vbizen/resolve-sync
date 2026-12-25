@@ -7,7 +7,6 @@ members = [
     "crates/sync-solver",
     "crates/sync-engine",
     "crates/sync-interchange",
-    "crates/sync-license",
     "crates/sync-ffi",
     "crates/sync-cli",
     "crates/sync-bench",
@@ -20,10 +19,8 @@ license = "GPL-3.0-only"
 repository = "https://github.com/Vbizen/resolve-sync"
 
 [workspace.dependencies]
-base64 = "0.22"
 blake3 = "1.5"
 clap = { version = "4.5", features = ["derive"] }
-ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 hound = "3.5"
 quick-xml = "0.37"
 rand = "0.8"
@@ -40,4 +37,3 @@ sync-dsp = { path = "crates/sync-dsp" }
 sync-solver = { path = "crates/sync-solver" }
 sync-engine = { path = "crates/sync-engine" }
 sync-interchange = { path = "crates/sync-interchange" }
-sync-license = { path = "crates/sync-license" }
