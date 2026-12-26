@@ -182,16 +182,22 @@ pub struct FfiMediaMetadata {
 
 impl From<FfiMediaMetadata> for MediaMetadata {
     fn from(m: FfiMediaMetadata) -> Self {
+        let frame_rate: Option<FrameRate> = m.frame_rate.map(Into::into);
+        let start_timecode = m.start_timecode_seconds.map(|s| {
+            if let Some(fps) = frame_rate {
+                RationalTime::snap_to_frame(s, fps)
+            } else {
+                RationalTime::from_seconds_quantized(s, m.sample_rate.max(48_000) as i64)
+            }
+        });
         Self {
             path: PathBuf::from(m.path),
             file_size: m.file_size,
             sample_rate: m.sample_rate,
             channels: m.channels,
             duration_seconds: m.duration_seconds,
-            frame_rate: m.frame_rate.map(Into::into),
-            start_timecode: m
-                .start_timecode_seconds
-                .map(|s| RationalTime::from_seconds_quantized(s, 48_000)),
+            frame_rate,
+            start_timecode,
             creation_timestamp_unix: m.creation_timestamp_unix,
         }
     }
@@ -658,7 +664,16 @@ impl SyncSession {
             if let Some(&u_idx) = path_to_unique.get(p) {
                 if let Some((ref meta, ref hash)) = probed[u_idx] {
                     if let Some(clip) = guard.clips.get_mut(idx) {
-                        clip.media = meta.clone();
+                        let prev_tc = clip.media.start_timecode;
+                        let prev_fps = clip.media.frame_rate;
+                        let mut merged = meta.clone();
+                        if merged.start_timecode.is_none() {
+                            merged.start_timecode = prev_tc;
+                        }
+                        if merged.frame_rate.is_none() {
+                            merged.frame_rate = prev_fps;
+                        }
+                        clip.media = merged;
                         clip.content_hash = hash.clone();
                         refreshed += 1;
                     }
@@ -794,7 +809,7 @@ impl SyncSession {
         Ok(())
     }
 
-    /// Export a Syncaila-style Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+    /// Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
     pub fn export_xmeml_to_file(
         &self,
         out_path: String,
@@ -904,6 +919,18 @@ impl SyncSession {
     pub fn set_sync_mode(&self, mode: FfiSyncMode) {
         let mut guard = self.project.lock().unwrap();
         guard.config.sync_mode = mode.into();
+    }
+
+    /// Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
+    pub fn layout_tracks_chronologically(&self, gap_seconds: f64) {
+        let mut guard = self.project.lock().unwrap();
+        guard.layout_tracks_chronologically(gap_seconds);
+    }
+
+    /// Reset all clips back to `Pending` pre-sync state while preserving tracks and imported media.
+    pub fn reset_sync(&self) {
+        let mut guard = self.project.lock().unwrap();
+        guard.reset_sync();
     }
 
     pub fn rename_track(&self, track_id: u32, new_name: String) -> Result<(), FfiError> {

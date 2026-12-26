@@ -837,6 +837,19 @@ fn write_xmeml_file_ref(
     write_text_el(writer, "pathurl", &uri)?;
     write_rate(writer, timebase, is_ntsc)?;
     write_text_el(writer, "duration", &dur_frames.to_string())?;
+    if let Some(tc) = clip.media.start_timecode {
+        let clip_fps = clip
+            .media
+            .frame_rate
+            .unwrap_or_else(|| xmeml_rate_to_fps(timebase, is_ntsc));
+        let (tc_tb, tc_ntsc) = fps_to_xmeml_rate(clip_fps);
+        let tc_frames = (tc.to_seconds() * clip_fps.as_f64()).round().max(0.0) as i64;
+        writer.write_event(Event::Start(BytesStart::new("timecode")))?;
+        write_rate(writer, tc_tb, tc_ntsc)?;
+        write_text_el(writer, "frame", &tc_frames.to_string())?;
+        write_text_el(writer, "displayformat", "NDF")?;
+        writer.write_event(Event::End(BytesEnd::new("timecode")))?;
+    }
 
     writer.write_event(Event::Start(BytesStart::new("media")))?;
     if has_video {

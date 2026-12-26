@@ -684,7 +684,7 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func exportLinkedAafToFile(outPath: String, includeVideo: Bool) throws 
     
     /**
-     * Export a Syncaila-style Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+     * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
      */
     func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool) throws 
     
@@ -693,6 +693,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func getUiStateJson()  -> String?
     
     func hasAmwaAafSdk()  -> Bool
+    
+    /**
+     * Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
+     */
+    func layoutTracksChronologically(gapSeconds: Double) 
     
     /**
      * Load cached mono PCM audio for instant zero-latency camera scratch playback in the macOS app.
@@ -715,6 +720,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func relinkMediaFolder(folderPath: String) throws  -> UInt32
     
     func renameTrack(trackId: UInt32, newName: String) throws 
+    
+    /**
+     * Reset all clips back to `Pending` pre-sync state while preserving tracks and imported media.
+     */
+    func resetSync() 
     
     func restoreProjectJson(json: String) throws 
     
@@ -918,7 +928,7 @@ open func exportLinkedAafToFile(outPath: String, includeVideo: Bool)throws   {tr
 }
     
     /**
-     * Export a Syncaila-style Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+     * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
      */
 open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -957,6 +967,18 @@ open func hasAmwaAafSdk() -> Bool  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
+     */
+open func layoutTracksChronologically(gapSeconds: Double)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_layout_tracks_chronologically(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(gapSeconds),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -1025,6 +1047,17 @@ open func renameTrack(trackId: UInt32, newName: String)throws   {try rustCallWit
             self.uniffiCloneHandle(),
         FfiConverterUInt32.lower(trackId),
         FfiConverterString.lower(newName),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * Reset all clips back to `Pending` pre-sync state while preserving tracks and imported media.
+     */
+open func resetSync()  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_reset_sync(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -3453,7 +3486,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_linked_aaf_to_file() != 26464) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 57393) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 19204) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_get_sync_mode() != 43946) {
@@ -3463,6 +3496,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_has_amwa_aaf_sdk() != 65) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_layout_tracks_chronologically() != 65336) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_load_cached_pcm() != 59775) {
@@ -3481,6 +3517,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_rename_track() != 16930) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_reset_sync() != 46602) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_restore_project_json() != 37813) {

@@ -1,5 +1,4 @@
 import AppKit
-import AVKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -15,7 +14,7 @@ struct ResolveSyncApp: App {
     var body: some Scene {
         WindowGroup {
             MainWorkspaceView(vm: vm)
-                .frame(minWidth: 1120, minHeight: 720)
+                .frame(minWidth: 1020, minHeight: 560)
                 .navigationTitle(vm.windowTitle)
                 .onAppear {
                     vm.refreshResolveStatus()
@@ -45,9 +44,24 @@ struct ResolveSyncApp: App {
                     }
                 }
             }
-            CommandGroup(after: .newItem) {
+            CommandGroup(replacing: .newItem) {
+                Button("New Project") {
+                    handleCloseOrNewProject(vm: vm)
+                }
+                .keyboardShortcut("n", modifiers: [.command])
+
+                Button("Close Project") {
+                    handleCloseOrNewProject(vm: vm)
+                }
+                .keyboardShortcut("w", modifiers: [.command])
+                .disabled(vm.snapshot.clips.isEmpty && vm.currentProjectURL == nil)
+
+                Divider()
+
                 Button("Open Project (.syncproj)...") {
-                    presentOpenProjectPanel(vm: vm)
+                    if vm.confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: { handleQuickSaveWithResult(vm: vm) }) {
+                        presentOpenProjectPanel(vm: vm)
+                    }
                 }
                 .keyboardShortcut("o", modifiers: [.command])
 
@@ -57,7 +71,9 @@ struct ResolveSyncApp: App {
                     } else {
                         ForEach(vm.recentProjectURLs, id: \.path) { url in
                             Button(url.lastPathComponent) {
-                                vm.handleOpenedURL(url)
+                                if vm.confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: { handleQuickSaveWithResult(vm: vm) }) {
+                                    vm.handleOpenedURL(url)
+                                }
                             }
                         }
                         Divider()
@@ -84,36 +100,35 @@ struct ResolveSyncApp: App {
 
                 Divider()
 
-                Button("Import Resolve XML / FCPXML...") {
-                    presentImportResolveXmlPanel(vm: vm)
-                }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
-
                 Button("Import Camera / Audio Folders...") {
                     presentImportPanel(vm: vm)
                 }
                 .keyboardShortcut("i", modifiers: [.command])
 
+                Button("Import Resolve XML / FCPXML...") {
+                    presentImportResolveXmlPanel(vm: vm)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
+
                 Button("Load Sample Wedding Shoot") {
-                    vm.loadSampleWeddingShoot()
+                    if vm.confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: { handleQuickSaveWithResult(vm: vm) }) {
+                        vm.loadSampleWeddingShoot()
+                    }
                 }
 
                 Divider()
 
-                Button("Export FCP7 XML (Resolve / Syncaila .xml)...") {
-                    presentExportXmemlPanel(vm: vm)
+                Button("Export FCPXML v1.9 (DaVinci Resolve .fcpxml)...") {
+                    presentExportFcpxmlPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command])
+                .disabled(vm.snapshot.clips.isEmpty)
 
-                Button("Export Native Multicam Clip (FCPXML)...") {
-                    presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
-                }
-                .keyboardShortcut("e", modifiers: [.command, .option])
-
-                Button("Export Linked-Media AAF...") {
+                Button("Export Linked-Media AAF (.aaf)...") {
                     presentExportAafPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(vm.snapshot.clips.isEmpty)
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { vm.undo() }
@@ -133,6 +148,9 @@ struct ResolveSyncApp: App {
                 Button("Sync All Clips") { vm.runSync() }
                     .keyboardShortcut("r", modifiers: [.command])
                     .disabled(vm.isSyncing || vm.snapshot.clips.isEmpty)
+
+                Button("Reset Sync") { vm.resetSync() }
+                    .disabled(vm.isSyncing || !vm.hasCompletedSync)
 
                 Toggle("Deep Bad-Audio Rescue Mode", isOn: Binding(
                     get: { vm.syncMode == .deepBadAudio },
@@ -187,6 +205,7 @@ struct MainWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
     @State private var keyMonitor: Any?
     @State private var showHeightPopover: Bool = false
+    @State private var isDropTargeted: Bool = false
 
     var body: some View {
         let layout = vm.timelineLayoutResult
@@ -198,82 +217,100 @@ struct MainWorkspaceView: View {
             }
             Divider()
 
-            VSplitView {
-                // Zone 1: Full-width DaVinci Resolve-style Multicam Viewer (1x1 / 2x2 / 3x3 / 4x4)
-                multicamViewerStage
-                    .frame(minHeight: 190, idealHeight: 280)
+            // Full-window pure-sync workspace: Unified Transport + Track Headers + Metal Waveform Timeline
+            VStack(spacing: 0) {
+                unifiedTimelineToolbar
+                Divider()
 
-                // Zone 2 + 3: Unified Timeline Transport Bar + Track Headers + Metal Timeline Canvas
-                VStack(spacing: 0) {
-                    unifiedTimelineToolbar
+                HStack(spacing: 0) {
+                    trackHeaderColumn(rows: layout.rows, dividerY: layout.dividerY)
+                        .frame(width: 236)
+
                     Divider()
 
-                    HStack(spacing: 0) {
-                        trackHeaderColumn(rows: layout.rows, dividerY: layout.dividerY)
-                            .frame(width: 248)
+                    ZStack {
+                        WaveformTimelineView(
+                            snapshot: vm.snapshot,
+                            rows: layout.rows,
+                            dividerY: layout.dividerY,
+                            totalContentHeight: layout.totalContentHeight,
+                            mipmaps: vm.mipmaps,
+                            dimmedTrackIds: vm.dimmedTrackIds,
+                            offlineClipIds: vm.offlineClipIds,
+                            playheadSeconds: vm.playheadSeconds,
+                            isPlaying: vm.isPlaying,
+                            followPlayhead: vm.followPlayhead,
+                            snapToFrames: vm.snapToFrames,
+                            frameDurationSeconds: vm.frameDurationSeconds,
+                            pixelsPerSecond: vm.pixelsPerSecond,
+                            minPixelsPerSecond: vm.minPixelsPerSecond,
+                            maxPixelsPerSecond: vm.maxPixelsPerSecond,
+                            selectedClipIds: vm.selectedClipIds,
+                            scrollToRequest: vm.scrollToRequest,
+                            externalVerticalScrollY: vm.externalVerticalScrollY,
+                            onScrub: { vm.scrub(to: $0) },
+                            onSelectionChange: { ids, primary in
+                                vm.updateSelection(clipIds: ids, primary: primary)
+                            },
+                            onDragClips: { vm.moveClips($0) },
+                            onCommitClipsDrag: { vm.commitClipsDrag($0) },
+                            onZoomChange: { vm.setZoom($0) },
+                            onVerticalScrollChange: { y in
+                                vm.timelineVerticalScrollY = y
+                                vm.externalVerticalScrollY = nil
+                            },
+                            onViewportWidthChange: { w in
+                                vm.timelineViewportWidth = w
+                            },
+                            onClipContextAction: { action in
+                                vm.handleClipContextAction(action) { clip in
+                                    presentConformWavPanel(vm: vm, clip: clip)
+                                }
+                            },
+                            onZoomToFit: { vm.zoomToFitTimeline() }
+                        )
 
-                        Divider()
+                        if vm.snapshot.clips.isEmpty {
+                            emptyOnboardingOverlay
+                        }
 
-                        ZStack {
-                            WaveformTimelineView(
-                                snapshot: vm.snapshot,
-                                rows: layout.rows,
-                                dividerY: layout.dividerY,
-                                totalContentHeight: layout.totalContentHeight,
-                                mipmaps: vm.mipmaps,
-                                dimmedTrackIds: vm.dimmedTrackIds,
-                                offlineClipIds: vm.offlineClipIds,
-                                playheadSeconds: vm.playheadSeconds,
-                                isPlaying: vm.isPlaying,
-                                followPlayhead: vm.followPlayhead,
-                                snapToFrames: vm.snapToFrames,
-                                frameDurationSeconds: vm.frameDurationSeconds,
-                                pixelsPerSecond: vm.pixelsPerSecond,
-                                selectedClipIds: vm.selectedClipIds,
-                                scrollToRequest: vm.scrollToRequest,
-                                externalVerticalScrollY: vm.externalVerticalScrollY,
-                                onScrub: { vm.scrub(to: $0) },
-                                onSelectionChange: { ids, primary in
-                                    vm.updateSelection(clipIds: ids, primary: primary)
-                                },
-                                onDragClips: { vm.moveClips($0) },
-                                onCommitClipsDrag: { vm.commitClipsDrag($0) },
-                                onZoomChange: { vm.pixelsPerSecond = $0 },
-                                onVerticalScrollChange: { y in
-                                    vm.timelineVerticalScrollY = y
-                                    vm.externalVerticalScrollY = nil
-                                },
-                                onViewportWidthChange: { w in
-                                    vm.timelineViewportWidth = w
-                                },
-                                onClipContextAction: { action in
-                                    vm.handleClipContextAction(action) { clip in
-                                        presentConformWavPanel(vm: vm, clip: clip)
+                        if isDropTargeted {
+                            RoundedRectangle(cornerRadius: 10)
+                                .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
+                                .background(Color.accentColor.opacity(0.08))
+                                .padding(8)
+                                .overlay {
+                                    VStack(spacing: 6) {
+                                        Image(systemName: "folder.badge.plus")
+                                            .font(.title)
+                                            .foregroundStyle(Color.accentColor)
+                                        Text("Drop Camera / Audio Folders or Resolve XML")
+                                            .font(.headline)
+                                        Text("Each folder automatically becomes its own track")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
                                     }
-                                },
-                                onZoomToFit: { vm.zoomToFitTimeline() }
-                            )
-
-                            if vm.snapshot.clips.isEmpty {
-                                emptyOnboardingOverlay
-                            }
-                        }
-                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
-                            handleDrop(providers: providers)
-                        }
-
-                        if vm.showInspector {
-                            Divider()
-                            collapsibleInspectorPanel
-                                .frame(width: 270)
-                        } else if vm.showUnmatchedDrawer && !vm.unmatchedClips.isEmpty {
-                            Divider()
-                            unmatchedDrawer
-                                .frame(width: 250)
+                                    .padding(16)
+                                    .background(.ultraThinMaterial)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                                .allowsHitTesting(false)
                         }
                     }
+                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                        handleDrop(providers: providers)
+                    }
+
+                    if vm.showInspector {
+                        Divider()
+                        collapsibleInspectorPanel
+                            .frame(width: 270)
+                    } else if vm.showUnmatchedDrawer && !vm.unmatchedClips.isEmpty {
+                        Divider()
+                        unmatchedDrawer
+                            .frame(width: 250)
+                    }
                 }
-                .frame(minHeight: 260)
             }
 
             Divider()
@@ -365,7 +402,7 @@ struct MainWorkspaceView: View {
         }
     }
 
-    // MARK: - Minimal Top Bar (Resolve Clean 5-Item Header)
+    // MARK: - Minimal Top Bar (Import → Sync / Reset → Export)
 
     private var minimalTopBar: some View {
         HStack(spacing: 10) {
@@ -381,23 +418,34 @@ struct MainWorkspaceView: View {
                         .frame(width: 6, height: 6)
                         .help("Unsaved changes (⌘S to save)")
                 }
+                if !vm.snapshot.clips.isEmpty || vm.currentProjectURL != nil {
+                    Button(action: { handleCloseOrNewProject(vm: vm) }) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Close Project / Start New Shoot (⌘W)")
+                }
             }
 
             Divider().frame(height: 16)
 
             Menu {
-                Button("Resolve XML / FCPXML... (⇧⌘I)") {
-                    presentImportResolveXmlPanel(vm: vm)
-                }
                 Button("Camera & Audio Folders... (⌘I)") {
                     presentImportPanel(vm: vm)
+                }
+                Button("Resolve XML / FCPXML... (⇧⌘I)") {
+                    presentImportResolveXmlPanel(vm: vm)
                 }
                 Button("Pull Timeline from Resolve Studio") {
                     vm.pullFromResolveStudio()
                 }
                 Divider()
                 Button("Load Sample Wedding Shoot") {
-                    vm.loadSampleWeddingShoot()
+                    if vm.confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: { handleQuickSaveWithResult(vm: vm) }) {
+                        vm.loadSampleWeddingShoot()
+                    }
                 }
             } label: {
                 Label("Import", systemImage: "square.and.arrow.down")
@@ -422,7 +470,7 @@ struct MainWorkspaceView: View {
                     .lineLimit(1)
             } else {
                 Button(action: { vm.runSync() }) {
-                    Label("Sync", systemImage: "waveform.path.ecg")
+                    Label(vm.hasCompletedSync ? "Re-Sync" : "Sync", systemImage: "waveform.path.ecg")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
@@ -437,16 +485,22 @@ struct MainWorkspaceView: View {
                 .controlSize(.small)
                 .frame(width: 148)
                 .help("Normal: fast sample-accurate sync. Bad Audio: speech-window AGC + 4-band zero-phase rescue for heavy reverb, wind, or distant camera mics.")
+
+                if vm.hasCompletedSync {
+                    Button(action: { vm.resetSync() }) {
+                        Label("Reset Sync", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Revert clips back to pre-sync order so you can change mode and re-sync cleanly")
+                }
             }
 
             Spacer()
 
             Menu {
-                Button("Export FCP7 XML (Resolve / Syncaila .xml)...") {
-                    presentExportXmemlPanel(vm: vm)
-                }
-                Button("Export Native Multicam Clip (FCPXML v1.10)...") {
-                    presentExportFcpxmlPanel(vm: vm, mode: .nativeMulticam)
+                Button("Export FCPXML v1.9 (DaVinci Resolve .fcpxml)...") {
+                    presentExportFcpxmlPanel(vm: vm)
                 }
                 Button("Export Linked-Media AAF (.aaf)...") {
                     presentExportAafPanel(vm: vm)
@@ -461,7 +515,6 @@ struct MainWorkspaceView: View {
                     set: { _ in vm.toggleAllCameraScratchMuteOnExport() }
                 ))
                 Toggle("Auto-Correct Clock Drift on Export", isOn: $vm.applyDriftCorrectionOnExport)
-                Toggle("Push as Native Multicam Clip", isOn: $vm.pushAsMulticamClip)
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
@@ -503,202 +556,11 @@ struct MainWorkspaceView: View {
         .background(Color.orange.opacity(0.16))
     }
 
-    // MARK: - Zone 1: Full-Width Multicam Viewer (1x1 / 2x2 / 3x3 / 4x4)
-
-    private var multicamViewerStage: some View {
-        VStack(spacing: 0) {
-            // Compact Resolve viewer header
-            HStack(spacing: 10) {
-                Picker("Grid", selection: Binding(
-                    get: { vm.videoController.gridMode },
-                    set: { vm.setGridMode($0) }
-                )) {
-                    ForEach(MulticamGridMode.allCases, id: \.self) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 170)
-
-                if vm.videoController.totalPages > 1 {
-                    HStack(spacing: 4) {
-                        Button(action: {
-                            vm.videoController.previousPage()
-                            vm.syncVideoPreview()
-                        }) {
-                            Image(systemName: "chevron.left")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-
-                        Text("\(vm.videoController.currentPage + 1)/\(vm.videoController.totalPages)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-
-                        Button(action: {
-                            vm.videoController.nextPage()
-                            vm.syncVideoPreview()
-                        }) {
-                            Image(systemName: "chevron.right")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                    }
-                }
-
-                Spacer()
-
-                if vm.videoController.activeCameraCount > 0 {
-                    Text("Click tile to solo audio • Double-click for 1×1")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Color(nsColor: NSColor(calibratedWhite: 0.085, alpha: 1.0)))
-
-            GeometryReader { geo in
-                let slots = vm.videoController.visibleSlots
-                if slots.isEmpty {
-                    ZStack {
-                        Color.black
-                        VStack(spacing: 6) {
-                            Image(systemName: "video.slash")
-                                .font(.title2)
-                                .foregroundStyle(.secondary)
-                            Text(vm.snapshot.tracks.contains(where: { $0.kind == .camera })
-                                 ? "All camera tracks have Video disabled (👁)"
-                                 : "Multicam Viewer — import footage to preview")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } else {
-                    let cols = vm.videoController.gridMode.columns
-                    let rowsCount = max(1, min(cols, (slots.count + cols - 1) / cols))
-                    let spacing: CGFloat = cols == 1 ? 0 : 4
-                    let tileW = max(80, (geo.size.width - CGFloat(cols + 1) * spacing) / CGFloat(cols))
-                    let tileH = max(60, (geo.size.height - CGFloat(rowsCount + 1) * spacing) / CGFloat(rowsCount))
-
-                    VStack(spacing: spacing) {
-                        ForEach(0..<rowsCount, id: \.self) { r in
-                            HStack(spacing: spacing) {
-                                ForEach(0..<cols, id: \.self) { c in
-                                    let idx = r * cols + c
-                                    if idx < slots.count {
-                                        multicamTileView(slot: slots[idx])
-                                            .frame(width: tileW, height: tileH)
-                                    } else {
-                                        Color(nsColor: NSColor(calibratedWhite: 0.04, alpha: 1.0))
-                                            .frame(width: tileW, height: tileH)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.black)
-                }
-            }
-        }
-        .background(Color.black)
-    }
-
-    private func multicamTileView(slot: LipSyncVideoController.TileSlot) -> some View {
-        let tid = slot.trackId
-        let isSoloed = tid.map { vm.audioEngine.isTrackSoloed($0) } ?? false
-        let isSelected = slot.activeClip.map { vm.selectedClipIds.contains($0.id) } ?? false
-        let borderColor: Color = isSoloed ? .yellow : (isSelected ? .red : Color.white.opacity(0.14))
-
-        return ZStack(alignment: .topLeading) {
-            CleanVideoLayerView(player: slot.player)
-
-            if slot.activeClip == nil {
-                Color.black.opacity(0.65)
-                Text("No clip at playhead")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if slot.isPreparingPreviewProxy {
-                Color.black.opacity(0.75)
-                VStack(spacing: 6) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Preparing hardware preview…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if slot.unsupportedPreviewCodec {
-                Color.black.opacity(0.75)
-                VStack(spacing: 4) {
-                    Image(systemName: "film")
-                        .foregroundStyle(.secondary)
-                    Text("Install ffmpeg for MXF/MKV preview • Audio synced")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 8)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-
-            // DaVinci Resolve angle overlay label
-            HStack(spacing: 5) {
-                Text(slot.trackBadge)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Color.blue.opacity(0.85))
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
-
-                Text(slot.trackName)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .lineLimit(1)
-
-                if let clip = slot.activeClip {
-                    Circle()
-                        .fill(Color(nsColor: TimelineLayout.statusStripeNSColor(for: clip)))
-                        .frame(width: 6, height: 6)
-                }
-
-                if isSoloed {
-                    Text("SOLO")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Color.yellow)
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                }
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .background(Color.black.opacity(0.62))
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            .padding(6)
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 3)
-                .stroke(borderColor, lineWidth: isSoloed || isSelected ? 2 : 1)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            if let tid = tid { vm.handleMulticamTileDoubleClick(trackId: tid) }
-        }
-        .onTapGesture(count: 1) {
-            if let tid = tid { vm.handleMulticamTileClick(trackId: tid) }
-        }
-    }
-
-    // MARK: - Zone 2: Unified DaVinci Resolve Timeline Transport, Meter, Height & Zoom Bar
+    // MARK: - Unified DaVinci Resolve Timeline Transport, Auto-FPS, Meter, Height & Zoom Bar
 
     private var unifiedTimelineToolbar: some View {
         HStack(spacing: 10) {
-            // Left: Timecode, FPS pill, Sync Groups, Unmatched pill
+            // Left: Timecode, Auto-FPS menu, Sync Groups, Unmatched pill
             Text(vm.formattedPlayheadTimecode)
                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
                 .foregroundStyle(vm.isPlaying ? Color(red: 0.98, green: 0.35, blue: 0.30) : .primary)
@@ -707,17 +569,55 @@ struct MainWorkspaceView: View {
                 .background(Color(nsColor: NSColor(calibratedWhite: 0.08, alpha: 1.0)))
                 .clipShape(RoundedRectangle(cornerRadius: 4))
 
-            Picker("FPS", selection: Binding(
-                get: { vm.snapshot.timelineFps },
-                set: { vm.setTimelineFps($0) }
-            )) {
+            Menu {
+                Button {
+                    vm.autoDetectTimelineFps(force: true)
+                } label: {
+                    if vm.isAutoFps {
+                        Label("Auto-Detect from Clips", systemImage: "checkmark")
+                    } else {
+                        Text("Auto-Detect from Clips")
+                    }
+                }
+                .disabled(vm.detectedClipFrameRates.isEmpty)
+
+                if vm.detectedClipFrameRates.count > 1 {
+                    let list = vm.detectedClipFrameRates.map { SyncWorkspaceViewModel.fpsLabel($0) }.joined(separator: ", ")
+                    Text("Detected in shoot: \(list) fps")
+                        .font(.caption)
+                }
+
+                Divider()
+
                 ForEach(allFrameRates, id: \.0) { fps, label in
-                    Text("\(label) fps").tag(fps)
+                    Button {
+                        vm.setTimelineFps(fps, manualOverride: true)
+                    } label: {
+                        if !vm.isAutoFps && vm.snapshot.timelineFps == fps {
+                            Label("\(label) fps", systemImage: "checkmark")
+                        } else {
+                            Text("\(label) fps")
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("\(SyncWorkspaceViewModel.fpsLabel(vm.snapshot.timelineFps)) fps")
+                        .font(.caption.monospacedDigit())
+                    if vm.isAutoFps && !vm.detectedClipFrameRates.isEmpty {
+                        Text(vm.detectedClipFrameRates.count > 1 ? "AUTO·MIX" : "AUTO")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 3)
+                            .padding(.vertical, 0.5)
+                            .background(Color.green.opacity(0.16))
+                            .clipShape(RoundedRectangle(cornerRadius: 2.5))
+                    }
                 }
             }
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 82)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Export Timeline Frame Rate — auto-detected from your camera clips (click to override)")
 
             if !vm.snapshot.islands.isEmpty {
                 Menu {
@@ -773,7 +673,7 @@ struct MainWorkspaceView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(vm.isPlaying ? .red : .accentColor)
-                .help("Play / Pause (Space • J/K/L Shuttle)")
+                .help("Play / Pause Audio (Space • J/K/L Shuttle)")
 
                 Button(action: { vm.stepFrames(1) }) {
                     Image(systemName: "chevron.right")
@@ -824,7 +724,7 @@ struct MainWorkspaceView: View {
 
             Spacer(minLength: 8)
 
-            // Right: Follow Playhead, Frame Snap, Track Height Popover, Zoom to Fit, Zoom Slider
+            // Right: Follow Playhead, Frame Snap, Track Height Popover, Zoom to Fit, Logarithmic Zoom Slider
             HStack(spacing: 5) {
                 Button(action: { vm.followPlayhead.toggle() }) {
                     Image(systemName: "arrow.right.to.line")
@@ -866,16 +766,19 @@ struct MainWorkspaceView: View {
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
+                .help("Zoom Out (⌘-)")
 
-                Slider(value: $vm.pixelsPerSecond, in: 0.25...220.0)
-                    .frame(width: 86)
+                Slider(value: $vm.normalizedZoom, in: 0.0...1.0)
+                    .frame(width: 96)
                     .controlSize(.mini)
+                    .help("Timeline Zoom (also supports Trackpad Pinch & ⌥/⌘+Scroll)")
 
                 Button(action: { vm.zoomIn() }) {
                     Image(systemName: "plus")
                 }
                 .buttonStyle(.borderless)
                 .controlSize(.small)
+                .help("Zoom In (⌘+)")
             }
         }
         .padding(.horizontal, 10)
@@ -1186,28 +1089,28 @@ struct MainWorkspaceView: View {
             Image(systemName: "waveform.path.ecg.rectangle")
                 .font(.system(size: 38))
                 .foregroundStyle(.secondary)
-            Text("Drop a Resolve XML, `.syncproj` Project, or Camera Folders")
+            Text("Drop Camera & Audio Folders, Resolve XML, or a `.syncproj`")
                 .font(.headline)
-            Text("Sync 4–16 cameras and external audio recorders in seconds, verify in 2×2 / 3×3 / 4×4 multicam preview, and export back to DaVinci Resolve.")
+            Text("Drop each camera or recorder folder onto the timeline — every folder lands on its own track in chronological order with auto-detected FPS. Sync in seconds, verify waveforms & audio, and export XML or AAF to DaVinci Resolve.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 440)
+                .frame(maxWidth: 460)
             HStack(spacing: 10) {
+                Button("Import Camera / Audio Folders...") {
+                    presentImportPanel(vm: vm)
+                }
+                .buttonStyle(.borderedProminent)
+
                 Button("Import Resolve XML...") {
                     presentImportResolveXmlPanel(vm: vm)
-                }
-                .buttonStyle(.bordered)
-
-                Button("Open Project...") {
-                    presentOpenProjectPanel(vm: vm)
                 }
                 .buttonStyle(.bordered)
 
                 Button("Load Sample Shoot") {
                     vm.loadSampleWeddingShoot()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
             }
         }
         .padding(24)
@@ -1264,7 +1167,7 @@ struct MainWorkspaceView: View {
     }
 }
 
-// MARK: - Track Header Row (Resolve Badge, Clip Count Pill, Eye / M / S, Drag-Resize & Context Menu)
+// MARK: - Track Header Row (Resolve Badge, Clip Count Pill, M / S, Drag-Resize & Context Menu)
 
 private struct TrackHeaderRowView: View {
     @Bindable var vm: SyncWorkspaceViewModel
@@ -1273,7 +1176,6 @@ private struct TrackHeaderRowView: View {
 
     var body: some View {
         let track = row.track
-        let isVideoOn = vm.isVideoEnabled(track.id)
         let isMuted = vm.audioEngine.isTrackMuted(track.id)
         let isSoloed = vm.audioEngine.isTrackSoloed(track.id)
         let isDimmed = vm.dimmedTrackIds.contains(track.id)
@@ -1307,20 +1209,8 @@ private struct TrackHeaderRowView: View {
 
                 Spacer(minLength: 2)
 
-                // Preview Controls: Eye (Video) + M (Mute) + S (Solo)
+                // Audio Audition Controls: M (Mute) + S (Solo)
                 HStack(spacing: 3) {
-                    if track.kind == .camera {
-                        Button(action: { vm.toggleVideoEnabled(trackId: track.id) }) {
-                            Image(systemName: isVideoOn ? "eye.fill" : "eye.slash")
-                                .font(.system(size: 10))
-                                .frame(width: 18, height: 18)
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(isVideoOn ? .blue : .gray)
-                        .controlSize(.mini)
-                        .help(isVideoOn ? "Disable Video Track in Preview" : "Enable Video Track in Preview")
-                    }
-
                     Button("M") {
                         vm.toggleTrackMuted(trackId: track.id)
                     }
@@ -1384,11 +1274,6 @@ private struct TrackHeaderRowView: View {
 
             Divider()
 
-            if track.kind == .camera {
-                Button(isVideoOn ? "Disable Video in Preview" : "Enable Video in Preview") {
-                    vm.toggleVideoEnabled(trackId: track.id)
-                }
-            }
             Button(isMuted ? "Unmute Audio" : "Mute Audio") {
                 vm.toggleTrackMuted(trackId: track.id)
             }
@@ -1566,23 +1451,16 @@ private func presentRelinkMediaPanel(vm: SyncWorkspaceViewModel) {
 }
 
 @MainActor
-private func presentExportFcpxmlPanel(vm: SyncWorkspaceViewModel, mode: FfiFcpXmlTimelineMode) {
+private func presentExportFcpxmlPanel(vm: SyncWorkspaceViewModel) {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
-    let suffix = mode == .nativeMulticam ? "_multicam.fcpxml" : "_synced.fcpxml"
-    panel.nameFieldStringValue = "\(vm.snapshot.name)\(suffix)"
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.fcpxml"
     if panel.runModal() == .OK, let url = panel.url {
-        try? vm.exportFcpxml(to: url, mode: mode)
-    }
-}
-
-@MainActor
-private func presentExportXmemlPanel(vm: SyncWorkspaceViewModel) {
-    let panel = NSSavePanel()
-    panel.allowedContentTypes = [.xml]
-    panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.xml"
-    if panel.runModal() == .OK, let url = panel.url {
-        try? vm.exportXmeml(to: url)
+        do {
+            try vm.exportFcpxml(to: url, mode: .stackedTimeline)
+        } catch {
+            vm.reportStatusBanner("FCPXML export failed: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -1612,21 +1490,47 @@ private func presentExportAafPanel(vm: SyncWorkspaceViewModel) {
 }
 
 @MainActor
-private func handleQuickSave(vm: SyncWorkspaceViewModel) {
-    if (try? vm.saveCurrentProjectIfBound()) == true {
+private func handleCloseOrNewProject(vm: SyncWorkspaceViewModel) {
+    guard vm.confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: { handleQuickSaveWithResult(vm: vm) }) else {
         return
     }
-    presentSaveProjectPanel(vm: vm)
+    vm.resetToEmptyProject()
+}
+
+@MainActor
+private func handleQuickSave(vm: SyncWorkspaceViewModel) {
+    _ = handleQuickSaveWithResult(vm: vm)
+}
+
+@MainActor
+@discardableResult
+private func handleQuickSaveWithResult(vm: SyncWorkspaceViewModel) -> Bool {
+    if (try? vm.saveCurrentProjectIfBound()) == true {
+        return true
+    }
+    return presentSaveProjectPanelWithResult(vm: vm)
 }
 
 @MainActor
 private func presentSaveProjectPanel(vm: SyncWorkspaceViewModel) {
+    _ = presentSaveProjectPanelWithResult(vm: vm)
+}
+
+@MainActor
+private func presentSaveProjectPanelWithResult(vm: SyncWorkspaceViewModel) -> Bool {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [.syncproj]
     panel.nameFieldStringValue = "\(vm.snapshot.name).syncproj"
     if panel.runModal() == .OK, let url = panel.url {
-        try? vm.saveProject(to: url)
+        do {
+            try vm.saveProject(to: url)
+            return true
+        } catch {
+            vm.reportStatusBanner("Save failed: \(error.localizedDescription)")
+            return false
+        }
     }
+    return false
 }
 
 @MainActor

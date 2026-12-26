@@ -34,6 +34,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
     public let snapToFrames: Bool
     public let frameDurationSeconds: Double
     public let pixelsPerSecond: CGFloat
+    public let minPixelsPerSecond: CGFloat
+    public let maxPixelsPerSecond: CGFloat
     public let selectedClipIds: Set<UInt32>
     public let scrollToRequest: (id: UUID, seconds: Double)?
     public let externalVerticalScrollY: CGFloat?
@@ -62,6 +64,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
         snapToFrames: Bool,
         frameDurationSeconds: Double,
         pixelsPerSecond: CGFloat,
+        minPixelsPerSecond: CGFloat = 0.002,
+        maxPixelsPerSecond: CGFloat = 260.0,
         selectedClipIds: Set<UInt32>,
         scrollToRequest: (id: UUID, seconds: Double)? = nil,
         externalVerticalScrollY: CGFloat? = nil,
@@ -88,6 +92,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
         self.snapToFrames = snapToFrames
         self.frameDurationSeconds = frameDurationSeconds
         self.pixelsPerSecond = pixelsPerSecond
+        self.minPixelsPerSecond = minPixelsPerSecond
+        self.maxPixelsPerSecond = maxPixelsPerSecond
         self.selectedClipIds = selectedClipIds
         self.scrollToRequest = scrollToRequest
         self.externalVerticalScrollY = externalVerticalScrollY
@@ -124,6 +130,10 @@ public struct WaveformTimelineView: NSViewRepresentable {
     }
 
     private func updateCanvas(_ canvas: TimelineCanvasNSView, in scrollView: NSScrollView) {
+        let prevPps = canvas.lastAppliedPps
+        let prevVisible = scrollView.contentView.bounds
+        let ppsChanged = abs(pixelsPerSecond - prevPps) > 0.0001
+
         canvas.snapshot = snapshot
         canvas.rows = rows
         canvas.dividerY = dividerY
@@ -137,6 +147,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
         canvas.snapToFrames = snapToFrames
         canvas.frameDurationSeconds = frameDurationSeconds
         canvas.pixelsPerSecond = pixelsPerSecond
+        canvas.minPixelsPerSecond = minPixelsPerSecond
+        canvas.maxPixelsPerSecond = maxPixelsPerSecond
         canvas.selectedClipIds = selectedClipIds
         canvas.onScrub = onScrub
         canvas.onSelectionChange = onSelectionChange
@@ -158,26 +170,60 @@ public struct WaveformTimelineView: NSViewRepresentable {
             }
         }
 
+        let maxScrollX = max(0, canvas.frame.width - visWidth)
+        let currentY = scrollView.contentView.bounds.minY
+
         if let req = scrollToRequest, req.id != canvas.lastScrollRequestId {
             canvas.lastScrollRequestId = req.id
-            let targetX = max(0, TimelineLayout.leftPadding + CGFloat(req.seconds) * pixelsPerSecond - 120)
-            scrollView.contentView.scroll(to: NSPoint(x: targetX, y: scrollView.contentView.bounds.minY))
+            canvas.pendingZoomAnchor = nil
+            let rawX: CGFloat = req.seconds <= 0.001
+                ? 0.0
+                : TimelineLayout.leftPadding + CGFloat(req.seconds) * pixelsPerSecond - min(120, visWidth * 0.25)
+            let targetX = max(0, min(maxScrollX, rawX))
+            scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        } else if ppsChanged && prevPps > 0.0001 {
+            // Keep the cursor (on pinch/Option-scroll) or playhead anchored in place while zooming!
+            let anchorSec: Double
+            let screenOffsetX: CGFloat
+            if let anchor = canvas.pendingZoomAnchor {
+                anchorSec = anchor.seconds
+                screenOffsetX = anchor.screenOffsetX
+                canvas.pendingZoomAnchor = nil
+            } else {
+                anchorSec = playheadSeconds
+                let oldPlayheadX = TimelineLayout.leftPadding + CGFloat(playheadSeconds) * prevPps
+                let prevOffset = oldPlayheadX - prevVisible.minX
+                if prevOffset >= 0 && prevOffset <= prevVisible.width {
+                    screenOffsetX = prevOffset
+                } else {
+                    screenOffsetX = visWidth * 0.35
+                }
+            }
+            let newAnchorX = TimelineLayout.leftPadding + CGFloat(anchorSec) * pixelsPerSecond
+            let targetX = max(0, min(maxScrollX, newAnchorX - screenOffsetX))
+            scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         } else if followPlayhead && isPlaying {
             let px = TimelineLayout.leftPadding + CGFloat(playheadSeconds) * pixelsPerSecond
             let vis = scrollView.contentView.bounds
             if px > vis.maxX - 48 || px < vis.minX + 12 {
-                let targetX = max(0, px - vis.width * 0.20)
+                let targetX = max(0, min(maxScrollX, px - vis.width * 0.20))
                 scrollView.contentView.scroll(to: NSPoint(x: targetX, y: vis.minY))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
+        } else if scrollView.contentView.bounds.minX > maxScrollX + 1.0 {
+            scrollView.contentView.scroll(to: NSPoint(x: maxScrollX, y: currentY))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
         }
 
+        canvas.lastAppliedPps = pixelsPerSecond
+
         if let extY = externalVerticalScrollY {
-            let currentY = scrollView.contentView.bounds.minY
+            let curY = scrollView.contentView.bounds.minY
             let maxScrollY = max(0, canvas.frame.height - scrollView.contentView.bounds.height)
             let clampedY = max(0, min(maxScrollY, extY))
-            if abs(clampedY - currentY) > 1.5 {
+            if abs(clampedY - curY) > 1.5 {
                 scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.minX, y: clampedY))
                 scrollView.reflectScrolledClipView(scrollView.contentView)
             }
@@ -216,6 +262,10 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
     var snapToFrames: Bool = true
     var frameDurationSeconds: Double = 1001.0 / 24_000.0
     var pixelsPerSecond: CGFloat = 14.0
+    var minPixelsPerSecond: CGFloat = 0.002
+    var maxPixelsPerSecond: CGFloat = 260.0
+    var lastAppliedPps: CGFloat = 14.0
+    var pendingZoomAnchor: (seconds: Double, screenOffsetX: CGFloat)? = nil
     var selectedClipIds: Set<UInt32> = []
     var lastScrollRequestId: UUID?
     var lastReportedViewportWidth: CGFloat = 0
@@ -353,24 +403,34 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
         let maxEnd = snapshot.clips
             .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
             .max() ?? 60.0
-        let width = max(max(900, viewportSize.width), TimelineLayout.leftPadding + CGFloat(maxEnd + 30.0) * pixelsPerSecond)
+        let contentWidth = TimelineLayout.leftPadding + CGFloat(max(10.0, maxEnd)) * pixelsPerSecond + 44.0
+        let width = max(viewportSize.width, contentWidth)
         let height = max(max(320, viewportSize.height), totalContentHeight)
         if abs(frame.size.width - width) > 0.5 || abs(frame.size.height - height) > 0.5 {
             setFrameSize(NSSize(width: width, height: height))
         }
     }
 
+    private func recordCursorZoomAnchor(for event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let vis = visibleRect
+        let sec = max(0.0, Double(pt.x - TimelineLayout.leftPadding) / Double(max(pixelsPerSecond, 0.0001)))
+        pendingZoomAnchor = (seconds: sec, screenOffsetX: pt.x - vis.minX)
+    }
+
     override func magnify(with event: NSEvent) {
+        recordCursorZoomAnchor(for: event)
         let factor = max(0.5, min(2.0, 1.0 + event.magnification))
-        let nextZoom = max(0.25, min(260.0, pixelsPerSecond * factor))
+        let nextZoom = max(minPixelsPerSecond, min(maxPixelsPerSecond, pixelsPerSecond * factor))
         onZoomChange?(nextZoom)
     }
 
     override func scrollWheel(with event: NSEvent) {
-        if event.modifierFlags.contains(.option) {
+        if event.modifierFlags.contains(.option) || event.modifierFlags.contains(.command) {
+            recordCursorZoomAnchor(for: event)
             let delta = event.scrollingDeltaY
             let factor = max(0.75, min(1.35, 1.0 + delta * 0.015))
-            let nextZoom = max(0.25, min(260.0, pixelsPerSecond * factor))
+            let nextZoom = max(minPixelsPerSecond, min(maxPixelsPerSecond, pixelsPerSecond * factor))
             onZoomChange?(nextZoom)
         } else {
             super.scrollWheel(with: event)
@@ -509,9 +569,9 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
             }
         }
 
-        let targetSec = 95.0 / Double(max(pixelsPerSecond, 0.05))
-        let intervals: [Double] = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
-        let step = intervals.first(where: { $0 >= targetSec }) ?? 3600.0
+        let targetSec = 95.0 / Double(max(pixelsPerSecond, 0.002))
+        let intervals: [Double] = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400]
+        let step = intervals.first(where: { $0 >= targetSec }) ?? 14400.0
 
         let startSec = max(0.0, floor(Double(vis.minX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) / step) * step)
         let endSec = Double(vis.maxX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) + step
@@ -635,7 +695,7 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
         color: NSColor,
         dimmed: Bool
     ) {
-        let samplesPerPixel = Double(mipmaps.sampleRate) / Double(max(pixelsPerSecond, 0.05))
+        let samplesPerPixel = Double(mipmaps.sampleRate) / Double(max(pixelsPerSecond, 0.002))
         let level = mipmaps.levels.last(where: { Double($0.samplesPerBucket) <= samplesPerPixel })
             ?? mipmaps.levels[0]
 

@@ -350,6 +350,48 @@ impl Project {
         true
     }
 
+    /// Lay out every track's clips side-by-side in chronological order (creation timestamp,
+    /// then clip name) with a small visual gap — ideal for PluralEyes-style folder drops and
+    /// pre-sync inspection so clips never pile up on top of each other at 00:00:00.
+    pub fn layout_tracks_chronologically(&mut self, gap_seconds: f64) {
+        let gap = gap_seconds.max(0.0);
+        let mut by_track: std::collections::HashMap<TrackId, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (idx, clip) in self.clips.iter().enumerate() {
+            by_track.entry(clip.track_id).or_default().push(idx);
+        }
+        for indices in by_track.values_mut() {
+            indices.sort_by(|&a, &b| {
+                let ca = &self.clips[a];
+                let cb = &self.clips[b];
+                ca.media
+                    .creation_timestamp_unix
+                    .unwrap_or(i64::MAX)
+                    .cmp(&cb.media.creation_timestamp_unix.unwrap_or(i64::MAX))
+                    .then_with(|| ca.name.cmp(&cb.name))
+                    .then_with(|| ca.id.cmp(&cb.id))
+            });
+            let mut cursor = 0.0f64;
+            for &idx in indices.iter() {
+                self.clips[idx].timeline_offset_seconds = cursor;
+                cursor += self.clips[idx].media.duration_seconds.max(0.1) + gap;
+            }
+        }
+    }
+
+    /// Revert a completed sync back to pre-sync `Pending` state while keeping all imported
+    /// tracks and clips intact so the editor can change sync mode or re-sync cleanly.
+    pub fn reset_sync(&mut self) {
+        self.islands.clear();
+        for clip in &mut self.clips {
+            clip.status = SyncStatus::Pending;
+            clip.island_id = None;
+            clip.locked = false;
+            clip.drift_warning = None;
+        }
+        self.layout_tracks_chronologically(0.5);
+    }
+
     pub fn save_to_file(&self, path: &Path) -> Result<(), ModelError> {
         let json = serde_json::to_string_pretty(self)?;
         std::fs::write(path, json)?;
@@ -452,5 +494,45 @@ mod tests {
         let json = serde_json::to_string(&p).unwrap();
         let back: Project = serde_json::from_str(&json).unwrap();
         assert_eq!(back.ui_state_json.as_deref(), Some("{\"grid\":\"2x2\"}"));
+    }
+
+    #[test]
+    fn layout_and_reset_sync_restore_chronological_pending_state() {
+        let mut p = Project::new("PluralEyes Drop", FrameRate::Fps25);
+        let cam_a = p.add_track("Cam A", TrackKind::Camera);
+        let mk_meta = |name: &str, dur: f64, ts: i64| MediaMetadata {
+            path: PathBuf::from(name),
+            file_size: 100,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: dur,
+            frame_rate: Some(FrameRate::Fps25),
+            start_timecode: None,
+            creation_timestamp_unix: Some(ts),
+        };
+        let c_late = p.add_clip(cam_a, "C002.MP4", mk_meta("c2.mp4", 12.0, 200), "h2".into());
+        let c_early = p.add_clip(cam_a, "C001.MP4", mk_meta("c1.mp4", 10.0, 100), "h1".into());
+        p.clips[c_late.0 as usize].timeline_offset_seconds = 55.0;
+        p.clips[c_late.0 as usize].status = SyncStatus::Synced {
+            confidence: SyncConfidence::High,
+            z_score: 42.0,
+        };
+        p.clips[c_late.0 as usize].locked = true;
+        p.islands.push(SyncIsland {
+            id: IslandId(0),
+            name: "Group 1".into(),
+            clip_ids: vec![c_late, c_early],
+            start_seconds: 0.0,
+            duration_seconds: 70.0,
+            estimated_wall_time_unix: Some(100),
+        });
+
+        p.reset_sync();
+        assert!(p.islands.is_empty());
+        assert_eq!(p.clips[c_early.0 as usize].status, SyncStatus::Pending);
+        assert_eq!(p.clips[c_late.0 as usize].status, SyncStatus::Pending);
+        assert!(!p.clips[c_late.0 as usize].locked);
+        assert!((p.clips[c_early.0 as usize].timeline_offset_seconds - 0.0).abs() < 1e-6);
+        assert!((p.clips[c_late.0 as usize].timeline_offset_seconds - 10.5).abs() < 1e-6);
     }
 }

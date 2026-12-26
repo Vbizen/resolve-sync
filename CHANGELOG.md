@@ -2,6 +2,19 @@
 
 All notable changes to **ResolveSync** are documented here.
 
+## [0.5.0] — Pure Sync-Only Speed, PluralEyes Folder Drop, Auto-FPS, Fluid Zoom & FCPXML v1.9 Timecode Relink
+
+### Added
+- **Real Embedded SMPTE & BWF Timecode Reading**: Automatically reads embedded QuickTime `tmcd`/`tc64` tracks (Sony A7S/FX3/FX6, Canon, Blackmagic, ProRes), WAV Broadcast Wave `bext` `TimeReference` chunks (Zoom, Sound Devices, Tascam), and `ffprobe` timecode tags so exported timelines relink automatically with DaVinci Resolve's Media Pool without *"timecode extents do not match"* Media Offline errors.
+- **PluralEyes-Style Chronological Folder Drop**: Drop camera and recorder folders directly onto the timeline (with drop-zone highlight) — audio-only folders automatically become **External Audio (`A1..An`)** tracks, video folders become **Camera (`V1..Vn`)** tracks, and clips lay out side-by-side chronologically before syncing.
+- **Auto-Detect Timeline FPS**: Automatically detects the shoot's delivery frame rate from imported video clips (handling mixed shoots like `23.976` + `59.94` slow-mo intelligently) with a compact manual FPS override menu.
+- **Reset Sync & Close/New Project**: One-click **Reset Sync** reverts clips back to pre-sync positions and `Pending` status for clean mode switching & re-syncing; **New Project (`⌘N`)** and **Close Project (`⌘W`)** clear the workspace (prompting *Save / Don't Save / Cancel* only when unsaved) without quitting the app.
+
+### Improved
+- **FCPXML v1.9 + Mixed-FPS Asset Formats**: Switched FCPXML export to **FCPXML v1.9** (`<fcpxml version="1.9">`) with per-clip native `<format>` resources and exact frame-matched `<asset>` / `<asset-clip>` timecode extents, and streamlined the Export menu to **Export FCPXML v1.9 (DaVinci Resolve .fcpxml)...** (`⌘E`) and **Export Linked-Media AAF (.aaf)...** (`⇧⌘E`) (removing Native Multicam clutter).
+- **Zero-Lag Pure Sync-Only Workspace**: Removed heavy simultaneous 4K 60fps video preview decoding, grid controls, and track Eye icons — dedicating 100% of the window to the GPU Metal waveform timeline and instant multi-track audio verification (`Space` / `J-K-L` / `M` / `S` + live stereo dB meter).
+- **Fixed Timeline Zoom, Shrink & Fit-to-Timeline**: Removed the `0.25 px/s` minimum zoom floor so even 6–12 hour shoots shrink cleanly inside the window, added playhead-centered & cursor-centered zoom anchoring, a smooth logarithmic zoom slider, trackpad pinch-to-zoom, and `⌥`/`⌘`+scroll zoom.
+
 ## [0.4.0] — Bad-Audio Rescue Engine & Native Binary AAF Export
 
 ### Added

@@ -14,9 +14,9 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.4.0)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.5.0)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-whats-new-in-v040">What's New</a>
+  <a href="#-whats-new-in-v050">What's New</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-editor-workflow">Workflow</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -29,19 +29,19 @@
 
 <br/>
 
-<img src="docs/assets/hero-banner.svg" alt="ResolveSync — 3-Zone DaVinci Resolve Multicam Workspace" width="100%" />
+<img src="docs/assets/hero-banner.svg" alt="ResolveSync — Native macOS Multicam Audio Sync Workspace" width="100%" />
 
 </div>
 
 ---
 
-## 🆕 What's New in v0.4.0
+## 🆕 What's New in v0.5.0
 
-- **Bad-Audio Rescue Engine (`Normal` / `Bad Audio`)** — Smart speech-active window picking + soft-AGC leveling + **4-band zero-phase energy envelope correlation** rescues heavy cathedral reverb, outdoor wind gusts, distant camera scratch mics, and repeating DJ loops (using chronological creation-timestamp tie-breaking), flagging zero-phase rescues in amber for quick spot-checks.
-- **Native Binary Linked-Media `.AAF` Export Out of the Box** — Writes real SMPTE ST 377-1 `.aaf` files directly alongside **FCP7 XML (`.xml`)** and **FCPXML v1.10 (`.fcpxml`)** for DaVinci Resolve, Avid Media Composer, and Pro Tools — zero extra SDK setup required.
-- **Symphonia + Rubato Pure-Rust Audio Core** — Native pure-Rust multi-codec decoding (`MP4`/`MOV`/`MKV`/`WAV`/`FLAC`/`AAC`/`MP3`) + brick-wall FFT resampling & 128-tap Blackman-Harris sinc drift conform (~30% faster sync).
-- **Smooth MXF / MKV / MTS Preview Cache** — Automatic background lossless remux + Apple VideoToolbox hardware proxy caching for broadcast camera formats.
-- **100% Free & Open Source (`GPL-3.0`)** — Unlimited clips, unlimited cameras, `1×1`–`4×4` live multicam verify grid, `.syncproj` save/reopen, and Sparkle 2 auto-updates.
+- **Zero-Lag Pure Sync-Only Workspace** — Removed heavy simultaneous 4K 60fps video decoding so the full window is dedicated to the **120 fps Metal Waveform Timeline** and instant multi-track audio playback (**`Space` / `J-K-L` / `M` / `S`** + live stereo dB meter).
+- **PluralEyes-Style Folder Drop + Auto-FPS** — Drag camera & recorder folders straight onto the timeline: each folder automatically becomes its own Camera (`V`) or Audio (`A`) track laid out chronologically, with **auto-detected Timeline FPS** (plus 1-click manual override) alongside full **DaVinci Resolve XML** roundtrip.
+- **Reset Sync + Close / New Project** — Click **Reset Sync** anytime to revert clips back to pre-sync order and switch **`Normal` ↔ `Bad Audio`**, or use **Close (`⌘W`) / New (`⌘N`) Project** to start your next shoot without closing the app.
+- **Fluid Multi-Hour Timeline Navigation** — Dynamic unlimited zoom-out so even 6–12 hour shoots fit cleanly inside the window (**`Shift+Z`**), playhead- & cursor-centered zooming, logarithmic zoom slider, and trackpad pinch-to-zoom.
+- **FCPXML v1.9 + Real Embedded SMPTE Timecode Relinking** — Reads embedded QuickTime `tmcd`/`tc64` (Sony/Canon/Blackmagic/ProRes) & BWF `bext` timecodes and exports **FCPXML v1.9 (`.fcpxml`)** with per-clip native formats alongside bundled SMPTE ST 377-1 **`.aaf`** so clips link automatically in DaVinci Resolve's Media Pool without Media Offline errors.
 
 ---
 
@@ -51,8 +51,8 @@
 <tr>
 <td width="25%" valign="top">
 
-### 1. Import Anything
-Drop a **root shoot folder** (auto-detects nested `Cam A`, `Cam B`, `Zoom` subfolders), drag raw clips, import **Resolve FCPXML / FCP7 XML**, or pull straight from Resolve Studio.
+### 1. Drop Folders or XML
+Drop **camera & audio folders** directly onto the timeline (each folder becomes its own track in chronological order with **Auto-FPS**), import **Resolve XML / FCPXML**, or pull from Resolve Studio.
 
 </td>
 <td width="25%" valign="top">
@@ -63,14 +63,14 @@ Switch between **Normal** (fast sample-accurate **STFT + Speech-Active GCC-PHAT*
 </td>
 <td width="25%" valign="top">
 
-### 3. Quick Verify
-Play back live in **`1×1`–`4×4`** with **Spacebar / J-K-L**, toggle per-track **Eye / M / S**, spot-check any amber rescued clips, nudge ±1 frame (`⌥←/→`), lock anchors (`⌘L`), and save `.syncproj`.
+### 3. Instant Audio Verify
+Scrub & audition waveforms at **0% GPU video lag** with **Spacebar / J-K-L**, toggle per-track **M / S**, spot-check amber rescued clips, nudge ±1 frame (`⌥←/→`), **Reset Sync** anytime, or save `.syncproj`.
 
 </td>
 <td width="25%" valign="top">
 
-### 4. Export XML & AAF
-Export **FCP7 XML (`.xml`)**, **Native Multicam FCPXML v1.10 (`.fcpxml`)** with `-96dB` scratch muting & `<timeMap>` drift conform, **Real Binary Linked-Media AAF (`.aaf`)**, or **Push directly to Resolve Studio**.
+### 4. Export FCPXML v1.9 & AAF
+Export **FCPXML v1.9 (DaVinci Resolve `.fcpxml`)** with embedded SMPTE timecodes, `-96dB` scratch muting & `<timeMap>` drift conform, **Real Binary Linked-Media AAF (`.aaf`)**, or **Push directly to Resolve Studio**.
 
 </td>
 </tr>
@@ -82,13 +82,13 @@ Export **FCP7 XML (`.xml`)**, **Native Multicam FCPXML v1.10 (`.fcpxml`)** with 
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 18–21+ (Free or Studio).
 
-1. Download **`ResolveSync-0.4.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download **`ResolveSync-0.5.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* Run in Terminal if macOS Gatekeeper warns:
    ```bash
    xattr -cr /Applications/ResolveSync.app
    ```
-4. Launch **ResolveSync** and click **Import → Load Sample Wedding Shoot** for a 60-second test, or drop your own shoot folder / Resolve XML!
+4. Launch **ResolveSync** and click **Load Sample Shoot** for a quick test, or drop your own camera folders / Resolve XML!
 
 <details>
 <summary><strong>Direct Resolve Studio Pull / Push Setup (Studio Only)</strong></summary>
@@ -149,13 +149,13 @@ Want to contribute a codec, UI feature, or real-footage test case? Read [**CONTR
 | `crates/sync-dsp` | Anti-aliased mono downsampling, STFT landmark fingerprinter (`FxHash`), spectral-flux onset-envelope FFT rescue, band-limited GCC-PHAT, clock-drift detector, and 16-tap Hann-windowed sinc resampler. |
 | `crates/sync-solver` | Triangle cycle-consistency pruning, per-track non-overlap enforcement, locked-clip anchoring, Huber IRLS refinement, consensus clock attribution, island compaction, and unmatched tail placement. |
 | `crates/sync-engine` | `MediaDecoder` trait, `WavMediaDecoder`, `conform_drifted_wav`, and parallel cache-backed `SyncEngine` + adversarial QA test suite. |
-| `crates/sync-interchange` | Pure-Rust **FCPXML v1.10** & **FCP7 XMEML** writer/parser (`StackedTimeline`, `NativeMulticam`, `<timeMap>` drift conform) + Linked-Media **AAF** planner (SMPTE ST 330M Basic UMIDs). |
+| `crates/sync-interchange` | Pure-Rust **FCPXML v1.9** & **FCP7 XMEML** writer/parser (per-clip native `<format>`, embedded SMPTE timecodes, `<timeMap>` drift conform) + Linked-Media **AAF** planner (SMPTE ST 330M Basic UMIDs). |
 | `crates/sync-ffi` | UniFFI 0.33 bindings (`SyncSession`, `ForeignMediaDecoder`, `ForeignProgressListener`) targeting Swift 6. |
 | `crates/sync-cli` | Cross-platform CLI (`sync`, `roundtrip`, `conform-drift`, `inspect`). |
 | `crates/sync-bench` | Full-day noisy wedding multicam stress-test harness. |
 | `native/aaf-shim` | C++17 C ABI shim for AMWA AAF SDK linked-media `.aaf` generation & CTest suite. |
 | `scripts/resolve_bridge.py` | Bundled DaVinci Resolve Studio Python Scripting API bridge (`detect`, `pull`, `push`). |
-| `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder`, `MultiTrackAudioEngine`, `LipSyncVideoController`, `MetalWaveformRenderer`, `WaveformTimelineView`, `UpdaterController` via Sparkle 2, XcodeGen `project.yml`, DMG packager). |
+| `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder`, `MultiTrackAudioEngine`, `MetalWaveformRenderer`, `WaveformTimelineView`, `AafExportService`, `UpdaterController` via Sparkle 2, XcodeGen `project.yml`, DMG packager). |
 
 </details>
 
@@ -165,13 +165,13 @@ Want to contribute a codec, UI feature, or real-footage test case? Read [**CONTR
 <br/>
 
 ```bash
-# Sync camera & external recorder folders into a Native Resolve Multicam FCPXML with drift conform
+# Sync camera & external recorder folders into a DaVinci Resolve FCPXML v1.9 timeline with drift conform
 cargo run --release -p sync-cli -- sync \
   --cam "Cam A=/path/to/CamA" \
   --cam "Cam B=/path/to/CamB" \
   --audio "Zoom=/path/to/Zoom" \
-  --fps 23.976 --mute-scratch --multicam --correct-drift \
-  --out ./Ceremony_Multicam.fcpxml
+  --fps 23.976 --mute-scratch --correct-drift \
+  --out ./Ceremony_Synced.fcpxml
 
 # Run all core tests (Linux or macOS)
 cargo test --workspace

@@ -116,7 +116,7 @@ public final class MetalWaveformRenderer {
                 continue
             }
 
-            let samplesPerPixel = Double(mm.sampleRate) / max(pixelsPerSecond, 0.05)
+            let samplesPerPixel = Double(mm.sampleRate) / max(pixelsPerSecond, 0.002)
             let level = mm.levels.last(where: { Double($0.samplesPerBucket) <= samplesPerPixel })
                 ?? mm.levels[0]
             let bucketCount = min(level.mins.count, level.maxs.count)

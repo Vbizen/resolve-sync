@@ -60,7 +60,7 @@ enum Commands {
         /// Export as a Native DaVinci Resolve Multicam Clip (<mc-clip>) instead of a stacked timeline.
         #[arg(long)]
         multicam: bool,
-        /// Export as Final Cut Pro 7 XML (<xmeml version="5">, Syncaila-style .xml).
+        /// Export as Final Cut Pro 7 XML (<xmeml version="5">, DaVinci Resolve .xml).
         #[arg(long)]
         xmeml: bool,
         /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.
@@ -96,7 +96,7 @@ enum Commands {
         /// Export as a Native DaVinci Resolve Multicam Clip (<mc-clip>) instead of a stacked timeline.
         #[arg(long)]
         multicam: bool,
-        /// Export as Final Cut Pro 7 XML (<xmeml version="5">, Syncaila-style .xml).
+        /// Export as Final Cut Pro 7 XML (<xmeml version="5">, DaVinci Resolve .xml).
         #[arg(long)]
         xmeml: bool,
         /// Automatically apply non-destructive FCPXML <timeMap> speed conform for drifted clips.

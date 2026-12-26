@@ -43,9 +43,8 @@ private final class WeakViewModelBox: @unchecked Sendable {
 }
 
 /// Serializable desktop UI state saved inside `.syncproj` files so reopening restores
-/// track heights, preview video/audio disables, mute/solo, zoom, playhead, and multicam grid.
+/// track heights, mute/solo, zoom, and playhead. Legacy fields remain optional for compatibility.
 private struct WorkspaceUIState: Codable {
-    var disabledVideoTrackIds: [UInt32] = []
     var mutedTrackIds: [UInt32] = []
     var soloedTrackIds: [UInt32] = []
     var masterVolume: Float = 1.0
@@ -56,13 +55,12 @@ private struct WorkspaceUIState: Codable {
     var playheadSeconds: Double = 0.0
     var followPlayhead: Bool = true
     var snapToFrames: Bool = true
-    var gridMode: String = MulticamGridMode.grid2x2.rawValue
 }
 
 /// Main view model orchestrating the Rust `SyncSession`,
 /// native `AVFoundationMediaDecoder`, hybrid `MultiTrackAudioEngine`,
-/// `1×1`–`4×4` `LipSyncVideoController`, lossless Undo/Redo, `.syncproj` persistence,
-/// offline media relinking, and DaVinci Resolve Studio bridge.
+/// lossless Undo/Redo, `.syncproj` persistence, offline media relinking,
+/// bundled binary `.aaf` export, and DaVinci Resolve Studio bridge.
 @MainActor
 @Observable
 public final class SyncWorkspaceViewModel {
@@ -85,8 +83,11 @@ public final class SyncWorkspaceViewModel {
     public private(set) var recentProjectURLs: [URL] = []
     public private(set) var offlineClipIds: Set<UInt32> = []
 
-    // Preview-only Video Disable (Eye icon)
-    public private(set) var disabledVideoTracks: Set<UInt32> = []
+    // Auto-FPS Detection State
+    public private(set) var isAutoFps: Bool = true
+    public private(set) var detectedClipFrameRates: [FfiFrameRate] = []
+    private var hasManualFpsOverride: Bool = false
+    private var preSyncClipOffsets: [UInt32: Double]? = nil
 
     // Timeline Layout, Heights & Navigation
     public var videoTrackHeight: CGFloat = TrackHeightPreset.medium.videoHeight
@@ -108,7 +109,6 @@ public final class SyncWorkspaceViewModel {
     public var renamingTrackId: UInt32? = nil
     public var renameTrackDraft: String = ""
     public var applyDriftCorrectionOnExport: Bool = true
-    public var pushAsMulticamClip: Bool = false
     public var syncMode: FfiSyncMode = .normal {
         didSet {
             session.setSyncMode(mode: syncMode)
@@ -117,7 +117,6 @@ public final class SyncWorkspaceViewModel {
     public var scrollToRequest: (id: UUID, seconds: Double)?
 
     public let audioEngine = MultiTrackAudioEngine()
-    public let videoController = LipSyncVideoController()
 
     private var session: SyncSession
     private let decoder = AVFoundationMediaDecoder()
@@ -136,6 +135,16 @@ public final class SyncWorkspaceViewModel {
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
 
+    public var hasCompletedSync: Bool {
+        if !snapshot.islands.isEmpty { return true }
+        return snapshot.clips.contains { clip in
+            switch clip.status {
+            case .synced, .locked, .unmatched: return true
+            case .pending: return false
+            }
+        }
+    }
+
     public var windowTitle: String {
         let base = currentProjectURL?.deletingPathExtension().lastPathComponent ?? snapshot.name
         return hasUnsavedChanges ? "\(base) — Edited" : base
@@ -151,7 +160,7 @@ public final class SyncWorkspaceViewModel {
     }
 
     public var dimmedTrackIds: Set<UInt32> {
-        var dimmed = disabledVideoTracks
+        var dimmed: Set<UInt32> = []
         for track in snapshot.tracks {
             if audioEngine.isTrackMuted(track.id) {
                 dimmed.insert(track.id)
@@ -181,7 +190,11 @@ public final class SyncWorkspaceViewModel {
     }
 
     public var frameDurationSeconds: Double {
-        switch snapshot.timelineFps {
+        Self.frameDurationSeconds(for: snapshot.timelineFps)
+    }
+
+    public static func frameDurationSeconds(for fps: FfiFrameRate) -> Double {
+        switch fps {
         case .fps23976: return 1001.0 / 24_000.0
         case .fps24: return 1.0 / 24.0
         case .fps25: return 1.0 / 25.0
@@ -193,8 +206,67 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    public static func fpsLabel(_ fps: FfiFrameRate) -> String {
+        switch fps {
+        case .fps23976: return "23.976"
+        case .fps24: return "24"
+        case .fps25: return "25"
+        case .fps2997: return "29.97"
+        case .fps30: return "30"
+        case .fps50: return "50"
+        case .fps5994: return "59.94"
+        case .fps60: return "60"
+        }
+    }
+
+    public static func fpsNumericValue(_ fps: FfiFrameRate) -> Double {
+        switch fps {
+        case .fps23976: return 24_000.0 / 1001.0
+        case .fps24: return 24.0
+        case .fps25: return 25.0
+        case .fps2997: return 30_000.0 / 1001.0
+        case .fps30: return 30.0
+        case .fps50: return 50.0
+        case .fps5994: return 60_000.0 / 1001.0
+        case .fps60: return 60.0
+        }
+    }
+
     public var formattedPlayheadTimecode: String {
         TimelineLayout.formatTimecode(seconds: playheadSeconds, fps: snapshot.timelineFps)
+    }
+
+    public var timelineDurationSeconds: Double {
+        let maxEnd = snapshot.clips
+            .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
+            .max() ?? 60.0
+        return max(10.0, maxEnd)
+    }
+
+    /// Dynamic minimum zoom so even 6–12 hour multicam shoots fit cleanly inside the viewport.
+    public var minPixelsPerSecond: CGFloat {
+        let usable = max(200.0, timelineViewportWidth - TimelineLayout.leftPadding - 44.0)
+        let fitPps = usable / CGFloat(timelineDurationSeconds)
+        return max(0.002, min(0.25, fitPps * 0.65))
+    }
+
+    public var maxPixelsPerSecond: CGFloat { 260.0 }
+
+    /// Logarithmic 0...1 zoom position for a smooth, uniform timeline zoom slider.
+    public var normalizedZoom: Double {
+        get {
+            let lo = log(Double(minPixelsPerSecond))
+            let hi = log(Double(maxPixelsPerSecond))
+            guard hi > lo else { return 0.5 }
+            let cur = log(Double(max(minPixelsPerSecond, min(maxPixelsPerSecond, pixelsPerSecond))))
+            return max(0.0, min(1.0, (cur - lo) / (hi - lo)))
+        }
+        set {
+            let lo = log(Double(minPixelsPerSecond))
+            let hi = log(Double(maxPixelsPerSecond))
+            let clamped = max(0.0, min(1.0, newValue))
+            pixelsPerSecond = CGFloat(exp(lo + clamped * (hi - lo)))
+        }
     }
 
     public init() {
@@ -210,101 +282,15 @@ public final class SyncWorkspaceViewModel {
         audioEngine.onPlayheadTick = { [weak self] t in
             guard let self else { return }
             self.playheadSeconds = t
-            self.syncVideoPreview()
         }
 
         audioEngine.onPlaybackEnded = { [weak self] in
             guard let self else { return }
             self.isPlaying = false
-            self.syncVideoPreview()
-        }
-
-        videoController.onProxyReady = { [weak self] in
-            self?.syncVideoPreview()
         }
     }
 
-    // MARK: - Video Preview & Multicam Grid
-
-    public func syncVideoPreview() {
-        videoController.syncPreview(
-            snapshot: snapshot,
-            playheadSeconds: playheadSeconds,
-            preferredClipId: selectedClipId,
-            disabledVideoTracks: disabledVideoTracks,
-            isPlaying: isPlaying,
-            playbackRate: audioEngine.playbackRate
-        )
-    }
-
-    public func setGridMode(_ mode: MulticamGridMode) {
-        videoController.gridMode = mode
-        if mode != .single {
-            videoController.focusedTrackId = nil
-        }
-        syncVideoPreview()
-        markEdited()
-    }
-
-    public func handleMulticamTileClick(trackId: UInt32) {
-        // Select active clip on that camera if one intersects the playhead
-        if let clip = snapshot.clips.first(where: {
-            $0.trackId == trackId
-                && playheadSeconds >= $0.timelineOffsetSeconds
-                && playheadSeconds <= $0.timelineOffsetSeconds + $0.media.durationSeconds
-        }) {
-            selectedClipId = clip.id
-            selectedClipIds = [clip.id]
-        }
-
-        // Single-click solos this camera's audio for instant lip-sync check;
-        // clicking an already-soloed camera returns to full mix.
-        if audioEngine.soloedTracks == [trackId] {
-            audioEngine.setOnlyTrackSoloed(nil)
-        } else {
-            audioEngine.setOnlyTrackSoloed(trackId)
-        }
-        syncVideoPreview()
-    }
-
-    public func handleMulticamTileDoubleClick(trackId: UInt32) {
-        videoController.toggleZoomTrack(trackId)
-        syncVideoPreview()
-    }
-
-    public func autoSelectDefaultGridMode() {
-        let camCount = snapshot.tracks.filter { $0.kind == .camera }.count
-        if camCount >= 10 {
-            videoController.gridMode = .grid4x4
-        } else if camCount >= 5 {
-            videoController.gridMode = .grid3x3
-        } else if camCount >= 2 {
-            videoController.gridMode = .grid2x2
-        } else {
-            videoController.gridMode = .single
-        }
-        videoController.currentPage = 0
-        videoController.focusedTrackId = nil
-    }
-
-    // MARK: - Preview Track Controls (Video Eye / Audio Mute / Solo)
-
-    public func isVideoEnabled(_ trackId: UInt32) -> Bool {
-        !disabledVideoTracks.contains(trackId)
-    }
-
-    public func toggleVideoEnabled(trackId: UInt32) {
-        if disabledVideoTracks.contains(trackId) {
-            disabledVideoTracks.remove(trackId)
-        } else {
-            disabledVideoTracks.insert(trackId)
-            if videoController.focusedTrackId == trackId {
-                videoController.focusedTrackId = nil
-            }
-        }
-        syncVideoPreview()
-        markEdited()
-    }
+    // MARK: - Preview Track Controls (Audio Mute / Solo)
 
     public func toggleTrackMuted(trackId: UInt32) {
         let next = !audioEngine.isTrackMuted(trackId)
@@ -363,7 +349,6 @@ public final class SyncWorkspaceViewModel {
         pushUndoSnapshot()
         try? session.renameTrack(trackId: tid, newName: trimmed)
         snapshot = session.snapshot()
-        syncVideoPreview()
         markEdited()
     }
 
@@ -386,10 +371,9 @@ public final class SyncWorkspaceViewModel {
         pushUndoSnapshot()
         try? session.swapTracks(trackA: trackId, trackB: otherId)
 
-        // Swap per-track UI state (heights, disabled video, mute, solo) to follow the moved track
+        // Swap per-track UI state (heights, mute, solo) to follow the moved track
         swapTrackUIState(trackId, otherId)
         snapshot = session.snapshot()
-        syncVideoPreview()
         markEdited()
     }
 
@@ -397,7 +381,6 @@ public final class SyncWorkspaceViewModel {
         stopPlayback()
         pushUndoSnapshot()
         try? session.deleteTrack(trackId: trackId)
-        disabledVideoTracks.remove(trackId)
         customTrackHeights.removeValue(forKey: trackId)
         audioEngine.setTrackMuted(trackId, muted: false)
         audioEngine.setTrackSoloed(trackId, soloed: false)
@@ -406,7 +389,6 @@ public final class SyncWorkspaceViewModel {
         selectedClipId = nil
         reloadMipmapsFromCache()
         recomputeOfflineClips()
-        syncVideoPreview()
         markEdited()
     }
 
@@ -421,7 +403,6 @@ public final class SyncWorkspaceViewModel {
         let clips = snapshot.clips.filter { $0.trackId == trackId }
         selectedClipIds = Set(clips.map(\.id))
         selectedClipId = clips.first?.id
-        syncVideoPreview()
     }
 
     public func jumpToFirstClipOnTrack(_ trackId: UInt32) {
@@ -449,11 +430,6 @@ public final class SyncWorkspaceViewModel {
     }
 
     private func swapTrackUIState(_ a: UInt32, _ b: UInt32) {
-        let aDis = disabledVideoTracks.contains(a)
-        let bDis = disabledVideoTracks.contains(b)
-        if bDis { disabledVideoTracks.insert(a) } else { disabledVideoTracks.remove(a) }
-        if aDis { disabledVideoTracks.insert(b) } else { disabledVideoTracks.remove(b) }
-
         let aMuted = audioEngine.isTrackMuted(a)
         let bMuted = audioEngine.isTrackMuted(b)
         audioEngine.setTrackMuted(a, muted: bMuted)
@@ -475,7 +451,6 @@ public final class SyncWorkspaceViewModel {
     public func updateSelection(clipIds: Set<UInt32>, primary: UInt32?) {
         selectedClipIds = clipIds
         selectedClipId = primary ?? clipIds.first
-        syncVideoPreview()
     }
 
     public func moveClips(_ updates: [UInt32: Double]) {
@@ -483,7 +458,6 @@ public final class SyncWorkspaceViewModel {
             try? session.setClipOffset(clipId: cid, offsetSeconds: max(0.0, offset))
         }
         snapshot = session.snapshot()
-        syncVideoPreview()
     }
 
     public func commitClipsDrag(_ changes: [UInt32: (old: Double, new: Double)]) {
@@ -518,7 +492,6 @@ public final class SyncWorkspaceViewModel {
             )
         }
         snapshot = session.snapshot()
-        syncVideoPreview()
         markEdited()
     }
 
@@ -564,7 +537,6 @@ public final class SyncWorkspaceViewModel {
             selectedClipId = cid
             selectedClipIds = [cid]
             showInspector = true
-            syncVideoPreview()
         case .bakeDriftedWav(let cid):
             if let clip = snapshot.clips.first(where: { $0.id == cid }) {
                 onRequestBakeWav(clip)
@@ -591,7 +563,6 @@ public final class SyncWorkspaceViewModel {
         snapshot = session.snapshot()
         reloadMipmapsFromCache()
         recomputeOfflineClips()
-        syncVideoPreview()
         markEdited()
     }
 
@@ -604,7 +575,6 @@ public final class SyncWorkspaceViewModel {
         snapshot = session.snapshot()
         reloadMipmapsFromCache()
         recomputeOfflineClips()
-        syncVideoPreview()
         markEdited()
     }
 
@@ -637,13 +607,11 @@ public final class SyncWorkspaceViewModel {
             }
         )
         isPlaying = audioEngine.isPlaying
-        syncVideoPreview()
     }
 
     public func stopPlayback() {
         audioEngine.stop()
         isPlaying = false
-        syncVideoPreview()
     }
 
     public func shuttleReverse() {
@@ -714,7 +682,6 @@ public final class SyncWorkspaceViewModel {
         let rate = audioEngine.playbackRate
         if wasPlaying { audioEngine.stop() }
         playheadSeconds = max(0.0, seconds)
-        syncVideoPreview()
         if wasPlaying {
             startPlayback(rate: rate)
         }
@@ -730,30 +697,152 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func zoomToFitTimeline() {
-        let maxEnd = snapshot.clips
-            .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
-            .max() ?? 60.0
-        let usableWidth = max(320.0, timelineViewportWidth - 64.0)
-        let targetPps = usableWidth / CGFloat(max(5.0, maxEnd))
-        pixelsPerSecond = max(0.25, min(260.0, targetPps))
+        let usableWidth = max(200.0, timelineViewportWidth - TimelineLayout.leftPadding - 44.0)
+        let targetPps = usableWidth / CGFloat(timelineDurationSeconds)
+        pixelsPerSecond = max(minPixelsPerSecond, min(maxPixelsPerSecond, targetPps))
         scrollToRequest = (id: UUID(), seconds: 0.0)
     }
 
     public func zoomIn() {
-        pixelsPerSecond = min(260.0, pixelsPerSecond * 1.35)
+        pixelsPerSecond = min(maxPixelsPerSecond, pixelsPerSecond * 1.35)
     }
 
     public func zoomOut() {
-        pixelsPerSecond = max(0.25, pixelsPerSecond / 1.35)
+        pixelsPerSecond = max(minPixelsPerSecond, pixelsPerSecond / 1.35)
     }
 
-    // MARK: - Project Settings, Sample Shoot & Import
+    public func setZoom(_ nextPps: CGFloat) {
+        pixelsPerSecond = max(minPixelsPerSecond, min(maxPixelsPerSecond, nextPps))
+    }
 
-    public func setTimelineFps(_ fps: FfiFrameRate) {
+    // MARK: - Project Settings, Auto-FPS, Reset Sync, New/Close Project & Sample Shoot
+
+    public func setTimelineFps(_ fps: FfiFrameRate, manualOverride: Bool = true) {
         pushUndoSnapshot()
         session.setTimelineFps(fps: fps)
         snapshot = session.snapshot()
+        if manualOverride {
+            hasManualFpsOverride = true
+            isAutoFps = false
+        }
         markEdited()
+    }
+
+    /// Auto-detect Timeline FPS from imported video clips.
+    /// For mixed shoots (e.g. 23.976 main cameras + 59.94 slow-mo gimbal), selects the
+    /// dominant base delivery FPS (<= 30 fps) when present, otherwise the most common rate.
+    public func autoDetectTimelineFps(force: Bool = false) {
+        let videoRates = snapshot.clips.compactMap { $0.media.frameRate }
+        guard !videoRates.isEmpty else {
+            detectedClipFrameRates = []
+            return
+        }
+
+        var counts: [FfiFrameRate: Int] = [:]
+        for r in videoRates {
+            counts[r, default: 0] += 1
+        }
+        detectedClipFrameRates = counts.keys.sorted {
+            Self.fpsNumericValue($0) < Self.fpsNumericValue($1)
+        }
+
+        guard force || !hasManualFpsOverride else { return }
+
+        let totalVideo = videoRates.count
+        let baseRates = counts.filter { Self.fpsNumericValue($0.key) <= 30.5 }
+        let baseTotal = baseRates.values.reduce(0, +)
+
+        let chosen: FfiFrameRate
+        if !baseRates.isEmpty && Double(baseTotal) >= Double(totalVideo) * 0.25 {
+            chosen = baseRates.max { a, b in
+                if a.value != b.value { return a.value < b.value }
+                return Self.fpsNumericValue(a.key) > Self.fpsNumericValue(b.key)
+            }!.key
+        } else {
+            chosen = counts.max { a, b in
+                if a.value != b.value { return a.value < b.value }
+                return Self.fpsNumericValue(a.key) > Self.fpsNumericValue(b.key)
+            }!.key
+        }
+
+        if snapshot.timelineFps != chosen {
+            session.setTimelineFps(fps: chosen)
+            snapshot = session.snapshot()
+        }
+        hasManualFpsOverride = false
+        isAutoFps = true
+    }
+
+    /// Revert a completed sync back to pre-sync Pending state so the editor can switch
+    /// Normal / Bad Audio mode or re-sync cleanly without re-importing media.
+    public func resetSync() {
+        guard !isSyncing, !snapshot.clips.isEmpty else { return }
+        stopPlayback()
+        pushUndoSnapshot()
+        session.resetSync()
+        if let originalOffsets = preSyncClipOffsets {
+            for (cid, offset) in originalOffsets {
+                try? session.setClipOffset(clipId: cid, offsetSeconds: max(0.0, offset))
+            }
+        }
+        snapshot = session.snapshot()
+        lastMetrics = nil
+        playheadSeconds = 0.0
+        selectedClipIds.removeAll()
+        selectedClipId = nil
+        audioEngine.clearCachedAudio()
+        zoomToFitTimeline()
+        progressText = "Ready"
+        progressFraction = 0.0
+        statusBanner = "Sync reset — ready to re-sync."
+        markEdited()
+    }
+
+    /// Clear the workspace to a clean empty project without closing the app.
+    public func resetToEmptyProject() {
+        if isSyncing {
+            session.cancelSync()
+        }
+        stopPlayback()
+        pendingImportBatches.removeAll()
+        isImporting = false
+        isSyncing = false
+        stopSyncTimer()
+        let fresh = try! SyncSession(name: "Untitled Shoot", fps: .fps23976, cacheDir: cacheDirectory)
+        replaceSession(fresh, projectURL: nil)
+        hasManualFpsOverride = false
+        isAutoFps = true
+        detectedClipFrameRates = []
+        preSyncClipOffsets = nil
+        lastMetrics = nil
+        progressText = "Ready"
+        progressFraction = 0.0
+        statusBanner = nil
+        pixelsPerSecond = 14.0
+    }
+
+    /// Prompts Save / Don't Save / Cancel only if the current project has unsaved edits.
+    /// Returns true if safe to proceed with closing/replacing the project.
+    public func confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: () -> Bool) -> Bool {
+        guard hasUnsavedChanges && !snapshot.clips.isEmpty else {
+            return true
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Save changes to \"\(snapshot.name)\" before closing?"
+        alert.informativeText = "Your synced timeline and manual adjustments will be lost if you don't save."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Don't Save")
+        alert.addButton(withTitle: "Cancel")
+
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            return onSaveRequest()
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
     }
 
     public func loadSampleWeddingShoot() {
@@ -775,8 +864,10 @@ public final class SyncWorkspaceViewModel {
                     clipCount += 1
                 }
             }
+            fresh.layoutTracksChronologically(gapSeconds: 0.5)
 
             replaceSession(fresh, projectURL: nil)
+            zoomToFitTimeline()
             statusBanner = "Loaded Sample Wedding Shoot (\(tracks.count) tracks, \(clipCount) clips) — click Sync!"
         } catch {
             statusBanner = "Failed to generate sample shoot: \(error.localizedDescription)"
@@ -979,6 +1070,28 @@ public final class SyncWorkspaceViewModel {
                 }
             }
 
+            if addedCount > 0 {
+                let currentSnap = activeSession.snapshot()
+                let alreadySynced = !currentSnap.islands.isEmpty || currentSnap.clips.contains { clip in
+                    switch clip.status {
+                    case .synced, .locked, .unmatched: return true
+                    case .pending: return false
+                    }
+                }
+                if !alreadySynced {
+                    activeSession.layoutTracksChronologically(gapSeconds: 0.5)
+                }
+                if currentSnap.name == "Untitled Shoot",
+                   let firstFolder = batch.urls.first,
+                   !firstFolder.lastPathComponent.isEmpty
+                {
+                    var isDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: firstFolder.path, isDirectory: &isDir), isDir.boolValue {
+                        activeSession.setProjectName(name: firstFolder.deletingPathExtension().lastPathComponent)
+                    }
+                }
+            }
+
             let finalSnap = activeSession.snapshot()
             let finalAdded = addedCount
             let finalTracks = tracksCreated
@@ -991,15 +1104,20 @@ public final class SyncWorkspaceViewModel {
                     vm.snapshot = finalSnap
                     vm.progressText = "Ready"
                     vm.recomputeOfflineClips()
-                    vm.autoSelectDefaultGridMode()
-                    vm.syncVideoPreview()
-                    if finalAdded > 0 { vm.markEdited() }
+                    vm.autoDetectTimelineFps()
+                    if finalAdded > 0 {
+                        vm.zoomToFitTimeline()
+                        vm.markEdited()
+                    }
+                    let fpsNote = vm.detectedClipFrameRates.isEmpty
+                        ? ""
+                        : " • \(Self.fpsLabel(vm.snapshot.timelineFps)) fps"
                     if finalAdded == 0 && finalSkipped > 0 {
                         vm.statusBanner = "Skipped \(finalSkipped) unsupported file(s): \(finalErr ?? "codec not supported by AVFoundation")"
                     } else if finalSkipped > 0 {
-                        vm.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s) (\(finalSkipped) skipped)."
+                        vm.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)\(fpsNote) (\(finalSkipped) skipped)."
                     } else {
-                        vm.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)."
+                        vm.statusBanner = "Imported \(finalAdded) clip(s) across \(finalTracks) track(s)\(fpsNote) — click Sync!"
                     }
                     vm.drainNextImportBatch()
                 }
@@ -1050,6 +1168,11 @@ public final class SyncWorkspaceViewModel {
     public func runSync() {
         guard !isSyncing else { return }
         stopPlayback()
+        if !hasCompletedSync {
+            preSyncClipOffsets = Dictionary(
+                uniqueKeysWithValues: snapshot.clips.map { ($0.id, $0.timelineOffsetSeconds) }
+            )
+        }
         isSyncing = true
         activeSyncPhaseLabel = "Decoding audio"
         activeSyncCompleted = 0
@@ -1113,7 +1236,6 @@ public final class SyncWorkspaceViewModel {
                         vm.audioEngine.clearCachedAudio()
                         vm.recomputeOfflineClips()
                         vm.zoomToFitTimeline()
-                        vm.syncVideoPreview()
                         vm.markEdited()
 
                         let totalStr = Self.formatDurationMs(metrics.totalMs)
@@ -1188,14 +1310,12 @@ public final class SyncWorkspaceViewModel {
 
     public func pushToResolveStudio() {
         guard ensureExportAllowed() else { return }
-        let mode: FfiFcpXmlTimelineMode = pushAsMulticamClip ? .nativeMulticam : .stackedTimeline
         Task {
             do {
                 let tmp = FileManager.default.temporaryDirectory
                     .appendingPathComponent("resolve_push_\(UUID().uuidString).fcpxml")
-                try exportFcpxml(to: tmp, mode: mode)
-                let suffix = pushAsMulticamClip ? "(Multicam)" : "(Synced)"
-                let name = "\(snapshot.name) \(suffix)"
+                try exportFcpxml(to: tmp, mode: .stackedTimeline)
+                let name = "\(snapshot.name) (Synced)"
                 let res = try await resolveBridge.pushTimeline(fcpxmlURL: tmp, timelineName: name)
                 if res.ok {
                     statusBanner = "Pushed '\(res.timelineName ?? name)' to Resolve Studio (\(res.videoTracks ?? 0)V / \(res.audioTracks ?? 0)A)."
@@ -1223,9 +1343,8 @@ public final class SyncWorkspaceViewModel {
             includeUnmatchedMarkers: true
         )
         try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
-        let kindLabel = mode == .nativeMulticam ? "Native Multicam FCPXML" : "FCPXML"
         let driftSuffix = applyDriftCorrectionOnExport ? " (drift auto-conformed)" : ""
-        statusBanner = "Exported \(kindLabel) to \(url.lastPathComponent)\(driftSuffix)"
+        statusBanner = "Exported FCPXML v1.9 to \(url.lastPathComponent)\(driftSuffix)"
     }
 
     public func exportXmeml(to url: URL) throws {
@@ -1276,7 +1395,6 @@ public final class SyncWorkspaceViewModel {
 
     public func saveProject(to url: URL) throws {
         let uiState = WorkspaceUIState(
-            disabledVideoTrackIds: Array(disabledVideoTracks).sorted(),
             mutedTrackIds: Array(audioEngine.mutedTracks).sorted(),
             soloedTrackIds: Array(audioEngine.soloedTracks).sorted(),
             masterVolume: audioEngine.masterVolume,
@@ -1286,8 +1404,7 @@ public final class SyncWorkspaceViewModel {
             pixelsPerSecond: Double(pixelsPerSecond),
             playheadSeconds: playheadSeconds,
             followPlayhead: followPlayhead,
-            snapToFrames: snapToFrames,
-            gridMode: videoController.gridMode.rawValue
+            snapToFrames: snapToFrames
         )
         if let encoded = try? JSONEncoder().encode(uiState),
            let jsonStr = String(data: encoded, encoding: .utf8)
@@ -1317,7 +1434,6 @@ public final class SyncWorkspaceViewModel {
            let data = jsonStr.data(using: .utf8),
            let ui = try? JSONDecoder().decode(WorkspaceUIState.self, from: data)
         {
-            disabledVideoTracks = Set(ui.disabledVideoTrackIds)
             audioEngine.restoreMonitorState(
                 muted: Set(ui.mutedTrackIds),
                 soloed: Set(ui.soloedTrackIds),
@@ -1332,17 +1448,13 @@ public final class SyncWorkspaceViewModel {
                 }
             }
             customTrackHeights = restoredHeights
-            pixelsPerSecond = max(0.25, min(260.0, CGFloat(ui.pixelsPerSecond)))
+            pixelsPerSecond = max(minPixelsPerSecond, min(maxPixelsPerSecond, CGFloat(ui.pixelsPerSecond)))
             playheadSeconds = max(0.0, ui.playheadSeconds)
             followPlayhead = ui.followPlayhead
             snapToFrames = ui.snapToFrames
-            if let mode = MulticamGridMode(rawValue: ui.gridMode) {
-                videoController.gridMode = mode
-            }
         }
 
         hasUnsavedChanges = false
-        syncVideoPreview()
         if offlineClipIds.isEmpty {
             statusBanner = "Opened \(url.lastPathComponent) (\(snapshot.tracks.count) tracks, \(snapshot.clips.count) clips)"
         } else {
@@ -1358,7 +1470,6 @@ public final class SyncWorkspaceViewModel {
             audioEngine.clearCachedAudio()
             reloadMipmapsFromCache()
             recomputeOfflineClips()
-            syncVideoPreview()
             if count > 0 {
                 markEdited()
                 statusBanner = "Relinked \(count) offline clip(s) from \(url.lastPathComponent)."
@@ -1403,16 +1514,19 @@ public final class SyncWorkspaceViewModel {
         redoStack.removeAll()
         selectedClipIds.removeAll()
         selectedClipId = nil
-        disabledVideoTracks.removeAll()
         customTrackHeights.removeAll()
         audioEngine.unmuteAllTracks()
         audioEngine.clearCachedAudio()
-        videoController.clearAssetCache()
         playheadSeconds = 0.0
+        preSyncClipOffsets = nil
+        detectedClipFrameRates = Array(Set(snapshot.clips.compactMap { $0.media.frameRate })).sorted {
+            Self.fpsNumericValue($0) < Self.fpsNumericValue($1)
+        }
         reloadMipmapsFromCache()
         recomputeOfflineClips()
-        autoSelectDefaultGridMode()
-        syncVideoPreview()
+        if !snapshot.clips.isEmpty {
+            zoomToFitTimeline()
+        }
     }
 
     private func reloadMipmapsFromCache() {
