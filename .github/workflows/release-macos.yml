@@ -70,17 +70,24 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## Install on macOS (Apple Silicon & Intel · macOS 14+)
+            ## ✨ What's Included in ResolveSync ${{ steps.ver.outputs.tag }}
+            - **Zero-Lag Pure Sync-Only Workspace** — 120 fps Metal waveform timeline + instant multi-track audio verification (`Space` / `J-K-L` / `M` / `S` + stereo dB meter) with zero 4K60 video lag.
+            - **PluralEyes-Style Folder Drop + Auto-FPS** — Drop camera & audio folders directly onto the timeline (auto-detected `V`/`A` tracks laid out chronologically) or import DaVinci Resolve XML/FCPXML.
+            - **Universal Embedded SMPTE Timecode Relinking** — Reads real embedded timecode directly from **Sony XAVC `NonRealTimeMeta` (`LtcChangeTable`)** (FX3/FX30/A7S/A7IV/FX6, even without `*M01.XML` sidecars), **QuickTime `tmcd`/`tc64`**, **WAV BWF `bext`**, and **`ffprobe` tags** so clips link automatically in DaVinci Resolve's Media Pool.
+            - **Zero Compound Clips + Clean Export Suite** — V1 primary-storyline **FCPXML (`v1.9`, `v1.10`, `v1.11`, `v1.13 Latest`)** selectable right in the Save dialog, **Native Binary Linked-Media AAF (`.aaf`)**, **FCP7 XML (`.xml`)**, and **Resolve Studio Direct Push**.
+            - **Bad-Audio Rescue Mode + Reset Sync + Multi-Hour Fluid Zoom** — Switch `Normal` ↔ `Bad Audio` cleanly, reset sync anytime, or start a new shoot with `⌘N` / `⌘W`.
+
+            ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.
-            2. Drag **ResolveSync.app** into your **Applications** folder.
-            3. *(One-time step for open-source ad-hoc builds)* Run in Terminal if macOS Gatekeeper warns:
+            2. Open the DMG and drag **ResolveSync.app** into your **Applications** folder.
+            3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run in Terminal:
                ```bash
                xattr -cr /Applications/ResolveSync.app
                ```
 
-            Licensed under **GNU GPL-3.0**. Free & open source forever.
+            Licensed under **GNU GPL-3.0** — free & open source forever.
           files: |
             dist/ResolveSync-*.dmg
             dist/ResolveSync-*.zip
             dist/appcast.xml
-          generate_release_notes: true
+          generate_release_notes: false

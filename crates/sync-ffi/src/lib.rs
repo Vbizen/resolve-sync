@@ -9,7 +9,7 @@ use sync_engine::{
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_xmeml,
     has_amwa_aaf_sdk, parse_resolve_timeline_xml, validate_aaf_plan_native, AafExportOptions,
-    FcpXmlExportOptions, FcpXmlTimelineMode, XmemlExportOptions,
+    FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, XmemlExportOptions,
 };
 use sync_model::{
     Clip, DriftWarning, FrameRate, MediaMetadata, Project, RationalTime, SyncConfidence,
@@ -414,6 +414,25 @@ impl From<WaveformMipmaps> for FfiWaveformMipmaps {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiFcpXmlVersion {
+    V1_9,
+    V1_10,
+    V1_11,
+    V1_13,
+}
+
+impl From<FfiFcpXmlVersion> for FcpXmlVersion {
+    fn from(v: FfiFcpXmlVersion) -> Self {
+        match v {
+            FfiFcpXmlVersion::V1_9 => FcpXmlVersion::V1_9,
+            FfiFcpXmlVersion::V1_10 => FcpXmlVersion::V1_10,
+            FfiFcpXmlVersion::V1_11 => FcpXmlVersion::V1_11,
+            FfiFcpXmlVersion::V1_13 => FcpXmlVersion::V1_13,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiFcpXmlTimelineMode {
     StackedTimeline,
     NativeMulticam,
@@ -430,6 +449,7 @@ impl From<FfiFcpXmlTimelineMode> for FcpXmlTimelineMode {
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiFcpXmlExportOptions {
+    pub version: FfiFcpXmlVersion,
     pub event_name: String,
     pub width: u32,
     pub height: u32,
@@ -790,6 +810,7 @@ impl SyncSession {
         let xml = export_fcpxml(
             &guard,
             &FcpXmlExportOptions {
+                version: opts.version.into(),
                 event_name: opts.event_name,
                 width: opts.width,
                 height: opts.height,
@@ -1271,13 +1292,14 @@ mod tests {
             .export_fcpxml_to_file(
                 fcpxml_path.to_string_lossy().into_owned(),
                 FfiFcpXmlExportOptions {
+                    version: FfiFcpXmlVersion::V1_10,
                     event_name: "Wedding".into(),
                     width: 1920,
                     height: 1080,
                     start_timecode_seconds: 3600.0,
                     drop_frame: false,
                     timeline_mode: FfiFcpXmlTimelineMode::StackedTimeline,
-                    apply_drift_correction: true,
+                    apply_drift_correction: false,
                     include_island_markers: true,
                     include_drift_markers: true,
                     include_unmatched_markers: true,
@@ -1291,6 +1313,7 @@ mod tests {
             .export_fcpxml_to_file(
                 mc_path.to_string_lossy().into_owned(),
                 FfiFcpXmlExportOptions {
+                    version: FfiFcpXmlVersion::V1_13,
                     event_name: "Wedding".into(),
                     width: 1920,
                     height: 1080,

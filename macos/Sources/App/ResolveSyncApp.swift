@@ -118,7 +118,7 @@ struct ResolveSyncApp: App {
 
                 Divider()
 
-                Button("Export FCPXML v1.9 (DaVinci Resolve .fcpxml)...") {
+                Button("Export FCPXML (DaVinci Resolve .fcpxml)...") {
                     presentExportFcpxmlPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command])
@@ -128,6 +128,12 @@ struct ResolveSyncApp: App {
                     presentExportAafPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(vm.snapshot.clips.isEmpty)
+
+                Button("Export FCP7 XML (DaVinci Resolve .xml)...") {
+                    presentExportXmemlPanel(vm: vm)
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
                 .disabled(vm.snapshot.clips.isEmpty)
             }
             CommandGroup(replacing: .undoRedo) {
@@ -199,6 +205,13 @@ private let allFrameRates: [(FfiFrameRate, String)] = [
     (.fps50, "50"),
     (.fps5994, "59.94"),
     (.fps60, "60"),
+]
+
+private let allFcpxmlVersions: [(FfiFcpXmlVersion, String)] = [
+    (.v113, "v1.13 — Latest (Resolve 20 / 21)"),
+    (.v111, "v1.11 — DaVinci Resolve 19 / 20 / 21"),
+    (.v110, "v1.10 — Universal Default (Resolve 18–21)"),
+    (.v19, "v1.9 — Legacy Compatibility"),
 ]
 
 struct MainWorkspaceView: View {
@@ -499,11 +512,28 @@ struct MainWorkspaceView: View {
             Spacer()
 
             Menu {
-                Button("Export FCPXML v1.9 (DaVinci Resolve .fcpxml)...") {
+                Button("Export FCPXML v\(SyncWorkspaceViewModel.fcpxmlVersionLabel(vm.fcpxmlVersion)) (DaVinci Resolve .fcpxml)...") {
                     presentExportFcpxmlPanel(vm: vm)
                 }
                 Button("Export Linked-Media AAF (.aaf)...") {
                     presentExportAafPanel(vm: vm)
+                }
+                Button("Export FCP7 XML (DaVinci Resolve .xml)...") {
+                    presentExportXmemlPanel(vm: vm)
+                }
+                Divider()
+                Menu("FCPXML Version (v\(SyncWorkspaceViewModel.fcpxmlVersionLabel(vm.fcpxmlVersion)))") {
+                    ForEach(allFcpxmlVersions, id: \.0) { ver, title in
+                        Button {
+                            vm.fcpxmlVersion = ver
+                        } label: {
+                            if vm.fcpxmlVersion == ver {
+                                Label(title, systemImage: "checkmark")
+                            } else {
+                                Text(title)
+                            }
+                        }
+                    }
                 }
                 Divider()
                 Button("Push Directly to Resolve Studio") {
@@ -514,7 +544,7 @@ struct MainWorkspaceView: View {
                     get: { vm.allCameraScratchMutedOnExport },
                     set: { _ in vm.toggleAllCameraScratchMuteOnExport() }
                 ))
-                Toggle("Auto-Correct Clock Drift on Export", isOn: $vm.applyDriftCorrectionOnExport)
+                Toggle("Auto-Correct Clock Drift (<timeMap>)", isOn: $vm.applyDriftCorrectionOnExport)
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
@@ -964,6 +994,14 @@ struct MainWorkspaceView: View {
                         // Metadata Table
                         VStack(alignment: .leading, spacing: 6) {
                             inspectorRow("Timeline Start", TimelineLayout.formatTimecode(seconds: clip.timelineOffsetSeconds, fps: vm.snapshot.timelineFps))
+                            if let srcTc = clip.media.startTimecodeSeconds {
+                                inspectorRow("Source Start TC", TimelineLayout.formatTimecode(seconds: srcTc, fps: clip.media.frameRate ?? vm.snapshot.timelineFps))
+                            } else {
+                                inspectorRow("Source Start TC", "00:00:00:00 (none)")
+                            }
+                            if let clipFps = clip.media.frameRate {
+                                inspectorRow("Clip FPS", "\(SyncWorkspaceViewModel.fpsLabel(clipFps)) fps")
+                            }
                             inspectorRow("Offset (sec)", String(format: "%.4f s", clip.timelineOffsetSeconds))
                             inspectorRow("Duration", String(format: "%.2f s", clip.media.durationSeconds))
                             inspectorRow("Audio Format", "\(clip.media.sampleRate / 1000) kHz • \(clip.media.channels) ch")
@@ -1455,11 +1493,47 @@ private func presentExportFcpxmlPanel(vm: SyncWorkspaceViewModel) {
     let panel = NSSavePanel()
     panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
     panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.fcpxml"
+
+    let label = NSTextField(labelWithString: "FCPXML Version:")
+    label.font = .systemFont(ofSize: 12, weight: .medium)
+    let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 24), pullsDown: false)
+    for (_, title) in allFcpxmlVersions {
+        popup.addItem(withTitle: title)
+    }
+    if let idx = allFcpxmlVersions.firstIndex(where: { $0.0 == vm.fcpxmlVersion }) {
+        popup.selectItem(at: idx)
+    }
+
+    let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 36))
+    label.frame = NSRect(x: 12, y: 9, width: 108, height: 18)
+    popup.frame = NSRect(x: 124, y: 6, width: 264, height: 24)
+    accessory.addSubview(label)
+    accessory.addSubview(popup)
+    panel.accessoryView = accessory
+
     if panel.runModal() == .OK, let url = panel.url {
+        let selectedIdx = popup.indexOfSelectedItem
+        if selectedIdx >= 0 && selectedIdx < allFcpxmlVersions.count {
+            vm.fcpxmlVersion = allFcpxmlVersions[selectedIdx].0
+        }
         do {
-            try vm.exportFcpxml(to: url, mode: .stackedTimeline)
+            try vm.exportFcpxml(to: url, version: vm.fcpxmlVersion, mode: .stackedTimeline)
         } catch {
             vm.reportStatusBanner("FCPXML export failed: \(error.localizedDescription)")
+        }
+    }
+}
+
+@MainActor
+private func presentExportXmemlPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [.xml]
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.xml"
+    if panel.runModal() == .OK, let url = panel.url {
+        do {
+            try vm.exportXmeml(to: url)
+        } catch {
+            vm.reportStatusBanner("FCP7 XML export failed: \(error.localizedDescription)")
         }
     }
 }

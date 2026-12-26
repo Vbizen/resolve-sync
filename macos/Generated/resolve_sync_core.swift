@@ -1456,6 +1456,7 @@ public func FfiConverterTypeFfiDriftWarning_lift(_ buf: RustBuffer) throws -> Ff
 
 
 public struct FfiFcpXmlExportOptions: Equatable, Hashable {
+    public var version: FfiFcpXmlVersion
     public var eventName: String
     public var width: UInt32
     public var height: UInt32
@@ -1469,7 +1470,8 @@ public struct FfiFcpXmlExportOptions: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool) {
+    public init(version: FfiFcpXmlVersion, eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool) {
+        self.version = version
         self.eventName = eventName
         self.width = width
         self.height = height
@@ -1498,6 +1500,7 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiFcpXmlExportOptions {
         return
             try FfiFcpXmlExportOptions(
+                version: FfiConverterTypeFfiFcpXmlVersion.read(from: &buf), 
                 eventName: FfiConverterString.read(from: &buf), 
                 width: FfiConverterUInt32.read(from: &buf), 
                 height: FfiConverterUInt32.read(from: &buf), 
@@ -1512,6 +1515,7 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
     }
 
     public static func write(_ value: FfiFcpXmlExportOptions, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiFcpXmlVersion.write(value.version, into: &buf)
         FfiConverterString.write(value.eventName, into: &buf)
         FfiConverterUInt32.write(value.width, into: &buf)
         FfiConverterUInt32.write(value.height, into: &buf)
@@ -2275,6 +2279,86 @@ public func FfiConverterTypeFfiFcpXmlTimelineMode_lift(_ buf: RustBuffer) throws
 #endif
 @Sendable public func FfiConverterTypeFfiFcpXmlTimelineMode_lower(_ value: FfiFcpXmlTimelineMode) -> RustBuffer {
     return FfiConverterTypeFfiFcpXmlTimelineMode.lower(value)
+}
+
+
+
+
+public enum FfiFcpXmlVersion: Equatable, Hashable {
+    
+    case v19
+    case v110
+    case v111
+    case v113
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiFcpXmlVersion: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiFcpXmlVersion: FfiConverterRustBuffer {
+    typealias SwiftType = FfiFcpXmlVersion
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiFcpXmlVersion {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .v19
+        
+        case 2: return .v110
+        
+        case 3: return .v111
+        
+        case 4: return .v113
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiFcpXmlVersion, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .v19:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .v110:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .v111:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .v113:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiFcpXmlVersion_lift(_ buf: RustBuffer) throws -> FfiFcpXmlVersion {
+    return try FfiConverterTypeFfiFcpXmlVersion.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiFcpXmlVersion_lower(_ value: FfiFcpXmlVersion) -> RustBuffer {
+    return FfiConverterTypeFfiFcpXmlVersion.lower(value)
 }
 
 

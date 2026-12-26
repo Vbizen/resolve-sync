@@ -65,6 +65,7 @@ private struct WorkspaceUIState: Codable {
 @Observable
 public final class SyncWorkspaceViewModel {
     private static let recentProjectsDefaultsKey = "com.resolvesync.recentProjects"
+    private static let fcpxmlVersionDefaultsKey = "com.resolvesync.fcpxmlVersion"
 
     public private(set) var snapshot: FfiProjectSnapshot
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
@@ -108,7 +109,13 @@ public final class SyncWorkspaceViewModel {
     public var showUnmatchedDrawer: Bool = false
     public var renamingTrackId: UInt32? = nil
     public var renameTrackDraft: String = ""
-    public var applyDriftCorrectionOnExport: Bool = true
+    /// Defaults to OFF so DaVinci Resolve never wraps clips in Compound Clips via FCPXML `<timeMap>`.
+    public var applyDriftCorrectionOnExport: Bool = false
+    public var fcpxmlVersion: FfiFcpXmlVersion = SyncWorkspaceViewModel.loadSavedFcpxmlVersion() {
+        didSet {
+            UserDefaults.standard.set(Self.fcpxmlVersionLabel(fcpxmlVersion), forKey: Self.fcpxmlVersionDefaultsKey)
+        }
+    }
     public var syncMode: FfiSyncMode = .normal {
         didSet {
             session.setSyncMode(mode: syncMode)
@@ -229,6 +236,25 @@ public final class SyncWorkspaceViewModel {
         case .fps50: return 50.0
         case .fps5994: return 60_000.0 / 1001.0
         case .fps60: return 60.0
+        }
+    }
+
+    public static func fcpxmlVersionLabel(_ version: FfiFcpXmlVersion) -> String {
+        switch version {
+        case .v19: return "1.9"
+        case .v110: return "1.10"
+        case .v111: return "1.11"
+        case .v113: return "1.13"
+        }
+    }
+
+    public static func loadSavedFcpxmlVersion() -> FfiFcpXmlVersion {
+        switch UserDefaults.standard.string(forKey: fcpxmlVersionDefaultsKey) {
+        case "1.9": return .v19
+        case "1.10": return .v110
+        case "1.11": return .v111
+        case "1.13": return .v113
+        default: return .v110
         }
     }
 
@@ -1328,9 +1354,15 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
-    public func exportFcpxml(to url: URL, mode: FfiFcpXmlTimelineMode = .stackedTimeline) throws {
+    public func exportFcpxml(
+        to url: URL,
+        version: FfiFcpXmlVersion? = nil,
+        mode: FfiFcpXmlTimelineMode = .stackedTimeline
+    ) throws {
         guard ensureExportAllowed() else { return }
+        let ver = version ?? fcpxmlVersion
         let opts = FfiFcpXmlExportOptions(
+            version: ver,
             eventName: "Synced Multicam",
             width: 1920,
             height: 1080,
@@ -1343,8 +1375,9 @@ public final class SyncWorkspaceViewModel {
             includeUnmatchedMarkers: true
         )
         try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
-        let driftSuffix = applyDriftCorrectionOnExport ? " (drift auto-conformed)" : ""
-        statusBanner = "Exported FCPXML v1.9 to \(url.lastPathComponent)\(driftSuffix)"
+        let verLabel = Self.fcpxmlVersionLabel(ver)
+        let driftSuffix = applyDriftCorrectionOnExport ? " (drift timeMap)" : ""
+        statusBanner = "Exported FCPXML v\(verLabel) to \(url.lastPathComponent)\(driftSuffix)"
     }
 
     public func exportXmeml(to url: URL) throws {

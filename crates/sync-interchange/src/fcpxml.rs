@@ -25,19 +25,44 @@ pub enum InterchangeError {
     Aaf(String),
 }
 
+/// Supported FCPXML schema versions for DaVinci Resolve 18–21 and Final Cut Pro.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FcpXmlVersion {
+    /// FCPXML 1.9 — maximum legacy compatibility (DaVinci Resolve 17–21, FCP 10.5+).
+    V1_9,
+    /// FCPXML 1.10 — universal default across DaVinci Resolve 18, 19, 20 & 21.
+    #[default]
+    V1_10,
+    /// FCPXML 1.11 — DaVinci Resolve 19 / 20 / 21.
+    V1_11,
+    /// FCPXML 1.13 — latest DaVinci Resolve 20 / 21 schema.
+    V1_13,
+}
+
+impl FcpXmlVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::V1_9 => "1.9",
+            Self::V1_10 => "1.10",
+            Self::V1_11 => "1.11",
+            Self::V1_13 => "1.13",
+        }
+    }
+}
+
 /// Output timeline shape inside DaVinci Resolve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FcpXmlTimelineMode {
-    /// Traditional stacked multicam timeline (one track per camera/recorder).
+    /// Traditional stacked multicam timeline (Camera 1 on V1 primary storyline, Camera 2..N on V2..Vn, Audio on A1..An).
     StackedTimeline,
-    /// Native DaVinci Resolve Multicam Clip (`<media><multicam>` + `<mc-clip>`) ready for
-    /// live multi-angle switching (keys 1-9) in Resolve's Edit/Cut pages.
+    /// Native DaVinci Resolve Multicam Clip (`<media><multicam>` + `<mc-clip>`).
     NativeMulticam,
 }
 
-/// Configuration for FCPXML v1.9 export targeting DaVinci Resolve.
+/// Configuration for FCPXML (v1.9–v1.13) export targeting DaVinci Resolve.
 #[derive(Debug, Clone)]
 pub struct FcpXmlExportOptions {
+    pub version: FcpXmlVersion,
     pub event_name: String,
     pub width: u32,
     pub height: u32,
@@ -45,8 +70,8 @@ pub struct FcpXmlExportOptions {
     pub start_timecode_seconds: f64,
     pub drop_frame: bool,
     pub timeline_mode: FcpXmlTimelineMode,
-    /// When true, clips carrying a `DriftWarning` receive an exact FCPXML `<timeMap>`
-    /// linear speed conform to eliminate accumulated clock drift in Resolve.
+    /// When true, clips carrying a `DriftWarning` receive an FCPXML `<timeMap>` speed conform.
+    /// Defaults to `false` because DaVinci Resolve wraps `<timeMap>` clips in Compound Clips.
     pub apply_drift_correction: bool,
     pub include_island_markers: bool,
     pub include_drift_markers: bool,
@@ -56,6 +81,7 @@ pub struct FcpXmlExportOptions {
 impl Default for FcpXmlExportOptions {
     fn default() -> Self {
         Self {
+            version: FcpXmlVersion::V1_10,
             event_name: "Synced Multicam".to_string(),
             width: 1920,
             height: 1080,
@@ -70,15 +96,16 @@ impl Default for FcpXmlExportOptions {
     }
 }
 
-/// Export a synced `Project` into a DaVinci Resolve-compatible FCPXML v1.9 document.
+/// Export a synced `Project` into a DaVinci Resolve-compatible FCPXML (v1.9–v1.13) document.
 ///
 /// Design details for Resolve reliability:
-/// - Primary `<spine>` holds a single `<gap>` spanning the timeline; tracks attach via explicit
-///   lanes (`lane="1", "2", ...` for cameras, `lane="-1", "-2", ...` for external audio) so
-///   stop-start gaps and disconnected islands never cause ripple shifts.
+/// - Camera 1 sits directly on the primary `<spine>` (`V1`) with sequential `<gap>` elements
+///   between stop-start takes (matching Resolve's own native FCPXML export, with no empty V1
+///   track and no Compound Clip wrappers). Additional cameras attach on `lane="1", "2", ...`
+///   (`V2..Vn`) and external audio tracks attach on `lane="-1", "-2", ...` (`A1..An`).
 /// - Every unique media path gets a distinct `<asset id="rN" uid="...">` + `<media-rep>` with
-///   full `file://` URI and native `<format>` / embedded SMPTE `start` timecode to prevent
-///   Resolve Media Pool timecode extent mismatches and same-name relinking collisions.
+///   full `file://` URI, native `<format>`, and embedded SMPTE `start` timecode so Resolve
+///   links directly to Media Pool clips without timecode-extent mismatches or filename collisions.
 /// - Video clips snap to timeline frame boundaries (`RationalTime::snap_to_frame`); external audio
 ///   preserves sub-frame sample precision (`1/48000s` or source sample rate).
 /// - Camera tracks with `mute_scratch_audio_on_export = true` emit `<adjust-volume amount="-96dB"/>`
@@ -94,7 +121,7 @@ pub fn export_fcpxml(
     writer.write_event(Event::DocType(quick_xml::events::BytesText::new("fcpxml")))?;
 
     let mut root = BytesStart::new("fcpxml");
-    root.push_attribute(("version", "1.9"));
+    root.push_attribute(("version", opts.version.as_str()));
     writer.write_event(Event::Start(root))?;
 
     // Build format & asset tables
@@ -102,15 +129,27 @@ pub fn export_fcpxml(
     let seq_frame_dur = seq_fps.frame_duration();
     let seq_format_name = fcpxml_format_name(opts.width, opts.height, seq_fps);
 
-    // Map track_id -> lane index (+1, +2, ... for Camera; -1, -2, ... for ExternalAudio)
+    // Primary storyline track (V1 = lane 0): first Camera track if present.
+    // Remaining Camera tracks get lanes +1, +2, ... (V2, V3, ...).
+    // ExternalAudio tracks get lanes -1, -2, ... (A1, A2, ...).
+    let primary_track_id: Option<TrackId> = project
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Camera)
+        .map(|t| t.id);
+
     let mut track_lanes: HashMap<TrackId, i32> = HashMap::new();
     let mut cam_lane = 0i32;
     let mut aud_lane = 0i32;
     for track in &project.tracks {
         match track.kind {
             TrackKind::Camera => {
-                cam_lane += 1;
-                track_lanes.insert(track.id, cam_lane);
+                if Some(track.id) == primary_track_id {
+                    track_lanes.insert(track.id, 0);
+                } else {
+                    cam_lane += 1;
+                    track_lanes.insert(track.id, cam_lane);
+                }
             }
             TrackKind::ExternalAudio => {
                 aud_lane -= 1;
@@ -399,15 +438,102 @@ pub fn export_fcpxml(
 
     match opts.timeline_mode {
         FcpXmlTimelineMode::StackedTimeline => {
-            let mut gap_el = BytesStart::new("gap");
-            gap_el.push_attribute(("name", "Timeline Base"));
-            gap_el.push_attribute(("offset", tc_start_str.as_str()));
-            gap_el.push_attribute(("start", "0s"));
-            gap_el.push_attribute(("duration", dur_str.as_str()));
-            writer.write_event(Event::Start(gap_el))?;
+            struct SpineItem {
+                seq_start_rt: RationalTime,
+                seq_dur_rt: RationalTime,
+                local_start_rt: RationalTime,
+                clip_idx: Option<usize>,
+            }
 
-            let mut clip_order: Vec<usize> = (0..project.clips.len()).collect();
-            clip_order.sort_by(|&a, &b| {
+            let mut spine_items: Vec<SpineItem> = Vec::new();
+            let mut primary_indices: Vec<usize> = match primary_track_id {
+                Some(ptid) => project
+                    .clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| c.track_id == ptid)
+                    .map(|(i, _)| i)
+                    .collect(),
+                None => Vec::new(),
+            };
+            primary_indices.sort_by(|&a, &b| {
+                project.clips[a]
+                    .timeline_offset_seconds
+                    .total_cmp(&project.clips[b].timeline_offset_seconds)
+            });
+
+            let mut cursor_rt = RationalTime::ZERO;
+            for idx in primary_indices {
+                let clip = &project.clips[idx];
+                let mut clip_start_rt =
+                    RationalTime::snap_to_frame(clip.timeline_offset_seconds.max(0.0), seq_fps);
+                if clip_start_rt.to_seconds() < cursor_rt.to_seconds() {
+                    clip_start_rt = cursor_rt;
+                }
+                let gap_sec = clip_start_rt.to_seconds() - cursor_rt.to_seconds();
+                if gap_sec > 1e-6 {
+                    let gap_dur = RationalTime::snap_to_frame(gap_sec, seq_fps);
+                    if gap_dur.num > 0 {
+                        spine_items.push(SpineItem {
+                            seq_start_rt: cursor_rt,
+                            seq_dur_rt: gap_dur,
+                            local_start_rt: RationalTime::ZERO,
+                            clip_idx: None,
+                        });
+                        cursor_rt = clip_start_rt;
+                    }
+                }
+
+                let clip_fps = clip.media.frame_rate.unwrap_or(seq_fps);
+                let (clip_src_start, clip_dur, _, _) =
+                    compute_clip_timing(clip, true, clip_fps, seq_fps, opts.apply_drift_correction);
+                spine_items.push(SpineItem {
+                    seq_start_rt: cursor_rt,
+                    seq_dur_rt: clip_dur,
+                    local_start_rt: clip_src_start,
+                    clip_idx: Some(idx),
+                });
+                cursor_rt = RationalTime::snap_to_frame(
+                    cursor_rt.to_seconds() + clip_dur.to_seconds(),
+                    seq_fps,
+                );
+            }
+
+            let tail_sec = total_dur.to_seconds() - cursor_rt.to_seconds();
+            if spine_items.is_empty() || tail_sec > 1e-6 {
+                let tail_dur = if spine_items.is_empty() {
+                    total_dur
+                } else {
+                    RationalTime::snap_to_frame(tail_sec, seq_fps)
+                };
+                if tail_dur.num > 0 {
+                    spine_items.push(SpineItem {
+                        seq_start_rt: cursor_rt,
+                        seq_dur_rt: tail_dur,
+                        local_start_rt: RationalTime::ZERO,
+                        clip_idx: None,
+                    });
+                }
+            }
+
+            let find_spine_index = |seq_sec: f64| -> usize {
+                let mut best = 0usize;
+                for (si, item) in spine_items.iter().enumerate() {
+                    if item.seq_start_rt.to_seconds() <= seq_sec + 1e-6 {
+                        best = si;
+                    } else {
+                        break;
+                    }
+                }
+                best
+            };
+
+            // Attach non-primary clips (V2..Vn, A1..An) to their covering spine item.
+            let mut attached_clips: Vec<Vec<usize>> = vec![Vec::new(); spine_items.len()];
+            let mut connected_indices: Vec<usize> = (0..project.clips.len())
+                .filter(|&i| Some(project.clips[i].track_id) != primary_track_id)
+                .collect();
+            connected_indices.sort_by(|&a, &b| {
                 let la = track_lanes.get(&project.clips[a].track_id).copied().unwrap_or(0);
                 let lb = track_lanes.get(&project.clips[b].track_id).copied().unwrap_or(0);
                 la.cmp(&lb).then_with(|| {
@@ -416,40 +542,155 @@ pub fn export_fcpxml(
                         .total_cmp(&project.clips[b].timeline_offset_seconds)
                 })
             });
-
-            for idx in clip_order {
-                let clip = &project.clips[idx];
-                let track = track_by_id.get(&clip.track_id).copied();
-                let is_video = track.map(|t| t.kind == TrackKind::Camera).unwrap_or(false);
-                let mute_audio = track
-                    .map(|t| t.mute_scratch_audio_on_export)
-                    .unwrap_or(false);
-                let lane = track_lanes.get(&clip.track_id).copied().unwrap_or(1);
-                let key = (clip.media.path.clone(), clip.content_hash.clone());
-                let rid = asset_ids.get(&key).unwrap();
-                let clip_fps = clip.media.frame_rate.unwrap_or(seq_fps);
-                let asset_fmt_id = format_ids
-                    .get(&clip_fps)
-                    .map(String::as_str)
-                    .unwrap_or("r1");
-
-                let _ = write_asset_clip(
-                    &mut writer,
-                    clip,
-                    rid,
-                    asset_fmt_id,
-                    clip_fps,
-                    Some(lane),
-                    is_video,
-                    mute_audio,
-                    seq_fps,
-                    opts.apply_drift_correction,
-                    clip.timeline_offset_seconds,
-                )?;
+            for idx in connected_indices {
+                let si = find_spine_index(project.clips[idx].timeline_offset_seconds.max(0.0));
+                attached_clips[si].push(idx);
             }
 
-            write_timeline_markers(&mut writer, project, opts, seq_fps, &marker_dur_s)?;
-            writer.write_event(Event::End(BytesEnd::new("gap")))?;
+            // Attach timeline markers to their covering spine item.
+            let mut attached_markers: Vec<Vec<(f64, String)>> = vec![Vec::new(); spine_items.len()];
+            for (m_sec, m_label) in collect_timeline_markers(project, opts) {
+                let si = find_spine_index(m_sec.max(0.0));
+                attached_markers[si].push((m_sec.max(0.0), m_label));
+            }
+
+            let tc_start_sec = tc_start.to_seconds();
+            for (si, item) in spine_items.iter().enumerate() {
+                let item_seq_origin = item.seq_start_rt.to_seconds();
+                let item_local_start = item.local_start_rt.to_seconds();
+                let item_abs_offset =
+                    RationalTime::snap_to_frame(tc_start_sec + item_seq_origin, seq_fps);
+                let children = &attached_clips[si];
+                let markers = &attached_markers[si];
+
+                match item.clip_idx {
+                    None => {
+                        let off_s = item_abs_offset.to_fcpxml_string();
+                        let gap_dur_s = item.seq_dur_rt.to_fcpxml_string();
+                        let mut gap_el = BytesStart::new("gap");
+                        gap_el.push_attribute(("name", "Gap"));
+                        gap_el.push_attribute(("offset", off_s.as_str()));
+                        gap_el.push_attribute(("start", "0s"));
+                        gap_el.push_attribute(("duration", gap_dur_s.as_str()));
+
+                        if children.is_empty() && markers.is_empty() {
+                            writer.write_event(Event::Empty(gap_el))?;
+                        } else {
+                            writer.write_event(Event::Start(gap_el))?;
+                            for &c_idx in children {
+                                let c = &project.clips[c_idx];
+                                let track = track_by_id.get(&c.track_id).copied();
+                                let is_video =
+                                    track.map(|t| t.kind == TrackKind::Camera).unwrap_or(false);
+                                let mute_audio = track
+                                    .map(|t| t.mute_scratch_audio_on_export)
+                                    .unwrap_or(false);
+                                let lane = track_lanes.get(&c.track_id).copied().unwrap_or(1);
+                                let key = (c.media.path.clone(), c.content_hash.clone());
+                                let rid = asset_ids.get(&key).unwrap();
+                                let c_fps = c.media.frame_rate.unwrap_or(seq_fps);
+                                let c_fmt = format_ids.get(&c_fps).map(String::as_str).unwrap_or("r1");
+                                let child_off_sec =
+                                    item_local_start + (c.timeline_offset_seconds - item_seq_origin);
+                                let _ = write_asset_clip(
+                                    &mut writer,
+                                    c,
+                                    rid,
+                                    c_fmt,
+                                    c_fps,
+                                    Some(lane),
+                                    is_video,
+                                    mute_audio,
+                                    seq_fps,
+                                    opts.apply_drift_correction,
+                                    child_off_sec,
+                                )?;
+                            }
+                            for (m_sec, m_label) in markers {
+                                let local_m =
+                                    item_local_start + (*m_sec - item_seq_origin);
+                                let m_rt = RationalTime::snap_to_frame(local_m, seq_fps);
+                                let m_s = m_rt.to_fcpxml_string();
+                                let mut m = BytesStart::new("marker");
+                                m.push_attribute(("start", m_s.as_str()));
+                                m.push_attribute(("duration", marker_dur_s.as_str()));
+                                m.push_attribute(("value", m_label.as_str()));
+                                writer.write_event(Event::Empty(m))?;
+                            }
+                            writer.write_event(Event::End(BytesEnd::new("gap")))?;
+                        }
+                    }
+                    Some(p_idx) => {
+                        let p_clip = &project.clips[p_idx];
+                        let p_track = track_by_id.get(&p_clip.track_id).copied();
+                        let p_mute = p_track
+                            .map(|t| t.mute_scratch_audio_on_export)
+                            .unwrap_or(false);
+                        let p_key = (p_clip.media.path.clone(), p_clip.content_hash.clone());
+                        let p_rid = asset_ids.get(&p_key).unwrap();
+                        let p_fps = p_clip.media.frame_rate.unwrap_or(seq_fps);
+                        let p_fmt = format_ids.get(&p_fps).map(String::as_str).unwrap_or("r1");
+
+                        let _ = write_asset_clip_with_children(
+                            &mut writer,
+                            p_clip,
+                            p_rid,
+                            p_fmt,
+                            p_fps,
+                            None, // V1 primary storyline — no lane attribute!
+                            true,
+                            p_mute,
+                            seq_fps,
+                            opts.apply_drift_correction,
+                            item_abs_offset.to_seconds(),
+                            !children.is_empty() || !markers.is_empty(),
+                            |w| {
+                                for &c_idx in children {
+                                    let c = &project.clips[c_idx];
+                                    let track = track_by_id.get(&c.track_id).copied();
+                                    let is_video =
+                                        track.map(|t| t.kind == TrackKind::Camera).unwrap_or(false);
+                                    let mute_audio = track
+                                        .map(|t| t.mute_scratch_audio_on_export)
+                                        .unwrap_or(false);
+                                    let lane = track_lanes.get(&c.track_id).copied().unwrap_or(1);
+                                    let key = (c.media.path.clone(), c.content_hash.clone());
+                                    let rid = asset_ids.get(&key).unwrap();
+                                    let c_fps = c.media.frame_rate.unwrap_or(seq_fps);
+                                    let c_fmt =
+                                        format_ids.get(&c_fps).map(String::as_str).unwrap_or("r1");
+                                    let child_off_sec = item_local_start
+                                        + (c.timeline_offset_seconds - item_seq_origin);
+                                    let _ = write_asset_clip(
+                                        w,
+                                        c,
+                                        rid,
+                                        c_fmt,
+                                        c_fps,
+                                        Some(lane),
+                                        is_video,
+                                        mute_audio,
+                                        seq_fps,
+                                        opts.apply_drift_correction,
+                                        child_off_sec,
+                                    )?;
+                                }
+                                for (m_sec, m_label) in markers {
+                                    let local_m = item_local_start + (*m_sec - item_seq_origin);
+                                    let m_rt = RationalTime::snap_to_frame(local_m, seq_fps);
+                                    let m_s = m_rt.to_fcpxml_string();
+                                    let mut m = BytesStart::new("marker");
+                                    m.push_attribute(("start", m_s.as_str()));
+                                    m.push_attribute(("duration", marker_dur_s.as_str()));
+                                    m.push_attribute(("value", m_label.as_str()));
+                                    w.write_event(Event::Empty(m))?;
+                                }
+                                Ok(())
+                            },
+                        )?;
+                    }
+                }
+            }
         }
         FcpXmlTimelineMode::NativeMulticam => {
             let mc_name = format!("{} (Multicam)", project.name);
@@ -490,6 +731,59 @@ pub fn export_fcpxml(
     Ok(String::from_utf8(bytes)?)
 }
 
+fn compute_clip_timing(
+    clip: &sync_model::Clip,
+    is_video: bool,
+    clip_fps: FrameRate,
+    seq_fps: FrameRate,
+    apply_drift_correction: bool,
+) -> (RationalTime, RationalTime, RationalTime, bool) {
+    let sample_rate_i64 = clip.media.sample_rate.max(48_000) as i64;
+    let source_dur_sec = clip.media.duration_seconds;
+    let drift_ppm = if apply_drift_correction {
+        clip.drift_warning.map(|dw| dw.ppm)
+    } else {
+        None
+    };
+    let has_timemap = drift_ppm.map(|p| p.abs() >= 0.5).unwrap_or(false);
+
+    let source_dur_rt = if is_video {
+        RationalTime::snap_to_frame(source_dur_sec, clip_fps)
+    } else {
+        RationalTime::from_seconds_quantized(source_dur_sec, sample_rate_i64)
+    };
+
+    let effective_dur_sec = match drift_ppm {
+        Some(ppm) if ppm.abs() >= 0.5 => source_dur_sec * (1.0 - ppm * 1.0e-6),
+        _ => source_dur_sec,
+    };
+
+    let clip_dur = if has_timemap {
+        if is_video {
+            RationalTime::snap_to_frame(effective_dur_sec, seq_fps)
+        } else {
+            RationalTime::from_seconds_quantized(effective_dur_sec, sample_rate_i64)
+        }
+    } else if !is_video || clip_fps == seq_fps {
+        source_dur_rt
+    } else {
+        let mut d = RationalTime::snap_to_frame(source_dur_sec, seq_fps);
+        let seq_fd = seq_fps.frame_duration();
+        if d.to_seconds() > source_dur_rt.to_seconds() + 1e-9 && d.num > seq_fd.num {
+            d = RationalTime::new(d.num - seq_fd.num, d.den);
+        }
+        d
+    };
+
+    let clip_src_start = match clip.media.start_timecode {
+        Some(tc) if is_video => RationalTime::snap_to_frame(tc.to_seconds(), clip_fps),
+        Some(tc) => RationalTime::from_seconds_quantized(tc.to_seconds(), sample_rate_i64),
+        None => RationalTime::ZERO,
+    };
+
+    (clip_src_start, clip_dur, source_dur_rt, has_timemap)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_asset_clip(
     writer: &mut Writer<Cursor<Vec<u8>>>,
@@ -504,6 +798,42 @@ fn write_asset_clip(
     apply_drift_correction: bool,
     offset_sec: f64,
 ) -> Result<f64, InterchangeError> {
+    write_asset_clip_with_children(
+        writer,
+        clip,
+        rid,
+        asset_fmt_id,
+        clip_fps,
+        lane,
+        is_video,
+        mute_audio,
+        seq_fps,
+        apply_drift_correction,
+        offset_sec,
+        false,
+        |_| Ok(()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_asset_clip_with_children<F>(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    clip: &sync_model::Clip,
+    rid: &str,
+    asset_fmt_id: &str,
+    clip_fps: FrameRate,
+    lane: Option<i32>,
+    is_video: bool,
+    mute_audio: bool,
+    seq_fps: FrameRate,
+    apply_drift_correction: bool,
+    offset_sec: f64,
+    has_extra_children: bool,
+    write_children: F,
+) -> Result<f64, InterchangeError>
+where
+    F: FnOnce(&mut Writer<Cursor<Vec<u8>>>) -> Result<(), InterchangeError>,
+{
     let sample_rate_i64 = clip.media.sample_rate.max(48_000) as i64;
     let clip_offset = if is_video {
         RationalTime::snap_to_frame(offset_sec, seq_fps)
@@ -511,67 +841,13 @@ fn write_asset_clip(
         RationalTime::from_seconds_quantized(offset_sec, sample_rate_i64)
     };
 
-    let source_dur_sec = clip.media.duration_seconds;
-    let drift_ppm = if apply_drift_correction {
-        clip.drift_warning.map(|dw| dw.ppm)
-    } else {
-        None
-    };
-    let has_timemap = drift_ppm.map(|p| p.abs() >= 0.5).unwrap_or(false);
+    let (clip_src_start, clip_dur, source_dur_rt, has_timemap) =
+        compute_clip_timing(clip, is_video, clip_fps, seq_fps, apply_drift_correction);
 
-    // Exact source duration matching `<asset duration="...">`
-    let source_dur_rt = if is_video {
-        RationalTime::snap_to_frame(source_dur_sec, clip_fps)
-    } else {
-        RationalTime::from_seconds_quantized(source_dur_sec, sample_rate_i64)
-    };
-
-    // Corrected timeline duration = source_duration * (1 - signed_ppm * 1e-6)
-    let effective_dur_sec = match drift_ppm {
-        Some(ppm) if ppm.abs() >= 0.5 => source_dur_sec * (1.0 - ppm * 1.0e-6),
-        _ => source_dur_sec,
-    };
-
-    let clip_dur = if has_timemap {
-        if is_video {
-            RationalTime::snap_to_frame(effective_dur_sec, seq_fps)
-        } else {
-            RationalTime::from_seconds_quantized(effective_dur_sec, sample_rate_i64)
-        }
-    } else if !is_video || clip_fps == seq_fps {
-        // Identical to `<asset duration="...">` so Resolve sees exact media extent
-        source_dur_rt
-    } else {
-        // Mixed-FPS video clip on a different timeline FPS: snap to sequence frames without
-        // ever exceeding the source asset's duration (which triggers Resolve timecode-extent errors).
-        let mut d = RationalTime::snap_to_frame(source_dur_sec, seq_fps);
-        let seq_fd = seq_fps.frame_duration();
-        if d.to_seconds() > source_dur_rt.to_seconds() + 1e-9 && d.num > seq_fd.num {
-            d = RationalTime::new(d.num - seq_fd.num, d.den);
-        }
-        d
-    };
-
-    // Identical quantization to `<asset start="...">` so `<asset-clip start>` matches Media Pool TC.
-    let clip_src_start = match clip.media.start_timecode {
-        Some(tc) if is_video => RationalTime::snap_to_frame(tc.to_seconds(), clip_fps),
-        Some(tc) => RationalTime::from_seconds_quantized(tc.to_seconds(), sample_rate_i64),
-        None => RationalTime::ZERO,
-    };
     let off_s = clip_offset.to_fcpxml_string();
     let start_s = clip_src_start.to_fcpxml_string();
     let dur_s = clip_dur.to_fcpxml_string();
     let lane_s = lane.map(|l| l.to_string());
-
-    let audio_role = if is_video {
-        if mute_audio {
-            "scratch.muted"
-        } else {
-            "dialogue.camera"
-        }
-    } else {
-        "dialogue.master"
-    };
 
     let mut ac = BytesStart::new("asset-clip");
     ac.push_attribute(("ref", rid));
@@ -587,11 +863,11 @@ fn write_asset_clip(
     } else if mute_audio {
         ac.push_attribute(("enabled", "0"));
     }
-    ac.push_attribute(("audioRole", audio_role));
+    ac.push_attribute(("audioRole", "dialogue"));
 
     let has_mute_vol = is_video && mute_audio;
 
-    if has_timemap || has_mute_vol {
+    if has_timemap || has_mute_vol || has_extra_children {
         writer.write_event(Event::Start(ac))?;
         if has_timemap {
             let src_end = RationalTime::from_seconds_quantized(
@@ -619,12 +895,53 @@ fn write_asset_clip(
             vol.push_attribute(("amount", "-96dB"));
             writer.write_event(Event::Empty(vol))?;
         }
+        if has_extra_children {
+            write_children(writer)?;
+        }
         writer.write_event(Event::End(BytesEnd::new("asset-clip")))?;
     } else {
         writer.write_event(Event::Empty(ac))?;
     }
 
     Ok(clip_dur.to_seconds())
+}
+
+fn collect_timeline_markers(project: &Project, opts: &FcpXmlExportOptions) -> Vec<(f64, String)> {
+    let mut out = Vec::new();
+    if opts.include_island_markers {
+        for island in &project.islands {
+            out.push((island.start_seconds, island.name.clone()));
+        }
+    }
+    if opts.include_drift_markers {
+        for clip in &project.clips {
+            if let Some(dw) = clip.drift_warning {
+                let prefix = if opts.apply_drift_correction {
+                    "DRIFT CONFORMED"
+                } else {
+                    "DRIFT WARNING"
+                };
+                out.push((
+                    clip.timeline_offset_seconds,
+                    format!(
+                        "{prefix}: {} ({:+.1} ppm / ~{:.2} frames)",
+                        clip.name, dw.ppm, dw.estimated_slip_frames
+                    ),
+                ));
+            }
+        }
+    }
+    if opts.include_unmatched_markers {
+        for clip in &project.clips {
+            if matches!(clip.status, SyncStatus::Unmatched) {
+                out.push((
+                    clip.timeline_offset_seconds,
+                    format!("UNMATCHED: {}", clip.name),
+                ));
+            }
+        }
+    }
+    out
 }
 
 fn write_timeline_markers(
@@ -1304,7 +1621,8 @@ mod tests {
 
         let xml = export_fcpxml(&p, &FcpXmlExportOptions::default()).unwrap();
         assert!(xml.contains("<!DOCTYPE fcpxml>"));
-        assert!(xml.contains("version=\"1.9\""));
+        assert!(xml.contains("version=\"1.10\""));
+        assert!(!xml.contains("<timeMap>"), "default export must not emit <timeMap> (avoids Resolve Compound Clips)");
         assert!(xml.contains("adjust-volume amount=\"-96dB\""));
         assert!(xml.contains("DRIFT WARNING: Ceremony Master.wav"));
         assert!(xml.contains("file:///Volumes/Card%20A/C0001.MP4"));
@@ -1327,7 +1645,9 @@ mod tests {
             parsed.clips[1].media.path,
             PathBuf::from("/Volumes/Card B/C0001.MP4")
         );
-        // Verify sub-frame sample precision survived for external audio
+        // Verify exact video & sub-frame audio offsets survived V1 spine + connected lanes roundtrip
+        assert!((parsed.clips[0].timeline_offset_seconds - 5.005).abs() < 0.05);
+        assert!((parsed.clips[1].timeline_offset_seconds - 10.010).abs() < 0.05);
         assert!((parsed.clips[2].timeline_offset_seconds - 0.0125).abs() < 1e-6);
     }
 
@@ -1372,16 +1692,22 @@ mod tests {
     }
 
     #[test]
-    fn exports_fcpxml_1_9_with_embedded_sony_timecode_and_mixed_fps_formats() {
+    fn exports_fcpxml_versions_v1_spine_sony_timecode_and_mixed_fps() {
         let mut p = Project::new("Sony Multicam", FrameRate::Fps23_976);
         let cam_a = p.add_track("A7S3", TrackKind::Camera);
         let cam_b = p.add_track("FX3 60p", TrackKind::Camera);
         let rec = p.add_track("Zoom BWF", TrackKind::ExternalAudio);
 
         // Sony A7S clip with real embedded TC 14:23:11:05 at 23.976 fps
-        let tc_a = RationalTime::snap_to_frame(14.0 * 3600.0 + 23.0 * 60.0 + 11.0 + 5.0 * (1001.0 / 24_000.0), FrameRate::Fps23_976);
+        let tc_a = RationalTime::snap_to_frame(
+            14.0 * 3600.0 + 23.0 * 60.0 + 11.0 + 5.0 * (1001.0 / 24_000.0),
+            FrameRate::Fps23_976,
+        );
         // Sony FX3 59.94 fps clip with embedded TC 14:23:15:10
-        let tc_b = RationalTime::snap_to_frame(14.0 * 3600.0 + 23.0 * 60.0 + 15.0 + 10.0 * (1001.0 / 60_000.0), FrameRate::Fps59_94);
+        let tc_b = RationalTime::snap_to_frame(
+            14.0 * 3600.0 + 23.0 * 60.0 + 15.0 + 10.0 * (1001.0 / 60_000.0),
+            FrameRate::Fps59_94,
+        );
         // BWF WAV with embedded TimeReference at 14:23:00.000
         let tc_rec = RationalTime::from_seconds_quantized(14.0 * 3600.0 + 23.0 * 60.0, 48_000);
 
@@ -1434,32 +1760,53 @@ mod tests {
         p.clips[c1.0 as usize].timeline_offset_seconds = 15.0;
         p.clips[c2.0 as usize].timeline_offset_seconds = 0.0;
 
-        let xml = export_fcpxml(&p, &FcpXmlExportOptions::default()).unwrap();
-        assert!(xml.contains("<fcpxml version=\"1.9\">"));
-        // Two formats declared: r1 (23.976 sequence) and r2 (59.94 native clip format)
-        assert!(xml.contains("id=\"r1\" name=\"FFVideoFormat1080p2398\" frameDuration=\"1001/24000s\""));
-        assert!(xml.contains("id=\"r2\" name=\"FFVideoFormat1080p5994\" frameDuration=\"1001/60000s\""));
+        for (ver, expected_str) in [
+            (FcpXmlVersion::V1_9, "1.9"),
+            (FcpXmlVersion::V1_10, "1.10"),
+            (FcpXmlVersion::V1_11, "1.11"),
+            (FcpXmlVersion::V1_13, "1.13"),
+        ] {
+            let xml = export_fcpxml(
+                &p,
+                &FcpXmlExportOptions {
+                    version: ver,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(xml.contains(&format!("<fcpxml version=\"{expected_str}\">")));
+            // Two formats declared: r1 (23.976 sequence) and r2 (59.94 native clip format)
+            assert!(xml.contains("id=\"r1\" name=\"FFVideoFormat1080p2398\" frameDuration=\"1001/24000s\""));
+            assert!(xml.contains("id=\"r2\" name=\"FFVideoFormat1080p5994\" frameDuration=\"1001/60000s\""));
 
-        // Exact matching non-zero SMPTE start timecode on both <asset> and <asset-clip>
-        let tc_a_str = tc_a.to_fcpxml_string();
-        let tc_b_str = tc_b.to_fcpxml_string();
-        assert!(xml.contains(&format!("name=\"A7S19266.MP4\"")));
-        assert_eq!(xml.matches(&format!("start=\"{tc_a_str}\"")).count(), 2);
-        assert_eq!(xml.matches(&format!("start=\"{tc_b_str}\"")).count(), 2);
-        // 59.94 clip references its native r2 format on both <asset> and <asset-clip>
-        assert!(xml.contains("name=\"FX300012.MP4\""));
-        assert_eq!(xml.matches("format=\"r2\"").count(), 2);
+            // Camera 1 (A7S19266.MP4) sits directly on V1 primary storyline (no lane attr on its asset-clip)
+            // Camera 2 (FX300012.MP4) sits on lane="1" (V2), attached inside A7S19266.MP4
+            // Audio (ZOOM001.WAV) sits on lane="-1" (A1)
+            assert!(xml.contains("lane=\"1\""));
+            assert!(xml.contains("lane=\"-1\""));
+            assert!(!xml.contains("lane=\"2\""));
 
-        // Round-trip parse preserves embedded timecodes and mixed clip FPS!
-        let parsed = parse_fcpxml(&xml).unwrap();
-        assert_eq!(parsed.timeline_fps, FrameRate::Fps23_976);
-        let a7s = parsed.clips.iter().find(|c| c.name == "A7S19266.MP4").unwrap();
-        let fx3 = parsed.clips.iter().find(|c| c.name == "FX300012.MP4").unwrap();
-        let bwf = parsed.clips.iter().find(|c| c.name == "ZOOM001.WAV").unwrap();
-        assert_eq!(a7s.media.frame_rate, Some(FrameRate::Fps23_976));
-        assert_eq!(fx3.media.frame_rate, Some(FrameRate::Fps59_94));
-        assert!((a7s.media.start_timecode.unwrap().to_seconds() - tc_a.to_seconds()).abs() < 1e-6);
-        assert!((fx3.media.start_timecode.unwrap().to_seconds() - tc_b.to_seconds()).abs() < 1e-6);
-        assert!((bwf.media.start_timecode.unwrap().to_seconds() - tc_rec.to_seconds()).abs() < 1e-6);
+            // Exact matching non-zero SMPTE start timecode on both <asset> and <asset-clip>
+            let tc_a_str = tc_a.to_fcpxml_string();
+            let tc_b_str = tc_b.to_fcpxml_string();
+            assert_eq!(xml.matches(&format!("start=\"{tc_a_str}\"")).count(), 2);
+            assert_eq!(xml.matches(&format!("start=\"{tc_b_str}\"")).count(), 2);
+            assert_eq!(xml.matches("format=\"r2\"").count(), 2);
+
+            // Round-trip parse preserves embedded timecodes, mixed clip FPS, and exact timeline offsets!
+            let parsed = parse_fcpxml(&xml).unwrap();
+            assert_eq!(parsed.timeline_fps, FrameRate::Fps23_976);
+            let a7s = parsed.clips.iter().find(|c| c.name == "A7S19266.MP4").unwrap();
+            let fx3 = parsed.clips.iter().find(|c| c.name == "FX300012.MP4").unwrap();
+            let bwf = parsed.clips.iter().find(|c| c.name == "ZOOM001.WAV").unwrap();
+            assert_eq!(a7s.media.frame_rate, Some(FrameRate::Fps23_976));
+            assert_eq!(fx3.media.frame_rate, Some(FrameRate::Fps59_94));
+            assert!((a7s.timeline_offset_seconds - 11.0).abs() < 0.05);
+            assert!((fx3.timeline_offset_seconds - 15.0).abs() < 0.05);
+            assert!((bwf.timeline_offset_seconds - 0.0).abs() < 1e-6);
+            assert!((a7s.media.start_timecode.unwrap().to_seconds() - tc_a.to_seconds()).abs() < 1e-6);
+            assert!((fx3.media.start_timecode.unwrap().to_seconds() - tc_b.to_seconds()).abs() < 1e-6);
+            assert!((bwf.media.start_timecode.unwrap().to_seconds() - tc_rec.to_seconds()).abs() < 1e-6);
+        }
     }
 }

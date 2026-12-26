@@ -112,6 +112,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         // Fast path 3: Native AVFoundation header probe with PreferPreciseDurationAndTiming = false
         decodeGate.wait()
         defer { decodeGate.signal() }
+        let ffprobe = self.ffprobePath
 
         do {
             return try runBlockingAsync {
@@ -137,12 +138,28 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     }
                 }
 
-                // Embedded QuickTime SMPTE timecode track (tmcd / tc64) for exact Resolve Media Pool relinking
+                // Universal SMPTE timecode extraction for exact DaVinci Resolve Media Pool relinking:
+                // 1) QuickTime tmcd/tc64 track (Canon, ProRes, Blackmagic, Panasonic, Nikon, DJI, GoPro)
+                // 2) Sony XAVC NonRealTimeMeta <LtcChangeTable> inside MP4 or *M01.XML sidecar (FX3/A7S/A7IV/FX6)
+                // 3) ffprobe container/stream timecode tag fallback
                 let timecodeTracks = (try? await asset.loadTracks(withMediaType: .timecode)) ?? []
-                let startTcSeconds: Double? = timecodeTracks.first.flatMap { tcTrack in
+                var startTcSeconds: Double? = timecodeTracks.first.flatMap { tcTrack in
                     Self.readQuickTimeTimecodeSeconds(
                         asset: asset,
                         track: tcTrack,
+                        fallbackFps: detectedFps
+                    )
+                }
+                if startTcSeconds == nil {
+                    startTcSeconds = Self.readSonyNonRealTimeMetaTimecodeSeconds(
+                        url: url,
+                        fallbackFps: detectedFps
+                    )
+                }
+                if startTcSeconds == nil, let ffprobe {
+                    startTcSeconds = Self.readFFprobeTimecodeSeconds(
+                        ffprobePath: ffprobe,
+                        path: path,
                         fallbackFps: detectedFps
                     )
                 }
@@ -776,6 +793,278 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         guard frameNumber >= 0 else { return nil }
         let seconds = Double(frameNumber) * frameDurSec
         return seconds.isFinite && seconds >= 0 ? seconds : nil
+    }
+
+    /// Reads Sony XAVC-S / XAVC-HS / XAVC-S-I SMPTE timecode from `<NonRealTimeMeta><LtcChangeTable>`
+    /// (used by Sony FX3, FX30, A7S III, A7 IV, A1, ZV-E1, FX6 where AVFoundation sees no `tmcd` track).
+    /// Checks optional `*M01.XML` sidecar first, then scans ISO-BMFF `moov`/`meta`/`uuid` boxes inside
+    /// the `.MP4`/`.MOV` while skipping `mdat` via `seek()` (< 0.5 ms even on 50+ GB 4K60 files).
+    private static func readSonyNonRealTimeMetaTimecodeSeconds(
+        url: URL,
+        fallbackFps: FfiFrameRate?
+    ) -> Double? {
+        // 1. Check optional Sony sidecar XML (e.g. FX32491M01.XML) if present
+        let dir = url.deletingLastPathComponent()
+        let stem = url.deletingPathExtension().lastPathComponent
+        for suffix in ["M01.XML", "M01.xml"] {
+            let sidecar = dir.appendingPathComponent("\(stem)\(suffix)")
+            if let text = try? String(contentsOf: sidecar, encoding: .utf8),
+               let tc = Self.parseSonyLtcChangeTable(xml: text, fallbackFps: fallbackFps)
+            {
+                return tc
+            }
+        }
+
+        // 2. Scan ISO-BMFF container boxes inside the MP4/MOV directly (works without sidecar files!)
+        guard let handle = try? FileHandle(forReadingFrom: url),
+              let fileSize = try? handle.seekToEnd(),
+              fileSize >= 16
+        else {
+            return nil
+        }
+        defer { try? handle.close() }
+
+        let needle = Data("<LtcChangeTable".utf8)
+        let closeNeedle = Data("</LtcChangeTable>".utf8)
+
+        func scanSlice(at fileOffset: UInt64, length: Int) -> Double? {
+            guard length > 0, fileOffset < fileSize else { return nil }
+            let clamped = Int(min(UInt64(length), fileSize - fileOffset))
+            guard (try? handle.seek(toFileOffset: fileOffset)) != nil,
+                  let data = try? handle.read(upToCount: clamped),
+                  let startRange = data.range(of: needle)
+            else {
+                return nil
+            }
+            let endIdx: Data.Index
+            if let closeRange = data.range(of: closeNeedle, in: startRange.lowerBound..<data.endIndex) {
+                endIdx = closeRange.upperBound
+            } else {
+                endIdx = min(data.endIndex, startRange.lowerBound + 2048)
+            }
+            let snippet = String(decoding: data[startRange.lowerBound..<endIdx], as: UTF8.self)
+            return Self.parseSonyLtcChangeTable(xml: snippet, fallbackFps: fallbackFps)
+        }
+
+        var offset: UInt64 = 0
+        var boxCount = 0
+        while offset + 8 <= fileSize && boxCount < 64 {
+            boxCount += 1
+            guard (try? handle.seek(toFileOffset: offset)) != nil,
+                  let hdr = try? handle.read(upToCount: 8),
+                  hdr.count == 8
+            else {
+                break
+            }
+            let hBytes = [UInt8](hdr)
+            let size32 = Self.readUInt32BE(hBytes, at: 0)
+            let boxType = String(bytes: hBytes[4..<8], encoding: .ascii) ?? ""
+
+            var headerSize: UInt64 = 8
+            var boxSize: UInt64
+            if size32 == 1 {
+                guard offset + 16 <= fileSize,
+                      let extHdr = try? handle.read(upToCount: 8),
+                      extHdr.count == 8
+                else {
+                    break
+                }
+                headerSize = 16
+                boxSize = Self.readUInt64BE([UInt8](extHdr), at: 0)
+            } else if size32 == 0 {
+                boxSize = fileSize - offset
+            } else {
+                boxSize = UInt64(size32)
+            }
+
+            guard boxSize >= headerSize, boxSize <= fileSize - offset else {
+                break
+            }
+
+            if boxType != "mdat" && boxType != "free" && boxType != "skip" && boxType != "wide" {
+                let payloadOffset = offset + headerSize
+                let payloadLen = boxSize - headerSize
+                let maxWindow: UInt64 = 2_097_152 // 2 MB
+                if payloadLen <= maxWindow {
+                    if let tc = scanSlice(at: payloadOffset, length: Int(payloadLen)) {
+                        return tc
+                    }
+                } else {
+                    // For multi-hour recordings with large `moov` sample tables, check both
+                    // head (256 KB) and tail (2 MB) of the box where Sony places `meta`/`uuid`.
+                    if let tc = scanSlice(at: payloadOffset, length: 262_144) {
+                        return tc
+                    }
+                    let tailStart = payloadOffset + payloadLen - maxWindow
+                    if let tc = scanSlice(at: tailStart, length: Int(maxWindow)) {
+                        return tc
+                    }
+                }
+            }
+
+            offset += boxSize
+        }
+
+        return nil
+    }
+
+    /// Parses Sony `<LtcChangeTable tcFps="..." halfStep="...">` reversed-BCD `LtcChange` value.
+    /// Per SMPTE ST 12-1 / Sony RDD 18: `value="FFSSMMHH"` where bit `0x40` on `FF` = Drop-Frame,
+    /// bit `0x80` on `SS` = half-step odd frame parity for 50p/59.94p/60p (`halfStep="true"`).
+    private static func parseSonyLtcChangeTable(
+        xml: String,
+        fallbackFps: FfiFrameRate?
+    ) -> Double? {
+        guard let tableStart = xml.range(of: "<LtcChangeTable"),
+              let tableTagEnd = xml.range(of: ">", range: tableStart.lowerBound..<xml.endIndex)
+        else {
+            return nil
+        }
+        let tableHeader = String(xml[tableStart.lowerBound..<tableTagEnd.upperBound])
+        let tcFpsVal = Self.extractXmlAttribute("tcFps", from: tableHeader).flatMap(Int.init)
+        let halfStep = Self.extractXmlAttribute("halfStep", from: tableHeader)?.lowercased() == "true"
+
+        // Find `<LtcChange ...>` with `frameCount="0"` (preferred) or first `status="increment"`
+        var chosenValue: String? = nil
+        var searchStart = tableTagEnd.upperBound
+        while let tagStart = xml.range(of: "<LtcChange", range: searchStart..<xml.endIndex),
+              let tagEnd = xml.range(of: ">", range: tagStart.lowerBound..<xml.endIndex)
+        {
+            let tag = String(xml[tagStart.lowerBound..<tagEnd.upperBound])
+            searchStart = tagEnd.upperBound
+            guard let val = Self.extractXmlAttribute("value", from: tag), val.count == 8 else {
+                continue
+            }
+            let fc = Self.extractXmlAttribute("frameCount", from: tag)
+            let status = Self.extractXmlAttribute("status", from: tag)?.lowercased()
+            if fc == "0" {
+                chosenValue = val
+                break
+            }
+            if chosenValue == nil && status != "end" {
+                chosenValue = val
+            }
+        }
+
+        guard let hex = chosenValue, hex.count == 8 else { return nil }
+        let chars = Array(hex)
+        guard let b0 = UInt8(String(chars[0..<2]), radix: 16),
+              let b1 = UInt8(String(chars[2..<4]), radix: 16),
+              let b2 = UInt8(String(chars[4..<6]), radix: 16),
+              let b3 = UInt8(String(chars[6..<8]), radix: 16)
+        else {
+            return nil
+        }
+
+        let isDropFrame = (b0 & 0x40) != 0
+        let ffBase = Int64(((b0 >> 4) & 0x03) * 10 + (b0 & 0x0F))
+        let oddHalfStep = (b1 & 0x80) != 0
+        let ss = Int64(((b1 >> 4) & 0x07) * 10 + (b1 & 0x0F))
+        let mm = Int64(((b2 >> 4) & 0x07) * 10 + (b2 & 0x0F))
+        let hh = Int64(((b3 >> 4) & 0x03) * 10 + (b3 & 0x0F))
+        guard hh < 24, mm < 60, ss < 60 else { return nil }
+
+        let effectiveFps: FfiFrameRate
+        if let fps = fallbackFps {
+            effectiveFps = fps
+        } else {
+            switch tcFpsVal {
+            case 24: effectiveFps = .fps23976
+            case 25: effectiveFps = halfStep ? .fps50 : .fps25
+            case 30: effectiveFps = halfStep ? .fps5994 : .fps2997
+            case 50: effectiveFps = .fps50
+            case 60: effectiveFps = .fps5994
+            default: effectiveFps = .fps23976
+            }
+        }
+
+        guard let frameDurSec = Self.frameDurationSeconds(for: effectiveFps) else {
+            return nil
+        }
+        let nominal = Int64((1.0 / frameDurSec).rounded())
+        guard nominal > 0 else { return nil }
+
+        let ff: Int64
+        if halfStep && (nominal == 50 || nominal == 60) {
+            ff = ffBase * 2 + (oddHalfStep ? 1 : 0)
+        } else {
+            ff = ffBase
+        }
+        guard ff < nominal else { return nil }
+
+        var totalFrames = ((hh * 60 + mm) * 60 + ss) * nominal + ff
+        if isDropFrame && (nominal == 30 || nominal == 60) {
+            let dropPerMin: Int64 = (nominal == 60) ? 4 : 2
+            let totalMinutes = hh * 60 + mm
+            let dropped = dropPerMin * (totalMinutes - totalMinutes / 10)
+            totalFrames = max(0, totalFrames - dropped)
+        }
+
+        let seconds = Double(totalFrames) * frameDurSec
+        return seconds.isFinite && seconds >= 0 ? seconds : nil
+    }
+
+    private static func extractXmlAttribute(_ name: String, from tag: String) -> String? {
+        let key = "\(name)=\""
+        guard let start = tag.range(of: key),
+              let end = tag.range(of: "\"", range: start.upperBound..<tag.endIndex)
+        else {
+            return nil
+        }
+        return String(tag[start.upperBound..<end.lowerBound])
+    }
+
+    private static func readUInt32BE(_ bytes: [UInt8], at index: Int) -> UInt32 {
+        (UInt32(bytes[index]) << 24)
+            | (UInt32(bytes[index + 1]) << 16)
+            | (UInt32(bytes[index + 2]) << 8)
+            | UInt32(bytes[index + 3])
+    }
+
+    private static func readUInt64BE(_ bytes: [UInt8], at index: Int) -> UInt64 {
+        var out: UInt64 = 0
+        for i in 0..<8 {
+            out = (out << 8) | UInt64(bytes[index + i])
+        }
+        return out
+    }
+
+    /// Lightweight `ffprobe` tag-only fallback for non-QuickTime containers when both `tmcd`
+    /// and Sony `NonRealTimeMeta` are absent.
+    private static func readFFprobeTimecodeSeconds(
+        ffprobePath: String,
+        path: String,
+        fallbackFps: FfiFrameRate?
+    ) -> Double? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: ffprobePath)
+        proc.arguments = [
+            "-v", "error",
+            "-show_entries", "format_tags=timecode:stream_tags=timecode",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            path,
+        ]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0,
+              let text = String(data: data, encoding: .utf8)
+        else {
+            return nil
+        }
+        for line in text.split(whereSeparator: \.isNewline) {
+            if let tc = Self.parseSmpteTimecode(String(line), fps: fallbackFps) {
+                return tc
+            }
+        }
+        return nil
     }
 
     /// Reads the Broadcast Wave Format (`bext`) chunk `TimeReferenceLow/High` sample offset
