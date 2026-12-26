@@ -3,7 +3,7 @@ use crate::uri::path_to_file_uri;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use sync_model::{FrameRate, Project, TrackId, TrackKind};
+use sync_model::{FrameRate, Project, TrackId, TrackKind, UnmatchedExportMode};
 
 /// Rational edit rate as represented in AAF (`aafRational_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +78,7 @@ pub struct AafExportOptions {
     pub drop_frame: bool,
     /// When true, also include picture tracks alongside audio tracks in the AAF.
     pub include_video_tracks: bool,
+    pub unmatched_mode: UnmatchedExportMode,
 }
 
 impl Default for AafExportOptions {
@@ -86,6 +87,7 @@ impl Default for AafExportOptions {
             start_timecode_seconds: 3600.0,
             drop_frame: false,
             include_video_tracks: true,
+            unmatched_mode: UnmatchedExportMode::KeepOnTrack,
         }
     }
 }
@@ -93,6 +95,8 @@ impl Default for AafExportOptions {
 /// Build a deterministic, gap-free AAF track/sequence plan (alternating `Filler` and `Clip`
 /// segments with deterministic SMPTE Basic UMIDs and RFC 8089 `file://` NetworkLocators).
 pub fn build_aaf_export_plan(project: &Project, opts: &AafExportOptions) -> AafExportPlan {
+    let prepared = project.prepared_for_export(opts.unmatched_mode);
+    let project = &prepared;
     let seq_rate = AafEditRate::from_frame_rate(project.timeline_fps);
     let start_tc_frames = (opts.start_timecode_seconds * seq_rate.units_per_second()).round() as i64;
 
@@ -267,6 +271,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "ha".into(),
         );
@@ -282,6 +288,8 @@ mod tests {
                 frame_rate: None,
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hz".into(),
         );

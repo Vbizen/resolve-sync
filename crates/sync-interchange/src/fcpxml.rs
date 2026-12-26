@@ -6,6 +6,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use sync_model::{
     ClipId, FrameRate, MediaMetadata, Project, RationalTime, SyncStatus, TrackId, TrackKind,
+    UnmatchedExportMode,
 };
 use thiserror::Error;
 
@@ -59,7 +60,7 @@ pub enum FcpXmlTimelineMode {
     NativeMulticam,
 }
 
-/// Configuration for FCPXML (v1.9–v1.13) export targeting DaVinci Resolve.
+/// Configuration for FCPXML (v1.9–v1.13) export targeting DaVinci Resolve and Final Cut Pro.
 #[derive(Debug, Clone)]
 pub struct FcpXmlExportOptions {
     pub version: FcpXmlVersion,
@@ -76,6 +77,7 @@ pub struct FcpXmlExportOptions {
     pub include_island_markers: bool,
     pub include_drift_markers: bool,
     pub include_unmatched_markers: bool,
+    pub unmatched_mode: UnmatchedExportMode,
 }
 
 impl Default for FcpXmlExportOptions {
@@ -92,6 +94,7 @@ impl Default for FcpXmlExportOptions {
             include_island_markers: true,
             include_drift_markers: true,
             include_unmatched_markers: true,
+            unmatched_mode: UnmatchedExportMode::KeepOnTrack,
         }
     }
 }
@@ -114,6 +117,8 @@ pub fn export_fcpxml(
     project: &Project,
     opts: &FcpXmlExportOptions,
 ) -> Result<String, InterchangeError> {
+    let prepared = project.prepared_for_export(opts.unmatched_mode);
+    let project = &prepared;
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
 
     // XML declaration + FCPXML DOCTYPE
@@ -1390,6 +1395,8 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                 },
                 start_timecode: asset.start_tc,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             };
             let cid: ClipId = project.add_clip(track_id, pl.name.clone(), meta, content_hash);
             project.clips[cid.0 as usize].timeline_offset_seconds = pl.seq_offset_sec;
@@ -1563,6 +1570,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_card_a".into(),
         );
@@ -1578,6 +1587,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_card_b".into(),
         );
@@ -1593,6 +1604,8 @@ mod tests {
                 frame_rate: None,
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_zoom".into(),
         );
@@ -1723,6 +1736,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: Some(tc_a),
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_a7s".into(),
         );
@@ -1738,6 +1753,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps59_94),
                 start_timecode: Some(tc_b),
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_fx3".into(),
         );
@@ -1753,6 +1770,8 @@ mod tests {
                 frame_rate: None,
                 start_timecode: Some(tc_rec),
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_bwf".into(),
         );

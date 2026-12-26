@@ -39,7 +39,7 @@ pub struct Track {
     pub mute_scratch_audio_on_export: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaMetadata {
     pub path: PathBuf,
     pub file_size: u64,
@@ -49,6 +49,14 @@ pub struct MediaMetadata {
     pub frame_rate: Option<FrameRate>,
     pub start_timecode: Option<RationalTime>,
     pub creation_timestamp_unix: Option<i64>,
+    /// Non-destructive SMPTE 12M Audio LTC timecode decoded from an audio channel
+    /// (e.g. RØDE Wireless PRO / Tentacle / Deity on L-channel). Kept separate from
+    /// `start_timecode` so original camera conform timecode is never overwritten.
+    #[serde(default)]
+    pub audio_ltc_seconds: Option<f64>,
+    /// True if variable frame rate (VFR) was detected (e.g. iPhone / screen recording / DJI).
+    #[serde(default)]
+    pub is_vfr: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +145,32 @@ pub enum SyncMode {
     DeepBadAudio,
 }
 
+/// How embedded SMPTE timecode and non-destructive Audio LTC participate in hybrid sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TimecodeSyncPolicy {
+    /// Smart Auto: uses Audio LTC when detected across tracks, or embedded SMPTE TC when
+    /// multiple tracks genuinely agree (never breaks non-TC shoots with mismatched camera clocks).
+    #[default]
+    Auto,
+    /// Pure audio waveform sync only (ignores embedded TC and audio LTC).
+    Off,
+    /// Force TC/LTC alignment first whenever valid overlapping timecodes exist, then
+    /// waveform-sync remaining non-TC cameras/recorders onto the same timeline.
+    ForceTcLtc,
+}
+
+/// How unmatched / silent B-roll clips are placed when exporting timelines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UnmatchedExportMode {
+    /// Keep unmatched clips on their original camera/audio tracks at the end of the timeline.
+    #[default]
+    KeepOnTrack,
+    /// Group all unmatched clips onto a dedicated trailing `B-Roll / Unmatched` track.
+    SeparateBRollTrack,
+    /// Omit unmatched clips from the exported timeline.
+    Exclude,
+}
+
 /// Configurable parameters for the audio sync pipeline.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncConfig {
@@ -165,6 +199,9 @@ pub struct SyncConfig {
     /// Sync preset mode (`Normal` vs `DeepBadAudio`). Defaults to `Normal` for backward compatibility.
     #[serde(default)]
     pub sync_mode: SyncMode,
+    /// Hybrid timecode / audio LTC policy (`Auto` by default).
+    #[serde(default)]
+    pub timecode_sync_policy: TimecodeSyncPolicy,
 }
 
 impl SyncConfig {
@@ -200,6 +237,7 @@ impl Default for SyncConfig {
             min_landmark_votes: 3,
             track_overlap_tolerance_seconds: 0.15,
             sync_mode: SyncMode::Normal,
+            timecode_sync_policy: TimecodeSyncPolicy::Auto,
         }
     }
 }
@@ -392,6 +430,66 @@ impl Project {
         self.layout_tracks_chronologically(0.5);
     }
 
+    /// Return a cloned `Project` transformed according to `UnmatchedExportMode` so
+    /// OTIO, FCPXML, FCP7 XML, and AAF exporters all share identical unmatched B-roll handling.
+    pub fn prepared_for_export(&self, mode: UnmatchedExportMode) -> Project {
+        match mode {
+            UnmatchedExportMode::KeepOnTrack => self.clone(),
+            UnmatchedExportMode::Exclude => {
+                let mut out = self.clone();
+                out.clips
+                    .retain(|c| !matches!(c.status, SyncStatus::Unmatched));
+                for (i, c) in out.clips.iter_mut().enumerate() {
+                    c.id = ClipId(i as u32);
+                }
+                out
+            }
+            UnmatchedExportMode::SeparateBRollTrack => {
+                let mut out = self.clone();
+                let has_unmatched = out
+                    .clips
+                    .iter()
+                    .any(|c| matches!(c.status, SyncStatus::Unmatched));
+                if !has_unmatched {
+                    return out;
+                }
+                let synced_end = out
+                    .clips
+                    .iter()
+                    .filter(|c| !matches!(c.status, SyncStatus::Unmatched))
+                    .map(|c| c.timeline_end_seconds())
+                    .fold(0.0f64, f64::max);
+                let broll_cam = out.add_track("B-Roll / Unmatched", TrackKind::Camera);
+                let mut cursor = if synced_end > 0.0 {
+                    synced_end + out.config.island_gap_seconds.max(2.0)
+                } else {
+                    0.0
+                };
+                let mut unmatched_indices: Vec<usize> = out
+                    .clips
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| matches!(c.status, SyncStatus::Unmatched))
+                    .map(|(i, _)| i)
+                    .collect();
+                unmatched_indices.sort_by(|&a, &b| {
+                    let ta = out.clips[a].media.creation_timestamp_unix;
+                    let tb = out.clips[b].media.creation_timestamp_unix;
+                    match (ta, tb) {
+                        (Some(x), Some(y)) => x.cmp(&y),
+                        _ => out.clips[a].name.cmp(&out.clips[b].name),
+                    }
+                });
+                for idx in unmatched_indices {
+                    out.clips[idx].track_id = broll_cam;
+                    out.clips[idx].timeline_offset_seconds = cursor;
+                    cursor += out.clips[idx].media.duration_seconds.max(0.04) + 1.0;
+                }
+                out
+            }
+        }
+    }
+
     pub fn save_to_file(&self, path: &Path) -> Result<(), ModelError> {
         let json = serde_json::to_string_pretty(self)?;
         std::fs::write(path, json)?;
@@ -431,6 +529,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: Some(1_700_000_000),
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "deadbeef".to_string(),
         );
@@ -456,6 +556,8 @@ mod tests {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
         };
         let c0 = p.add_clip(t0, "A1", mk_meta("a1.mov"), "h0".into());
         let c1 = p.add_clip(t1, "B1", mk_meta("b1.mov"), "h1".into());
@@ -509,6 +611,8 @@ mod tests {
             frame_rate: Some(FrameRate::Fps25),
             start_timecode: None,
             creation_timestamp_unix: Some(ts),
+                audio_ltc_seconds: None,
+                is_vfr: false,
         };
         let c_late = p.add_clip(cam_a, "C002.MP4", mk_meta("c2.mp4", 12.0, 200), "h2".into());
         let c_early = p.add_clip(cam_a, "C001.MP4", mk_meta("c1.mp4", 10.0, 100), "h1".into());

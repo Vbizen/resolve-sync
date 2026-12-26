@@ -285,6 +285,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_a".into(),
         );
@@ -300,6 +302,8 @@ mod tests {
                 frame_rate: None,
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hash_z".into(),
         );

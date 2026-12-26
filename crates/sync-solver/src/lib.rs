@@ -588,6 +588,8 @@ mod tests {
             frame_rate: Some(FrameRate::Fps23_976),
             start_timecode: None,
             creation_timestamp_unix: Some(ts),
+                audio_ltc_seconds: None,
+                is_vfr: false,
         }
     }
 

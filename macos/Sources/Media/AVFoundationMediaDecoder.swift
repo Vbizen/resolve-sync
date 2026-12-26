@@ -46,7 +46,8 @@ private func runBlockingAsync<T: Sendable>(
 ///    to `ffmpeg`/`ffprobe` (`-vn -sn -dn`) when available on the system.
 public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sendable {
     public static let supportedExtensions: Set<String> = [
-        "mov", "mp4", "m4v", "mxf", "mts", "m2ts", "mkv", "avi", "braw",
+        "mov", "mp4", "m4v", "mxf", "mts", "m2ts", "mkv", "avi", "webm",
+        "braw", "crm", "nev", "r3d",
         "wav", "bwf", "mp3", "aac", "m4a", "aif", "aiff", "caf", "flac"
     ]
 
@@ -55,7 +56,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
     ]
 
     private static let ffmpegPreferredExtensions: Set<String> = [
-        "mxf", "mts", "m2ts", "mkv", "avi", "braw", "webm"
+        "mxf", "mts", "m2ts", "mkv", "avi", "webm", "braw", "crm", "nev", "r3d"
     ]
 
     /// Caps concurrent file decoders so 16-24 Rayon threads never thrash external SSD/HDD
@@ -84,6 +85,12 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         let fsCreationUnix = fsCreation.map { Int64($0.timeIntervalSince1970) }
         let ext = url.pathExtension.lowercased()
 
+        // Fast path 0: Pure-Rust native SMPTE ST 377-1 MXF KLV header reader (zero FFmpeg needed
+        // for Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic EVA1, ARRI MXF!)
+        if ext == "mxf", let meta = try? probeMxfNative(path: path) {
+            return meta
+        }
+
         // Fast path 1: Pure audio files via synchronous AudioToolbox ExtAudioFile (< 0.3 ms)
         if Self.audioOnlyExtensions.contains(ext),
            let meta = Self.probeWithExtAudioFile(
@@ -96,7 +103,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             return meta
         }
 
-        // Fast path 2: Containers AVFoundation cannot natively demux (MXF/MTS/BRAW/MKV)
+        // Fast path 2: Containers AVFoundation cannot natively demux (MXF/MTS/BRAW/CRM/NEV/R3D/MKV)
         if Self.ffmpegPreferredExtensions.contains(ext),
            let ffprobe = ffprobePath,
            let meta = Self.probeWithFFprobe(
@@ -128,19 +135,31 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     )
                 }
 
-                // Video frame rate (if camera clip)
+                // Video frame rate & Variable Frame Rate (VFR) detection (iPhone / screen capture / DJI)
                 var detectedFps: FfiFrameRate? = nil
+                var isVfr = false
                 let videoTracks = try await asset.loadTracks(withMediaType: .video)
                 if let videoTrack = videoTracks.first {
                     let nominal = Double(try await videoTrack.load(.nominalFrameRate))
                     if nominal > 0 {
                         detectedFps = Self.mapFrameRate(nominal)
+                        if let minDur = try? await videoTrack.load(.minFrameDuration) {
+                            let minSec = CMTimeGetSeconds(minDur)
+                            if minSec.isFinite && minSec > 0 {
+                                let maxInstantFps = 1.0 / minSec
+                                // VFR clips (e.g. iPhone) exhibit minFrameDuration noticeably shorter than
+                                // 1/nominalFrameRate (or >15% instantaneous FPS spike above nominal).
+                                if maxInstantFps > nominal * 1.15 && (maxInstantFps - nominal) > 2.5 {
+                                    isVfr = true
+                                }
+                            }
+                        }
                     }
                 }
 
                 // Universal SMPTE timecode extraction for exact DaVinci Resolve Media Pool relinking:
                 // 1) QuickTime tmcd/tc64 track (Canon, ProRes, Blackmagic, Panasonic, Nikon, DJI, GoPro)
-                // 2) Sony XAVC NonRealTimeMeta <LtcChangeTable> inside MP4 or *M01.XML sidecar (FX3/A7S/A7IV/FX6)
+                // 2) Sony XAVC NonRealTimeMeta <LtcChangeTable> inside MP4/MOV or *M01.XML sidecar
                 // 3) ffprobe container/stream timecode tag fallback
                 let timecodeTracks = (try? await asset.loadTracks(withMediaType: .timecode)) ?? []
                 var startTcSeconds: Double? = timecodeTracks.first.flatMap { tcTrack in
@@ -198,7 +217,9 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     durationSeconds: durationSec,
                     frameRate: detectedFps,
                     startTimecodeSeconds: startTcSeconds,
-                    creationTimestampUnix: creationUnix
+                    creationTimestampUnix: creationUnix,
+                    audioLtcSeconds: nil,
+                    isVfr: isVfr
                 )
             }
         } catch {
@@ -222,6 +243,14 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             throw FfiError.Io(message: "File not found: \(path)")
         }
         let ext = url.pathExtension.lowercased()
+
+        // Fast path 0: Pure-Rust native SMPTE MXF uncompressed PCM decode (zero FFmpeg needed!)
+        if ext == "mxf",
+           let samples = try? decodeMxfPcmNative(path: path, targetSampleRate: targetSampleRate),
+           !samples.isEmpty
+        {
+            return samples
+        }
 
         decodeGate.wait()
         defer { decodeGate.signal() }
@@ -316,7 +345,9 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             durationSeconds: durationSec,
             frameRate: nil,
             startTimecodeSeconds: startTcSeconds,
-            creationTimestampUnix: creationUnix
+            creationTimestampUnix: creationUnix,
+            audioLtcSeconds: nil,
+            isVfr: false
         )
     }
 
@@ -336,34 +367,38 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         var propSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         var frameCount: Int64 = 0
         var lenSize = UInt32(MemoryLayout<Int64>.size)
-        var estSamples = 65_536
+        var estFrames = 65_536
+        var outChannels: UInt32 = 1
         if ExtAudioFileGetProperty(
             file,
             kExtAudioFileProperty_FileDataFormat,
             &propSize,
             &fileASBD
-        ) == noErr,
-           ExtAudioFileGetProperty(
-               file,
-               kExtAudioFileProperty_FileLengthFrames,
-               &lenSize,
-               &frameCount
-           ) == noErr,
-           fileASBD.mSampleRate > 0,
-           frameCount > 0
-        {
-            let dur = Double(frameCount) / fileASBD.mSampleRate
-            estSamples = Int((dur * Double(targetSampleRate)).rounded()) + 1024
+        ) == noErr {
+            outChannels = max(1, min(8, fileASBD.mChannelsPerFrame))
+            if ExtAudioFileGetProperty(
+                   file,
+                   kExtAudioFileProperty_FileLengthFrames,
+                   &lenSize,
+                   &frameCount
+               ) == noErr,
+               fileASBD.mSampleRate > 0,
+               frameCount > 0
+            {
+                let dur = Double(frameCount) / fileASBD.mSampleRate
+                estFrames = Int((dur * Double(targetSampleRate)).rounded()) + 1024
+            }
         }
 
+        let bytesPerFrame = 4 * outChannels
         var clientASBD = AudioStreamBasicDescription(
             mSampleRate: Float64(targetSampleRate),
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4,
+            mBytesPerPacket: bytesPerFrame,
             mFramesPerPacket: 1,
-            mBytesPerFrame: 4,
-            mChannelsPerFrame: 1,
+            mBytesPerFrame: bytesPerFrame,
+            mChannelsPerFrame: outChannels,
             mBitsPerChannel: 32,
             mReserved: 0
         )
@@ -377,15 +412,15 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         }
 
         let chunkFrames: UInt32 = 32_768
-        var chunk = [Float](repeating: 0, count: Int(chunkFrames))
-        var samples: [Float] = []
-        samples.reserveCapacity(estSamples)
+        var chunk = [Float](repeating: 0, count: Int(chunkFrames * outChannels))
+        var interleaved: [Float] = []
+        interleaved.reserveCapacity(estFrames * Int(outChannels))
 
         while true {
             var framesToRead = chunkFrames
             let readStatus: OSStatus = chunk.withUnsafeMutableBytes { rawBuf in
                 let audioBuffer = AudioBuffer(
-                    mNumberChannels: 1,
+                    mNumberChannels: outChannels,
                     mDataByteSize: UInt32(rawBuf.count),
                     mData: rawBuf.baseAddress
                 )
@@ -398,10 +433,43 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             if framesToRead == 0 {
                 break
             }
-            samples.append(contentsOf: chunk[0..<Int(framesToRead)])
+            interleaved.append(contentsOf: chunk[0..<Int(framesToRead * outChannels)])
         }
 
-        return samples.isEmpty ? nil : samples
+        guard !interleaved.isEmpty else { return nil }
+        return Self.extractBestSpeechChannel(
+            interleaved: interleaved,
+            channels: Int(outChannels),
+            sampleRate: targetSampleRate
+        )
+    }
+
+    /// Inspects interleaved multi-channel PCM via Rust's SMPTE 12M LTC + speech picker so
+    /// L:LTC / R:Scratch and 4-ch Sony/Canon XLR handles never corrupt waveform sync.
+    private static func extractBestSpeechChannel(
+        interleaved: [Float],
+        channels: Int,
+        sampleRate: UInt32
+    ) -> [Float] {
+        guard channels > 1 else { return interleaved }
+        let frames = interleaved.count / channels
+        guard frames > 0 else { return [] }
+        let probeFrames = min(frames, Int(sampleRate) * 15)
+        let probeSlice = Array(interleaved.prefix(probeFrames * channels))
+        let analysis = analyzePcmChannelsNative(
+            interleaved: probeSlice,
+            channels: UInt16(channels),
+            sampleRate: sampleRate
+        )
+        let chosen = min(Int(analysis.bestSpeechChannel), channels - 1)
+        var mono = [Float]()
+        mono.reserveCapacity(frames)
+        var idx = chosen
+        for _ in 0..<frames {
+            mono.append(interleaved[idx])
+            idx += channels
+        }
+        return mono
     }
 
     // MARK: - AVFoundation Audio-Track-Only Synchronous Reader (Video Containers)
@@ -412,35 +480,45 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
     ) throws -> [Float] {
         // Step 1: Load ONLY the audio track references & header duration (< 1 ms with
         // PreferPreciseDurationAndTiming = false), immediately releasing Swift's async pool.
-        let loaded = try runBlockingAsync { () async throws -> UncheckedSendableBox<(AVURLAsset, [AVAssetTrack], Double)> in
+        let loaded = try runBlockingAsync { () async throws -> UncheckedSendableBox<(AVURLAsset, [(AVAssetTrack, Int)], Double)> in
             let asset = AVURLAsset(
                 url: url,
                 options: [AVURLAssetPreferPreciseDurationAndTimingKey: false]
             )
             let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            var trackPairs: [(AVAssetTrack, Int)] = []
+            for t in audioTracks.prefix(4) {
+                var ch = 1
+                if let descs = try? await t.load(.formatDescriptions),
+                   let first = descs.first,
+                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(first)?.pointee,
+                   asbd.mChannelsPerFrame > 0
+                {
+                    ch = max(1, min(8, Int(asbd.mChannelsPerFrame)))
+                }
+                trackPairs.append((t, ch))
+            }
             let cmDuration = try await asset.load(.duration)
-            return UncheckedSendableBox(value: (asset, audioTracks, CMTimeGetSeconds(cmDuration)))
+            return UncheckedSendableBox(value: (asset, trackPairs, CMTimeGetSeconds(cmDuration)))
         }
 
-        let (asset, audioTracks, estDuration) = loaded.value
-        guard !audioTracks.isEmpty else {
+        let (asset, trackPairs, estDuration) = loaded.value
+        guard !trackPairs.isEmpty else {
             throw FfiError.Decode(message: "No audio tracks found in \(url.lastPathComponent)")
         }
 
         // Step 2: Run the synchronous AVAssetReaderTrackOutput decode loop directly on this
         // Rayon OS thread (never occupying a Swift cooperative thread).
-        // Reading Track 0 directly skips AVAudioMix compositor overhead and prevents phase
-        // cancellation or LTC audio timecode on Ch 2/3/4 from corrupting the sync signal.
-        let tracksToTry = Array(audioTracks.prefix(4))
         var lastError: Error?
         var bestSamples: [Float] = []
         var bestPeak: Float = 0.0
 
-        for track in tracksToTry {
+        for (track, trackChannels) in trackPairs {
             do {
                 let (samples, peak) = try readSingleAudioTrack(
                     asset: asset,
                     track: track,
+                    channels: trackChannels,
                     estDuration: estDuration,
                     targetSampleRate: targetSampleRate,
                     fileName: url.lastPathComponent
@@ -469,6 +547,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
     private static func readSingleAudioTrack(
         asset: AVURLAsset,
         track: AVAssetTrack,
+        channels: Int,
         estDuration: Double,
         targetSampleRate: UInt32,
         fileName: String
@@ -482,10 +561,11 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             )
         }
 
+        let chCount = max(1, min(8, channels))
         let outputSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: Double(targetSampleRate),
-            AVNumberOfChannelsKey: 1,
+            AVNumberOfChannelsKey: chCount,
             AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsBigEndianKey: false,
@@ -505,11 +585,10 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         }
 
         let estSamples = estDuration.isFinite && estDuration > 0
-            ? Int((estDuration * Double(targetSampleRate)).rounded()) + 1024
-            : 65_536
-        var samples: [Float] = []
-        samples.reserveCapacity(estSamples)
-        var maxPeak: Float = 0.0
+            ? Int((estDuration * Double(targetSampleRate)).rounded()) * chCount + 1024
+            : 65_536 * chCount
+        var interleaved: [Float] = []
+        interleaved.reserveCapacity(estSamples)
 
         while reader.status == .reading {
             guard let sampleBuffer = output.copyNextSampleBuffer() else {
@@ -536,14 +615,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             let floatCount = totalLength / MemoryLayout<Float>.size
             ptr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
                 let buf = UnsafeBufferPointer(start: floatPtr, count: floatCount)
-                samples.append(contentsOf: buf)
-                // Quick strided peak probe to detect silent camera channels
-                var i = 0
-                while i < floatCount {
-                    let a = abs(buf[i])
-                    if a > maxPeak { maxPeak = a }
-                    i += 16
-                }
+                interleaved.append(contentsOf: buf)
             }
         }
 
@@ -552,7 +624,20 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             throw FfiError.Decode(message: "AVAssetReader failed mid-stream for \(fileName): \(reason)")
         }
 
-        return (samples, maxPeak)
+        let mono = Self.extractBestSpeechChannel(
+            interleaved: interleaved,
+            channels: chCount,
+            sampleRate: targetSampleRate
+        )
+        var maxPeak: Float = 0.0
+        var i = 0
+        while i < mono.count {
+            let a = abs(mono[i])
+            if a > maxPeak { maxPeak = a }
+            i += 16
+        }
+
+        return (mono, maxPeak)
     }
 
     // MARK: - Optional FFmpeg / FFprobe Fallback (MXF, MTS, BRAW, MKV, Exotic Codecs)
@@ -675,8 +760,22 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         }
 
         var detectedFps: FfiFrameRate? = nil
+        var isVfr = false
         var sampleRate: UInt32 = 48_000
         var channels: UInt16 = 2
+
+        func parseRationalRate(_ raw: String?) -> Double? {
+            guard let raw else { return nil }
+            let parts = raw.split(separator: "/")
+            guard parts.count == 2,
+                  let num = Double(parts[0]),
+                  let den = Double(parts[1]),
+                  den > 0, num > 0
+            else {
+                return nil
+            }
+            return num / den
+        }
 
         if let streams = json["streams"] as? [[String: Any]] {
             for stream in streams {
@@ -685,14 +784,14 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                 }
                 let codecType = stream["codec_type"] as? String
                 if codecType == "video", detectedFps == nil {
-                    if let rateStr = (stream["avg_frame_rate"] as? String) ?? (stream["r_frame_rate"] as? String) {
-                        let parts = rateStr.split(separator: "/")
-                        if parts.count == 2,
-                           let num = Double(parts[0]),
-                           let den = Double(parts[1]),
-                           den > 0, num > 0
-                        {
-                            detectedFps = Self.mapFrameRate(num / den)
+                    let avgRate = parseRationalRate(stream["avg_frame_rate"] as? String)
+                    let realRate = parseRationalRate(stream["r_frame_rate"] as? String)
+                    if let fpsVal = avgRate ?? realRate {
+                        detectedFps = Self.mapFrameRate(fpsVal)
+                    }
+                    if let a = avgRate, let r = realRate, max(a, r) > 0 {
+                        if abs(a - r) / max(a, r) > 0.015 {
+                            isVfr = true
                         }
                     }
                 } else if codecType == "audio" {
@@ -724,7 +823,9 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             durationSeconds: durationSec,
             frameRate: detectedFps,
             startTimecodeSeconds: startTcSeconds,
-            creationTimestampUnix: creationUnix
+            creationTimestampUnix: creationUnix,
+            audioLtcSeconds: nil,
+            isVfr: isVfr
         )
     }
 

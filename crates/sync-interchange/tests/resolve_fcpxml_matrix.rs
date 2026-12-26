@@ -34,6 +34,8 @@ fn roundtrips_all_broadcast_frame_rates_and_drop_frame() {
                 frame_rate: Some(fps),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "ha".into(),
         );
@@ -49,6 +51,8 @@ fn roundtrips_all_broadcast_frame_rates_and_drop_frame() {
                 frame_rate: None,
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             "hz".into(),
         );
@@ -109,6 +113,8 @@ fn preserves_xml_special_chars_and_four_identical_card_filenames() {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             format!("unique_hash_{idx}"),
         );
@@ -188,6 +194,8 @@ fn exports_native_multicam_clip_with_angles_gaps_and_master_audio_source() {
         },
         start_timecode: None,
         creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
     };
 
     // Cam A has two stop-start takes with a 15s gap between them
@@ -246,6 +254,8 @@ fn exports_timemap_drift_conform_for_drifted_clip() {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
         },
         "hm".into(),
     );
@@ -261,6 +271,8 @@ fn exports_timemap_drift_conform_for_drifted_clip() {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
         },
         "hd".into(),
     );

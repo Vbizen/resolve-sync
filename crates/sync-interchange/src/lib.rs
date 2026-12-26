@@ -1,6 +1,7 @@
 pub mod aaf;
 pub mod aaf_ffi;
 pub mod fcpxml;
+pub mod otio;
 pub mod uri;
 pub mod xmeml;
 
@@ -13,6 +14,7 @@ pub use fcpxml::{
     export_fcpxml, parse_fcpxml, parse_fcpxml_time, FcpXmlExportOptions, FcpXmlTimelineMode,
     FcpXmlVersion, InterchangeError,
 };
+pub use otio::{export_otio, OtioExportOptions};
 pub use uri::{file_uri_to_path, path_to_file_uri};
 pub use xmeml::{export_xmeml, parse_xmeml, XmemlExportOptions};
 

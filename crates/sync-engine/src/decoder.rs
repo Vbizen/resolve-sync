@@ -1,3 +1,4 @@
+use crate::mxf::{decode_mxf_mono_pcm, probe_mxf};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::ErrorKind;
@@ -9,7 +10,7 @@ use symphonia::core::formats::FormatOptions;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
-use sync_dsp::{mixdown_and_resample, resample_mono};
+use sync_dsp::{analyze_multichannel_audio, decode_ltc_channel, resample_mono};
 use sync_model::MediaMetadata;
 use thiserror::Error;
 
@@ -24,19 +25,65 @@ pub enum DecodeError {
 }
 
 /// Platform-agnostic media probing and mono PCM extraction interface.
-/// On macOS, `HybridMediaDecoder` combines pure-Rust `SymphoniaMediaDecoder`
+/// On macOS, `HybridMediaDecoder` combines pure-Rust `SymphoniaMediaDecoder` + native MXF KLV
 /// with native `AVFoundation` (`ExtAudioFile` / `AVAssetReader` / `ffmpeg`) fallback.
 pub trait MediaDecoder: Send + Sync {
     fn probe(&self, path: &Path) -> Result<MediaMetadata, DecodeError>;
     fn decode_mono_pcm(&self, path: &Path, target_sample_rate: u32)
         -> Result<Vec<f32>, DecodeError>;
+
+    /// Decode mono speech-optimized PCM AND return any non-destructively detected
+    /// SMPTE 12M Audio LTC start timecode (seconds since midnight) from a dedicated LTC channel.
+    fn decode_mono_pcm_with_ltc(
+        &self,
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<(Vec<f32>, Option<f64>), DecodeError> {
+        Ok((self.decode_mono_pcm(path, target_sample_rate)?, None))
+    }
+}
+
+fn is_mxf_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("mxf"))
+        .unwrap_or(false)
+}
+
+/// Given per-channel PCM vectors at `src_rate`, run LTC + speech channel analysis,
+/// reject any SMPTE LTC screech track (preserving its decoded start timecode),
+/// select the best speech/ambient channel (or equal non-LTC mixdown), and resample to `target_rate`.
+fn select_best_channel_and_resample(
+    mut channels: Vec<Vec<f32>>,
+    src_rate: u32,
+    target_rate: u32,
+) -> (Vec<f32>, Option<f64>) {
+    if channels.is_empty() {
+        return (Vec::new(), None);
+    }
+    let (selected, detected_ltc) = if channels.len() == 1 {
+        let ltc = decode_ltc_channel(&channels[0], src_rate).map(|r| r.start_seconds);
+        (std::mem::take(&mut channels[0]), ltc)
+    } else {
+        let analysis = analyze_multichannel_audio(&channels, src_rate);
+        let ltc = analysis.ltc.map(|r| r.start_seconds);
+        let idx = analysis.best_speech_channel.min(channels.len() - 1);
+        (std::mem::take(&mut channels[idx]), ltc)
+    };
+
+    let resampled = if src_rate == target_rate || selected.is_empty() {
+        selected
+    } else {
+        resample_mono(&selected, src_rate, target_rate)
+    };
+    (resampled, detected_ltc)
 }
 
 /// Pure-Rust multi-codec media decoder powered by Project Symphonia (`opt-simd`).
 ///
 /// Supports `MP4`, `MOV`, `M4A`, `MKV`, `WEBM`, `WAV`, `AIFF`, `CAF`, `FLAC`, `OGG`,
 /// `MP3`, `AAC`, `ALAC`, `PCM`, `ADPCM`, and `Vorbis` with zero external binaries,
-/// streaming multi-channel audio straight to mono + Rubato FFT downsampling.
+/// per-channel LTC rejection + smart speech channel selection + Rubato FFT downsampling.
 #[derive(Debug, Default, Clone)]
 pub struct SymphoniaMediaDecoder;
 
@@ -110,6 +157,9 @@ impl SymphoniaMediaDecoder {
 
 impl MediaDecoder for SymphoniaMediaDecoder {
     fn probe(&self, path: &Path) -> Result<MediaMetadata, DecodeError> {
+        if is_mxf_extension(path) {
+            return probe_mxf(path);
+        }
         let meta = std::fs::metadata(path).map_err(|_| DecodeError::NotFound(path.to_path_buf()))?;
         let probed = Self::open_probed(path)?;
         let format = probed.format;
@@ -160,6 +210,8 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix,
+            audio_ltc_seconds: None,
+            is_vfr: false,
         })
     }
 
@@ -168,10 +220,22 @@ impl MediaDecoder for SymphoniaMediaDecoder {
         path: &Path,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, DecodeError> {
+        Ok(self.decode_mono_pcm_with_ltc(path, target_sample_rate)?.0)
+    }
+
+    fn decode_mono_pcm_with_ltc(
+        &self,
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<(Vec<f32>, Option<f64>), DecodeError> {
+        if is_mxf_extension(path) {
+            return decode_mxf_mono_pcm(path, target_sample_rate);
+        }
+
         let probed = Self::open_probed(path)?;
         let mut format = probed.format;
 
-        let (track_id, codec_params, hint_rate, hint_frames) = {
+        let (track_id, codec_params, hint_rate, hint_frames, hint_channels) = {
             let track = format
                 .tracks()
                 .iter()
@@ -187,6 +251,12 @@ impl MediaDecoder for SymphoniaMediaDecoder {
                 track.codec_params.clone(),
                 track.codec_params.sample_rate.unwrap_or(48_000),
                 track.codec_params.n_frames.unwrap_or(0) as usize,
+                track
+                    .codec_params
+                    .channels
+                    .map(|c| c.count())
+                    .unwrap_or(1)
+                    .clamp(1, 8),
             )
         };
 
@@ -198,7 +268,9 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             })?;
 
         let mut src_rate = hint_rate;
-        let mut mono = Vec::<f32>::with_capacity(hint_frames.min(48_000 * 600));
+        let cap_frames = hint_frames.min(48_000 * 120);
+        let mut per_channel: Vec<Vec<f32>> =
+            (0..hint_channels).map(|_| Vec::with_capacity(cap_frames)).collect();
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
 
         loop {
@@ -210,7 +282,7 @@ impl MediaDecoder for SymphoniaMediaDecoder {
                     continue;
                 }
                 Err(e) => {
-                    if !mono.is_empty() {
+                    if per_channel.first().map(|c| !c.is_empty()).unwrap_or(false) {
                         break;
                     }
                     return Err(DecodeError::Unsupported {
@@ -229,7 +301,7 @@ impl MediaDecoder for SymphoniaMediaDecoder {
                 Err(SymphoniaError::DecodeError(_)) => continue,
                 Err(SymphoniaError::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
                 Err(e) => {
-                    if !mono.is_empty() {
+                    if per_channel.first().map(|c| !c.is_empty()).unwrap_or(false) {
                         break;
                     }
                     return Err(DecodeError::Unsupported {
@@ -246,6 +318,10 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             }
             src_rate = spec.rate;
             let channels = spec.channels.count().max(1);
+            let tracked = channels.min(8);
+            if per_channel.len() != tracked {
+                per_channel.resize_with(tracked, Vec::new);
+            }
 
             let needed_capacity = decoded.capacity() as u64;
             let buf = match sample_buf.as_mut() {
@@ -259,35 +335,35 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             let interleaved = buf.samples();
 
             if channels == 1 {
-                mono.extend_from_slice(&interleaved[..frames]);
+                per_channel[0].extend_from_slice(&interleaved[..frames]);
             } else {
-                let inv_ch = 1.0 / channels as f32;
                 for frame in interleaved[..frames * channels].chunks_exact(channels) {
-                    let sum: f32 = frame.iter().copied().sum();
-                    mono.push(sum * inv_ch);
+                    for c in 0..tracked {
+                        per_channel[c].push(frame[c]);
+                    }
                 }
             }
         }
 
-        if mono.is_empty() {
+        if per_channel.first().map(|c| c.is_empty()).unwrap_or(true) {
             return Err(DecodeError::Unsupported {
                 path: path.to_path_buf(),
                 reason: "symphonia decoded 0 audio samples".to_string(),
             });
         }
 
-        if src_rate == target_sample_rate {
-            Ok(mono)
-        } else {
-            Ok(resample_mono(&mono, src_rate, target_sample_rate))
-        }
+        Ok(select_best_channel_and_resample(
+            per_channel,
+            src_rate,
+            target_sample_rate,
+        ))
     }
 }
 
-/// Rust-first hybrid decoder: tries pure-Rust `SymphoniaMediaDecoder` first for fast,
-/// multi-threaded Rayon audio extraction (`MP4`, `MOV`, `MKV`, `WAV`, `FLAC`, `AIFF`, `M4A`, `MP3`),
-/// and falls back seamlessly to `fallback` (e.g. macOS `AVFoundationMediaDecoder` + `ffmpeg`
-/// for `MXF`, `BRAW`, `MTS`, AC-3, or video frame-rate/timecode probing).
+/// Rust-first hybrid decoder: tries pure-Rust `SymphoniaMediaDecoder` & native SMPTE MXF KLV reader
+/// first for fast, multi-threaded Rayon audio extraction (`MP4`, `MOV`, `MXF`, `MKV`, `WAV`, `FLAC`,
+/// `AIFF`, `M4A`, `MP3`), and falls back seamlessly to `fallback` (e.g. macOS `AVFoundationMediaDecoder`
+/// + `ffmpeg` for `BRAW`, `CRM`, `NEV`, `R3D`, `MTS`, AC-3, or video frame-rate/timecode probing).
 pub struct HybridMediaDecoder<F: MediaDecoder> {
     symphonia: SymphoniaMediaDecoder,
     fallback: F,
@@ -304,14 +380,19 @@ impl<F: MediaDecoder> HybridMediaDecoder<F> {
 
 impl<F: MediaDecoder> MediaDecoder for HybridMediaDecoder<F> {
     fn probe(&self, path: &Path) -> Result<MediaMetadata, DecodeError> {
-        // For audio-only files, pure-Rust Symphonia avoids FFI/OS probing overhead.
-        // For video containers, prefer fallback first so macOS AVFoundation populates
-        // exact video frame rate & SMPTE start timecode, falling back to Symphonia if needed.
-        if SymphoniaMediaDecoder::is_audio_only_extension(path) {
-            if let Ok(meta) = self.symphonia.probe(path) {
+        if is_mxf_extension(path) {
+            if let Ok(meta) = probe_mxf(path) {
                 return Ok(meta);
             }
             return self.fallback.probe(path);
+        }
+        // For audio-only files, prefer fallback for WAV/BWF (so BEXT start TC is preserved),
+        // or pure-Rust Symphonia if fallback fails.
+        if SymphoniaMediaDecoder::is_audio_only_extension(path) {
+            if let Ok(meta) = self.fallback.probe(path) {
+                return Ok(meta);
+            }
+            return self.symphonia.probe(path);
         }
 
         if let Ok(meta) = self.fallback.probe(path) {
@@ -328,14 +409,30 @@ impl<F: MediaDecoder> MediaDecoder for HybridMediaDecoder<F> {
         path: &Path,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, DecodeError> {
-        if SymphoniaMediaDecoder::is_candidate_extension(path) {
-            if let Ok(pcm) = self.symphonia.decode_mono_pcm(path, target_sample_rate) {
+        Ok(self.decode_mono_pcm_with_ltc(path, target_sample_rate)?.0)
+    }
+
+    fn decode_mono_pcm_with_ltc(
+        &self,
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<(Vec<f32>, Option<f64>), DecodeError> {
+        if is_mxf_extension(path) {
+            if let Ok((pcm, ltc)) = decode_mxf_mono_pcm(path, target_sample_rate) {
                 if !pcm.is_empty() {
-                    return Ok(pcm);
+                    return Ok((pcm, ltc));
+                }
+            }
+            return self.fallback.decode_mono_pcm_with_ltc(path, target_sample_rate);
+        }
+        if SymphoniaMediaDecoder::is_candidate_extension(path) {
+            if let Ok((pcm, ltc)) = self.symphonia.decode_mono_pcm_with_ltc(path, target_sample_rate) {
+                if !pcm.is_empty() {
+                    return Ok((pcm, ltc));
                 }
             }
         }
-        self.fallback.decode_mono_pcm(path, target_sample_rate)
+        self.fallback.decode_mono_pcm_with_ltc(path, target_sample_rate)
     }
 }
 
@@ -368,6 +465,8 @@ impl MediaDecoder for WavMediaDecoder {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix,
+            audio_ltc_seconds: None,
+            is_vfr: false,
         })
     }
 
@@ -376,6 +475,14 @@ impl MediaDecoder for WavMediaDecoder {
         path: &Path,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, DecodeError> {
+        Ok(self.decode_mono_pcm_with_ltc(path, target_sample_rate)?.0)
+    }
+
+    fn decode_mono_pcm_with_ltc(
+        &self,
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<(Vec<f32>, Option<f64>), DecodeError> {
         let mut reader = hound::WavReader::open(path).map_err(|e| DecodeError::Unsupported {
             path: path.to_path_buf(),
             reason: e.to_string(),
@@ -402,9 +509,20 @@ impl MediaDecoder for WavMediaDecoder {
             }
         };
 
-        Ok(mixdown_and_resample(
-            &interleaved,
-            spec.channels as usize,
+        let ch = (spec.channels as usize).max(1);
+        let tracked = ch.min(8);
+        let frames = interleaved.len() / ch;
+        let mut per_channel: Vec<Vec<f32>> = (0..tracked)
+            .map(|_| Vec::with_capacity(frames))
+            .collect();
+        for frame in interleaved[..frames * ch].chunks_exact(ch) {
+            for c in 0..tracked {
+                per_channel[c].push(frame[c]);
+            }
+        }
+
+        Ok(select_best_channel_and_resample(
+            per_channel,
             spec.sample_rate,
             target_sample_rate,
         ))

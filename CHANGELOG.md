@@ -2,6 +2,19 @@
 
 All notable changes to **ResolveSync** are documented here.
 
+## [0.6.0] — Multi-Brand Native Cinema Engine, Non-Destructive Audio LTC, Hybrid TC & OpenTimelineIO
+
+### Added
+- **Pure-Rust SMPTE ST 377-1 MXF KLV Reader**: Probes Material Package Start Timecode, FPS, duration, and decodes uncompressed 16/24/32-bit BWF/AES3 PCM audio directly from **Sony FX6/FX9/FS7/Burano**, **Canon C70/C80/C300/C500**, **Panasonic**, and **ARRI** `.MXF` files without requiring Homebrew `ffmpeg`.
+- **Expanded Multi-Brand Format & Proxy Support**: Added `.BRAW`, `.CRM` (Canon Cinema RAW Light), `.NEV` (Nikon N-RAW), `.R3D` (RED), and `.WEBM`, automatic skipping of camera proxy/junk folders & files (`SUB/`, `PROXY/`, `THM/`, `CLIPINF/`, `LRV/`, `*S03.MP4`, `._*`), and automatic **Variable Frame Rate (VFR)** detection with an amber warning badge in the Clip Inspector.
+- **Smart Per-Channel Audio + Non-Destructive SMPTE 12M Audio LTC**: Automatically analyzes up to 8 discrete channels per clip (handling RØDE Wireless PRO / Tentacle Sync E / Deity TC-1 `L:LTC / R:Scratch` and 4-ch Sony/Canon XLR handles), isolates the cleanest speech channel for waveform sync, and displays decoded **Audio LTC** in the Clip Inspector without ever overwriting original camera conform timecode.
+- **Safe Auto Hybrid Timecode + Audio Sync**: Added compact **Sync Options** popover (`Auto` [Recommended] / `Off` / `Force TC / LTC`) that uses intentional Audio LTC and audio-confirmed jammed timecode to lock silent or wind-blasted cameras while guaranteeing 0% false TC snaps on non-TC shoots.
+- **Pure-Rust OpenTimelineIO (`.otio`) Exporter**: Native `Timeline.1` / `Clip.2` export for **DaVinci Resolve Free & Studio (17–21)** with direct media linking, exact embedded SMPTE timecodes, linked camera video+audio, and zero Compound Clips.
+- **Clean NLE Export Sheet (`⌘E`) & Unmatched B-Roll Modes**: Unified export dialog with presets for **DaVinci Resolve** (`.otio`), **Adobe Premiere Pro** (Stereo-Fixed FCP7 `.xml`), **Final Cut Pro** (`FCPXML v1.13`), and **Avid / Pro Tools** (`.aaf`), plus **Unmatched B-Roll** handling (*Keep on Camera Tracks* / *Group into B-Roll Track* / *Exclude*).
+
+### Fixed & Improved
+- **Premiere Pro & Resolve Stereo FCP7 XML Fix**: Added proper stereo `<audio>` bus outputs, `premiereTrackType="Stereo"`, `premiereChannelType="stereo"`, and `<layout>stereo</layout>` so stereo camera & recorder clips never split into duplicate mono tracks.
+
 ## [0.5.0] — Pure Sync-Only Speed, Universal Camera Timecode Relink & FCPXML v1.9–v1.13
 
 ### Added

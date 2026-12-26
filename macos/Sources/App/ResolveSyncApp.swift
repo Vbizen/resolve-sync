@@ -28,6 +28,9 @@ struct ResolveSyncApp: App {
                 )) {
                     RenameTrackSheet(vm: vm)
                 }
+                .sheet(isPresented: $vm.showExportSheet) {
+                    NleExportSheet(vm: vm)
+                }
         }
         .commands {
             CommandGroup(after: .appInfo) {
@@ -118,19 +121,29 @@ struct ResolveSyncApp: App {
 
                 Divider()
 
-                Button("Export FCPXML (DaVinci Resolve .fcpxml)...") {
-                    presentExportFcpxmlPanel(vm: vm)
+                Button("Export Timeline...") {
+                    vm.showExportSheet = true
                 }
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(vm.snapshot.clips.isEmpty)
 
-                Button("Export Linked-Media AAF (.aaf)...") {
+                Button("Quick Export OpenTimelineIO (.otio)...") {
+                    presentExportOtioPanel(vm: vm)
+                }
+                .disabled(vm.snapshot.clips.isEmpty)
+
+                Button("Quick Export FCPXML (.fcpxml)...") {
+                    presentExportFcpxmlPanel(vm: vm)
+                }
+                .disabled(vm.snapshot.clips.isEmpty)
+
+                Button("Quick Export Linked-Media AAF (.aaf)...") {
                     presentExportAafPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(vm.snapshot.clips.isEmpty)
 
-                Button("Export FCP7 XML (DaVinci Resolve .xml)...") {
+                Button("Quick Export FCP7 XML (.xml)...") {
                     presentExportXmemlPanel(vm: vm)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .option])
@@ -218,6 +231,7 @@ struct MainWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
     @State private var keyMonitor: Any?
     @State private var showHeightPopover: Bool = false
+    @State private var showSyncOptionsPopover: Bool = false
     @State private var isDropTargeted: Bool = false
 
     var body: some View {
@@ -348,7 +362,7 @@ struct MainWorkspaceView: View {
         let viewModel = vm
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let handled: Bool = MainActor.assumeIsolated {
-                if viewModel.renamingTrackId != nil {
+                if viewModel.renamingTrackId != nil || viewModel.showExportSheet {
                     return false
                 }
                 if let responder = NSApp.keyWindow?.firstResponder,
@@ -499,6 +513,39 @@ struct MainWorkspaceView: View {
                 .frame(width: 148)
                 .help("Normal: fast sample-accurate sync. Bad Audio: speech-window AGC + 4-band zero-phase rescue for heavy reverb, wind, or distant camera mics.")
 
+                Button(action: { showSyncOptionsPopover.toggle() }) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Sync Options: Hybrid Timecode & Audio LTC")
+                .popover(isPresented: $showSyncOptionsPopover, arrowEdge: .bottom) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Sync Options")
+                            .font(.caption.bold())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Timecode / Audio LTC Hybrid Sync")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Picker("Timecode / Audio LTC", selection: $vm.timecodeSyncPolicy) {
+                                Text("Auto (Recommended)").tag(FfiTimecodeSyncPolicy.auto)
+                                Text("Off (Audio Only)").tag(FfiTimecodeSyncPolicy.off)
+                                Text("Force TC / LTC").tag(FfiTimecodeSyncPolicy.forceTcLtc)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.radioGroup)
+                            .controlSize(.small)
+                        }
+                        Text("Auto uses Audio LTC (Tentacle, Deity, RØDE Wireless PRO) & audio-confirmed jammed timecode non-destructively without overwriting camera conform TC.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(12)
+                    .frame(width: 280)
+                }
+
                 if vm.hasCompletedSync {
                     Button(action: { vm.resetSync() }) {
                         Label("Reset Sync", systemImage: "arrow.counterclockwise")
@@ -511,45 +558,13 @@ struct MainWorkspaceView: View {
 
             Spacer()
 
-            Menu {
-                Button("Export FCPXML v\(SyncWorkspaceViewModel.fcpxmlVersionLabel(vm.fcpxmlVersion)) (DaVinci Resolve .fcpxml)...") {
-                    presentExportFcpxmlPanel(vm: vm)
-                }
-                Button("Export Linked-Media AAF (.aaf)...") {
-                    presentExportAafPanel(vm: vm)
-                }
-                Button("Export FCP7 XML (DaVinci Resolve .xml)...") {
-                    presentExportXmemlPanel(vm: vm)
-                }
-                Divider()
-                Menu("FCPXML Version (v\(SyncWorkspaceViewModel.fcpxmlVersionLabel(vm.fcpxmlVersion)))") {
-                    ForEach(allFcpxmlVersions, id: \.0) { ver, title in
-                        Button {
-                            vm.fcpxmlVersion = ver
-                        } label: {
-                            if vm.fcpxmlVersion == ver {
-                                Label(title, systemImage: "checkmark")
-                            } else {
-                                Text(title)
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button("Push Directly to Resolve Studio") {
-                    vm.pushToResolveStudio()
-                }
-                Divider()
-                Toggle("Mute Camera Scratch Audio on Export", isOn: Binding(
-                    get: { vm.allCameraScratchMutedOnExport },
-                    set: { _ in vm.toggleAllCameraScratchMuteOnExport() }
-                ))
-                Toggle("Auto-Correct Clock Drift (<timeMap>)", isOn: $vm.applyDriftCorrectionOnExport)
-            } label: {
-                Label("Export", systemImage: "square.and.arrow.up")
+            Button(action: { vm.showExportSheet = true }) {
+                Label("Export...", systemImage: "square.and.arrow.up")
             }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(vm.snapshot.clips.isEmpty)
-            .fixedSize()
+            .help("Export to DaVinci Resolve (.otio / .fcpxml), Premiere Pro (.xml), Final Cut Pro, or Avid / Pro Tools (.aaf) (⌘E)")
 
             Button(action: {
                 vm.showInspector.toggle()
@@ -999,8 +1014,28 @@ struct MainWorkspaceView: View {
                             } else {
                                 inspectorRow("Source Start TC", "00:00:00:00 (none)")
                             }
+                            if let ltcSec = clip.media.audioLtcSeconds {
+                                HStack {
+                                    Text("Audio LTC")
+                                        .font(.caption)
+                                        .foregroundStyle(.cyan)
+                                    Spacer()
+                                    Text(TimelineLayout.formatTimecode(seconds: ltcSec, fps: clip.media.frameRate ?? vm.snapshot.timelineFps))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.cyan)
+                                        .lineLimit(1)
+                                }
+                            }
                             if let clipFps = clip.media.frameRate {
-                                inspectorRow("Clip FPS", "\(SyncWorkspaceViewModel.fpsLabel(clipFps)) fps")
+                                inspectorRow("Clip FPS", "\(SyncWorkspaceViewModel.fpsLabel(clipFps)) fps\(clip.media.isVfr ? " (VFR)" : "")")
+                            }
+                            if clip.media.isVfr {
+                                Label("Variable Frame Rate (VFR) detected — transcode to CFR (ProRes/DNxHR) if long takes drift in your NLE.", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .padding(6)
+                                    .background(Color.orange.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
                             }
                             inspectorRow("Offset (sec)", String(format: "%.4f s", clip.timelineOffsetSeconds))
                             inspectorRow("Duration", String(format: "%.2f s", clip.media.durationSeconds))
@@ -1449,7 +1484,185 @@ private struct RenameTrackSheet: View {
     }
 }
 
+// MARK: - Clean NLE Export Sheet (Resolve .otio / FCPXML / Premiere Stereo XML / Avid AAF)
+
+private struct NleExportSheet: View {
+    @Bindable var vm: SyncWorkspaceViewModel
+
+    private var formatHint: String {
+        switch vm.exportFormat {
+        case .otio:
+            return "Native OpenTimelineIO (.otio) for DaVinci Resolve Free & Studio (17–21). Direct media linking, exact embedded SMPTE timecodes, and zero Compound Clips."
+        case .fcpxml:
+            return "FCPXML v\(SyncWorkspaceViewModel.fcpxmlVersionLabel(vm.fcpxmlVersion)) with Camera 1 on V1 primary storyline for DaVinci Resolve & Final Cut Pro."
+        case .xmeml:
+            return "Final Cut Pro 7 XML (.xml) with stereo-fixed audio tracks for Adobe Premiere Pro & DaVinci Resolve."
+        case .aaf:
+            return "Linked-Media AAF (.aaf) referencing original camera & recorder files on disk for Avid Media Composer, Pro Tools, and Resolve."
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Export Synced Timeline")
+                        .font(.headline)
+                    Text("\(vm.snapshot.name) • \(vm.snapshot.tracks.count) tracks • \(vm.snapshot.clips.count) clips • \(SyncWorkspaceViewModel.fpsLabel(vm.snapshot.timelineFps)) fps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            // 1. Target NLE Preset Tabs
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Target Editor")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Target Editor", selection: Binding(
+                    get: { vm.exportTargetNle },
+                    set: { vm.selectExportTargetNle($0) }
+                )) {
+                    ForEach(ExportTargetNle.allCases) { target in
+                        Text(target.displayName).tag(target)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            // 2. Output Format + optional FCPXML version
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Format")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Format", selection: $vm.exportFormat) {
+                        ForEach(ExportFormat.allCases) { fmt in
+                            Text(fmt.displayName).tag(fmt)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+
+                if vm.exportFormat == .fcpxml {
+                    HStack {
+                        Text("FCPXML Version")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("FCPXML Version", selection: $vm.fcpxmlVersion) {
+                            ForEach(allFcpxmlVersions, id: \.0) { ver, title in
+                                Text(title).tag(ver)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 240)
+                    }
+                }
+
+                Text(formatHint)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.05))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+
+            Divider()
+
+            // 3. Unmatched B-Roll & Audio Options
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Unmatched B-Roll")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Unmatched B-Roll", selection: $vm.unmatchedExportMode) {
+                        Text("Keep on Camera Tracks (Tail)").tag(FfiUnmatchedExportMode.keepOnTrack)
+                        Text("Group into B-Roll Track").tag(FfiUnmatchedExportMode.separateBRollTrack)
+                        Text("Exclude Unmatched").tag(FfiUnmatchedExportMode.exclude)
+                    }
+                    .labelsHidden()
+                    .frame(width: 240)
+                }
+
+                Toggle("Mute Camera Scratch Audio on Export", isOn: Binding(
+                    get: { vm.allCameraScratchMutedOnExport },
+                    set: { _ in vm.toggleAllCameraScratchMuteOnExport() }
+                ))
+                .font(.caption)
+
+                if vm.exportFormat == .fcpxml {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Toggle("Auto-Correct Clock Drift (<timeMap>)", isOn: $vm.applyDriftCorrectionOnExport)
+                            .font(.caption)
+                        Text("Off by default so DaVinci Resolve never wraps drifted clips in Compound Clips.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 20)
+                    }
+                }
+            }
+
+            Divider()
+
+            // 4. Actions
+            HStack {
+                if vm.exportTargetNle == .resolve {
+                    Button("Push to Resolve Studio") {
+                        vm.showExportSheet = false
+                        vm.pushToResolveStudio()
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Spacer()
+                Button("Cancel") {
+                    vm.showExportSheet = false
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("Export \(vm.exportFormat.fileExtension.uppercased())...") {
+                    let chosen = vm.exportFormat
+                    vm.showExportSheet = false
+                    Task { @MainActor in
+                        switch chosen {
+                        case .otio: presentExportOtioPanel(vm: vm)
+                        case .fcpxml: presentExportFcpxmlPanel(vm: vm)
+                        case .xmeml: presentExportXmemlPanel(vm: vm)
+                        case .aaf: presentExportAafPanel(vm: vm)
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 490)
+    }
+}
+
 // MARK: - Native macOS File Dialogs
+
+@MainActor
+private func presentExportOtioPanel(vm: SyncWorkspaceViewModel) {
+    let panel = NSSavePanel()
+    panel.allowedContentTypes = [UTType(filenameExtension: "otio") ?? .json]
+    panel.nameFieldStringValue = "\(vm.snapshot.name)_synced.otio"
+    if panel.runModal() == .OK, let url = panel.url {
+        do {
+            try vm.exportOtio(to: url)
+        } catch {
+            vm.reportStatusBanner("OpenTimelineIO export failed: \(error.localizedDescription)")
+        }
+    }
+}
 
 @MainActor
 private func presentImportPanel(vm: SyncWorkspaceViewModel) {

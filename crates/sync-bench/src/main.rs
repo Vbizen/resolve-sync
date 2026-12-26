@@ -239,6 +239,8 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: Some(island.wall_time_unix),
+                audio_ltc_seconds: None,
+                is_vfr: false,
         };
         let cid_a = project.add_clip(
             rec_a,
@@ -277,6 +279,8 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: Some(island.wall_time_unix + rec_b_start as i64),
+                audio_ltc_seconds: None,
+                is_vfr: false,
         };
         let cid_b = project.add_clip(
             rec_b,
@@ -325,6 +329,8 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
                     frame_rate: Some(FrameRate::Fps23_976),
                     start_timecode: None,
                     creation_timestamp_unix: Some(island.wall_time_unix + start as i64 + clock_bias),
+                audio_ltc_seconds: None,
+                is_vfr: false,
                 };
                 let cid = project.add_clip(
                     cam_tracks[cam_idx],
@@ -359,6 +365,8 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
             frame_rate: Some(FrameRate::Fps23_976),
             start_timecode: None,
             creation_timestamp_unix: Some(1_750_060_000 + u as i64 * 30),
+                audio_ltc_seconds: None,
+                is_vfr: false,
         };
         let cid = project.add_clip(
             cam_tracks[cam_idx],
@@ -523,6 +531,8 @@ fn run_lock_and_cache_scenario() {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: Some(1_750_000_000 + start as i64),
+                audio_ltc_seconds: None,
+                is_vfr: false,
         };
         project.add_clip(
             track,

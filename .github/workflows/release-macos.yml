@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.5.0)"
+        description: "Release version (e.g. 0.6.0)"
         required: true
-        default: "0.5.0"
+        default: "0.6.0"
 
 permissions:
   contents: write
@@ -70,12 +70,11 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## ✨ What's Included in ResolveSync ${{ steps.ver.outputs.tag }}
-            - **Zero-Lag Pure Sync-Only Workspace** — 120 fps Metal waveform timeline + instant multi-track audio verification (`Space` / `J-K-L` / `M` / `S` + stereo dB meter) with zero 4K60 video lag.
-            - **PluralEyes-Style Folder Drop + Auto-FPS** — Drop camera & audio folders directly onto the timeline (auto-detected `V`/`A` tracks laid out chronologically) or import DaVinci Resolve XML/FCPXML.
-            - **Universal Embedded SMPTE Timecode Relinking** — Reads real embedded timecode directly from **Sony XAVC `NonRealTimeMeta` (`LtcChangeTable`)** (FX3/FX30/A7S/A7IV/FX6, even without `*M01.XML` sidecars), **QuickTime `tmcd`/`tc64`**, **WAV BWF `bext`**, and **`ffprobe` tags** so clips link automatically in DaVinci Resolve's Media Pool.
-            - **Zero Compound Clips + Clean Export Suite** — V1 primary-storyline **FCPXML (`v1.9`, `v1.10`, `v1.11`, `v1.13 Latest`)** selectable right in the Save dialog, **Native Binary Linked-Media AAF (`.aaf`)**, **FCP7 XML (`.xml`)**, and **Resolve Studio Direct Push**.
-            - **Bad-Audio Rescue Mode + Reset Sync + Multi-Hour Fluid Zoom** — Switch `Normal` ↔ `Bad Audio` cleanly, reset sync anytime, or start a new shoot with `⌘N` / `⌘W`.
+            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }}
+            - **Native Multi-Brand Cinema & Audio Engine (Zero FFmpeg Needed for Pro Cameras)** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + QuickTime `tmcd`/`tc64` + 16/24/32-bit float poly-WAV `bext` + **BRAW / CRM / NEV / R3D** + automatic camera proxy/junk folder skipping + **Variable Frame Rate (VFR)** detection badge.
+            - **Smart Per-Channel Audio + Non-Destructive Audio LTC Sync** — Automatically separates **L:LTC / R:Scratch** (RØDE Wireless PRO, Tentacle Sync E, Deity TC-1) and 4-ch XLR handles so LTC screech never ruins waveform sync, while decoding SMPTE 12M Audio LTC non-destructively without overwriting original camera conform timecode.
+            - **Safe Auto Hybrid TC + Audio Sync** — New compact **Sync Options** popover (`Auto` / `Off` / `Force TC / LTC`) uses Audio LTC & audio-confirmed jammed timecode to lock silent/wind-blasted cameras without ever falsely snapping non-TC shoots.
+            - **Clean NLE Export Sheet (`⌘E`) + Native OpenTimelineIO (`.otio`)** — Export natively to **DaVinci Resolve Free & Studio** via **OpenTimelineIO (`.otio`)** with zero Compound Clips, **Adobe Premiere Pro** via **Stereo-Fixed FCP7 XML (`.xml`)**, **Final Cut Pro** via **FCPXML (`v1.9`–`v1.13`)**, or **Avid / Pro Tools** via **Linked-Media AAF (`.aaf`)**, with **Unmatched B-Roll** handling (*Keep on Track* / *Group into B-Roll Track* / *Exclude*).
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.

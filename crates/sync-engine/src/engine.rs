@@ -11,7 +11,7 @@ use sync_dsp::{
     fine_align_pair_with_options, measure_clock_drift, ClipFingerprint, FingerprintIndex,
     PrecomputedEnvelope,
 };
-use sync_model::{Project, SyncMode, SyncStatus};
+use sync_model::{Project, SyncMode, SyncStatus, TimecodeSyncPolicy};
 use sync_solver::{solve_global_timeline, MatchEdge};
 use thiserror::Error;
 
@@ -137,7 +137,7 @@ impl SyncEngine {
         let first_decode_err: Mutex<Option<DecodeError>> = Mutex::new(None);
         let decoded_audio_count = AtomicUsize::new(0);
 
-        let unique_ingested: Result<Vec<(Arc<Vec<f32>>, ClipFingerprint)>, SyncError> =
+        let unique_ingested: Result<Vec<(Arc<Vec<f32>>, ClipFingerprint, Option<f64>)>, SyncError> =
             unique_sources
                 .par_iter()
                 .map(|src| {
@@ -163,7 +163,7 @@ impl SyncEngine {
                                     completed: done,
                                     total: n,
                                 });
-                                return Ok((Arc::new(pcm), fp));
+                                return Ok((Arc::new(pcm), fp, None));
                             }
                         }
                     }
@@ -173,11 +173,12 @@ impl SyncEngine {
                         cache_hits.fetch_add(src.clip_count - 1, Ordering::Relaxed);
                     }
 
-                    let pcm = match decoder.decode_mono_pcm(&src.path, sr) {
-                        Ok(pcm) => pcm,
+                    let (pcm, detected_ltc) = match decoder.decode_mono_pcm_with_ltc(&src.path, sr) {
+                        Ok(res) => res,
                         Err(err) => {
                             // Keep going if a single clip has no audio track (e.g. drone, still,
-                            // graphic, or offline B-roll); it will safely land as Unmatched.
+                            // graphic, or offline B-roll); it will safely land as Unmatched
+                            // (or snap via TC/LTC if timecode-jammed).
                             let mut slot = first_decode_err.lock().unwrap();
                             if slot.is_none() {
                                 *slot = Some(err);
@@ -189,7 +190,7 @@ impl SyncEngine {
                                 completed: done,
                                 total: n,
                             });
-                            return Ok((Arc::new(Vec::new()), ClipFingerprint::empty(sr)));
+                            return Ok((Arc::new(Vec::new()), ClipFingerprint::empty(sr), None));
                         }
                     };
 
@@ -215,7 +216,7 @@ impl SyncEngine {
                         completed: done,
                         total: n,
                     });
-                    Ok((Arc::new(pcm), fp))
+                    Ok((Arc::new(pcm), fp, detected_ltc))
                 })
                 .collect();
 
@@ -226,20 +227,34 @@ impl SyncEngine {
             return Err(SyncError::Cancelled);
         }
 
-        // If every single clip failed to decode audio, surface the underlying decode error clearly.
-        if decoded_audio_count.load(Ordering::Relaxed) == 0 {
+        let mut pcms: Vec<Arc<Vec<f32>>> = Vec::with_capacity(n);
+        let mut fingerprints: Vec<ClipFingerprint> = Vec::with_capacity(n);
+        for (clip_idx, &u_idx) in clip_to_unique.iter().enumerate() {
+            pcms.push(Arc::clone(&unique_ingested[u_idx].0));
+            fingerprints.push(unique_ingested[u_idx].1.clone());
+            // Non-destructively attach detected Audio LTC without ever modifying `start_timecode`!
+            if project.clips[clip_idx].media.audio_ltc_seconds.is_none() {
+                if let Some(ltc_sec) = unique_ingested[u_idx].2 {
+                    project.clips[clip_idx].media.audio_ltc_seconds = Some(ltc_sec);
+                }
+            }
+        }
+        drop(unique_ingested);
+
+        // If every single clip failed to decode audio AND we have no TC/LTC fallback available,
+        // surface the underlying decode error clearly.
+        let has_any_sync_tc = project.config.timecode_sync_policy != TimecodeSyncPolicy::Off
+            && project
+                .clips
+                .iter()
+                .filter(|c| effective_sync_tc(c).is_some())
+                .count()
+                >= 2;
+        if decoded_audio_count.load(Ordering::Relaxed) == 0 && !has_any_sync_tc {
             if let Some(err) = first_decode_err.into_inner().unwrap() {
                 return Err(SyncError::Decode(err));
             }
         }
-
-        let mut pcms: Vec<Arc<Vec<f32>>> = Vec::with_capacity(n);
-        let mut fingerprints: Vec<ClipFingerprint> = Vec::with_capacity(n);
-        for &u_idx in &clip_to_unique {
-            pcms.push(Arc::clone(&unique_ingested[u_idx].0));
-            fingerprints.push(unique_ingested[u_idx].1.clone());
-        }
-        drop(unique_ingested);
 
         // Stage 1B: Build inverted landmark index with per-clip hum suppression & stop-hash cap
         let t1 = Instant::now();
@@ -321,6 +336,16 @@ impl SyncEngine {
 
         let mut verified_edges: Vec<MatchEdge> = fine_results?.into_iter().flatten().collect();
         let fine_align_ms = t2.elapsed().as_millis();
+
+        // Hybrid Timecode / Audio LTC edge injection (Pass 1)
+        let tc_edges_p1 = build_timecode_sync_edges(
+            &project.clips,
+            &verified_edges,
+            project.config.timecode_sync_policy,
+        );
+        if !tc_edges_p1.is_empty() {
+            verified_edges.extend(tc_edges_p1);
+        }
 
         // Pass 1 Solve
         let t_solve1 = Instant::now();
@@ -593,6 +618,14 @@ impl SyncEngine {
                 rescued_edges = new_edges.len();
                 if !new_edges.is_empty() {
                     verified_edges.extend(new_edges);
+                    let tc_edges_p2 = build_timecode_sync_edges(
+                        &project.clips,
+                        &verified_edges,
+                        project.config.timecode_sync_policy,
+                    );
+                    if !tc_edges_p2.is_empty() {
+                        verified_edges.extend(tc_edges_p2);
+                    }
                     let t_solve2 = Instant::now();
                     on_progress(SyncProgress {
                         phase: SyncPhase::Solving,
@@ -664,6 +697,129 @@ impl SyncEngine {
             drift_warnings,
         })
     }
+}
+
+/// Returns `(tc_start_seconds, is_audio_ltc)` for timecode-assisted sync.
+/// Always prefers non-destructive `audio_ltc_seconds` over embedded SMPTE `start_timecode`
+/// without ever mutating the original camera `start_timecode` used for NLE conform.
+fn effective_sync_tc(clip: &sync_model::Clip) -> Option<(f64, bool)> {
+    if let Some(ltc) = clip.media.audio_ltc_seconds {
+        if ltc.is_finite() && ltc >= 0.0 {
+            return Some((ltc, true));
+        }
+    }
+    if let Some(tc) = clip.media.start_timecode {
+        let secs = tc.to_seconds();
+        if secs.is_finite() && secs > 0.01 {
+            return Some((secs, false));
+        }
+    }
+    None
+}
+
+/// Build safe hybrid Timecode / Audio LTC edges across distinct tracks.
+///
+/// - `TimecodeSyncPolicy::Off`: never adds TC/LTC edges (pure audio sync).
+/// - `TimecodeSyncPolicy::ForceTcLtc`: injects all overlapping (`>= 1.0s`) cross-track TC/LTC
+///   edges not already covered by an audio-verified edge.
+/// - `TimecodeSyncPolicy::Auto` (Default):
+///   1. Always trusts intentional **Audio LTC** overlaps (`audio_ltc_seconds` on both clips, or
+///      Audio LTC paired with embedded SMPTE TC when no audio edge contradicts it).
+///   2. Only trusts **embedded SMPTE TC** when audio-verified edges across tracks independently
+///      confirm the shoot is TC-jammed (`agreed >= 1 && agreed >= disagreed` within `0.15s`),
+///      guaranteeing 0% false TC snaps on non-TC shoots with default `01:00:00:00` or drifted clocks.
+fn build_timecode_sync_edges(
+    clips: &[sync_model::Clip],
+    existing_edges: &[MatchEdge],
+    policy: TimecodeSyncPolicy,
+) -> Vec<MatchEdge> {
+    if policy == TimecodeSyncPolicy::Off || clips.len() < 2 {
+        return Vec::new();
+    }
+
+    let tcs: Vec<Option<(f64, bool)>> = clips.iter().map(effective_sync_tc).collect();
+    let mut existing_pairs: HashSet<(usize, usize)> = HashSet::with_capacity(existing_edges.len());
+    let mut embedded_tc_agreed = 0usize;
+    let mut embedded_tc_disagreed = 0usize;
+
+    for e in existing_edges {
+        existing_pairs.insert((e.a.min(e.b), e.a.max(e.b)));
+        if let (Some((tc_a, _)), Some((tc_b, _))) = (tcs[e.a], tcs[e.b]) {
+            let expected = tc_b - tc_a;
+            let err = (e.offset_seconds - expected).abs();
+            if err <= 0.15 {
+                embedded_tc_agreed += 1;
+            } else if err > 0.25 {
+                embedded_tc_disagreed += 1;
+            }
+        }
+    }
+
+    let trust_embedded_tc = match policy {
+        TimecodeSyncPolicy::Off => false,
+        TimecodeSyncPolicy::ForceTcLtc => true,
+        TimecodeSyncPolicy::Auto => {
+            embedded_tc_agreed >= 1 && embedded_tc_agreed >= embedded_tc_disagreed
+        }
+    };
+
+    let mut out = Vec::new();
+    for a in 0..clips.len() {
+        let Some((tc_a, ltc_a)) = tcs[a] else {
+            continue;
+        };
+        let dur_a = clips[a].media.duration_seconds.max(0.0);
+        let end_a = tc_a + dur_a;
+
+        for b in (a + 1)..clips.len() {
+            if clips[a].track_id == clips[b].track_id {
+                continue;
+            }
+            if existing_pairs.contains(&(a, b)) {
+                continue;
+            }
+            let Some((tc_b, ltc_b)) = tcs[b] else {
+                continue;
+            };
+            let allowed = match policy {
+                TimecodeSyncPolicy::Off => false,
+                TimecodeSyncPolicy::ForceTcLtc => true,
+                TimecodeSyncPolicy::Auto => {
+                    if ltc_a && ltc_b {
+                        true
+                    } else if ltc_a || ltc_b {
+                        // One clip has intentional Audio LTC and the other has embedded TC
+                        // (e.g., Tentacle Audio LTC on A7S3 + Tentacle-jammed Zoom/FX6).
+                        embedded_tc_disagreed == 0 || embedded_tc_agreed >= embedded_tc_disagreed
+                    } else {
+                        trust_embedded_tc
+                    }
+                }
+            };
+            if !allowed {
+                continue;
+            }
+
+            let dur_b = clips[b].media.duration_seconds.max(0.0);
+            let end_b = tc_b + dur_b;
+            let overlap = end_a.min(end_b) - tc_a.max(tc_b);
+            if overlap < 1.0 {
+                continue;
+            }
+
+            // MatchEdge convention: T_b - T_a = offset_seconds
+            let offset_seconds = tc_b - tc_a;
+            out.push(MatchEdge {
+                a,
+                b,
+                offset_seconds,
+                z_score: 28.0,
+                psr: 3.0,
+                drift: None,
+            });
+        }
+    }
+    out
 }
 
 /// Score a candidate verified edge, applying a chronological creation-timestamp tie-breaker
@@ -924,6 +1080,8 @@ mod tests {
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             },
             h_drone,
         );
@@ -946,5 +1104,123 @@ mod tests {
         assert!(err_ms < 1.0, "expected < 1 ms error, got {err_ms:.3} ms");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hybrid_audio_ltc_syncs_silently_without_mutating_camera_conform_timecode() {
+        let mut decoder = crate::decoder::InMemoryDecoder::new();
+        let sr = 8_000u32;
+        let silent = vec![0.0f32; sr as usize * 12];
+
+        let mut project = Project::new("LTC Hybrid", FrameRate::Fps23_976);
+        let t_rec = project.add_track("Zoom F3", TrackKind::ExternalAudio);
+        let t_cam = project.add_track("Sony A7S3", TrackKind::Camera);
+
+        let rec_tc = sync_model::RationalTime::new(14 * 3600 + 10 * 60, 1);
+        let cam_orig_tc = sync_model::RationalTime::new(3600, 1);
+
+        let p_rec = PathBuf::from("/virtual/zoom_f3.wav");
+        let p_cam = PathBuf::from("/virtual/a7s3_ltc.mp4");
+
+        let m_rec = sync_model::MediaMetadata {
+            path: p_rec.clone(),
+            file_size: 1000,
+            sample_rate: sr,
+            channels: 2,
+            duration_seconds: 12.0,
+            frame_rate: None,
+            start_timecode: Some(rec_tc),
+            creation_timestamp_unix: None,
+            audio_ltc_seconds: Some(14.0 * 3600.0 + 10.0 * 60.0),
+            is_vfr: false,
+        };
+        let m_cam = sync_model::MediaMetadata {
+            path: p_cam.clone(),
+            file_size: 1000,
+            sample_rate: sr,
+            channels: 2,
+            duration_seconds: 12.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            start_timecode: Some(cam_orig_tc),
+            creation_timestamp_unix: None,
+            // Tentacle Audio LTC starts 3.5 seconds after Zoom F3
+            audio_ltc_seconds: Some(14.0 * 3600.0 + 10.0 * 60.0 + 3.5),
+            is_vfr: false,
+        };
+
+        decoder.insert(p_rec, m_rec.clone(), silent.clone());
+        decoder.insert(p_cam, m_cam.clone(), silent);
+
+        project.add_clip(t_rec, "zoom_f3.wav", m_rec, "h_rec".to_string());
+        project.add_clip(t_cam, "a7s3_ltc.mp4", m_cam, "h_cam".to_string());
+
+        let engine = SyncEngine::new(None);
+        let cancel = AtomicBool::new(false);
+        let metrics = engine
+            .sync_project(&mut project, &decoder, &cancel, |_| {})
+            .unwrap();
+
+        assert_eq!(metrics.synced_clips, 2);
+        let delta =
+            project.clips[1].timeline_offset_seconds - project.clips[0].timeline_offset_seconds;
+        assert!(
+            (delta - 3.5).abs() < 0.05,
+            "expected +3.5s LTC alignment, got {delta}"
+        );
+        // Critical: original Sony camera start_timecode MUST stay 01:00:00:00 (3600s) for Media Pool relink!
+        assert_eq!(project.clips[1].media.start_timecode, Some(cam_orig_tc));
+    }
+
+    #[test]
+    fn auto_tc_mode_ignores_fake_default_camera_clocks_without_audio_confirmation() {
+        let mut decoder = crate::decoder::InMemoryDecoder::new();
+        let sr = 8_000u32;
+        let silent = vec![0.0f32; sr as usize * 10];
+
+        let mut project = Project::new("Non-TC Shoot", FrameRate::Fps23_976);
+        let t_a = project.add_track("Cam A", TrackKind::Camera);
+        let t_b = project.add_track("Cam B", TrackKind::Camera);
+
+        let default_tc = sync_model::RationalTime::new(3600, 1);
+        let p_a = PathBuf::from("/virtual/cam_a.mp4");
+        let p_b = PathBuf::from("/virtual/cam_b.mp4");
+        let m_a = sync_model::MediaMetadata {
+            path: p_a.clone(),
+            file_size: 100,
+            sample_rate: sr,
+            channels: 2,
+            duration_seconds: 10.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            start_timecode: Some(default_tc),
+            creation_timestamp_unix: None,
+            audio_ltc_seconds: None,
+            is_vfr: false,
+        };
+        let m_b = sync_model::MediaMetadata {
+            path: p_b.clone(),
+            file_size: 100,
+            sample_rate: sr,
+            channels: 2,
+            duration_seconds: 10.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            start_timecode: Some(default_tc),
+            creation_timestamp_unix: None,
+            audio_ltc_seconds: None,
+            is_vfr: false,
+        };
+
+        decoder.insert(p_a, m_a.clone(), silent.clone());
+        decoder.insert(p_b, m_b.clone(), silent);
+        project.add_clip(t_a, "cam_a.mp4", m_a, "ha".to_string());
+        project.add_clip(t_b, "cam_b.mp4", m_b, "hb".to_string());
+
+        let engine = SyncEngine::new(None);
+        let cancel = AtomicBool::new(false);
+        let metrics = engine
+            .sync_project(&mut project, &decoder, &cancel, |_| {})
+            .unwrap();
+        // Auto mode MUST NOT falsely snap unrelated clips that merely share default 01:00:00:00 TC!
+        assert_eq!(metrics.synced_clips, 0);
+        assert_eq!(metrics.unmatched_clips, 2);
     }
 }

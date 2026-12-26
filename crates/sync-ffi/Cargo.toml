@@ -19,6 +19,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 uniffi.workspace = true
 sync-model.workspace = true
+sync-dsp.workspace = true
 sync-cache.workspace = true
 sync-engine.workspace = true
 sync-interchange.workspace = true

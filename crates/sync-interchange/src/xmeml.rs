@@ -5,9 +5,9 @@ use quick_xml::{Reader, Writer};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::PathBuf;
-use sync_model::{ClipId, FrameRate, MediaMetadata, Project, TrackKind};
+use sync_model::{ClipId, FrameRate, MediaMetadata, Project, TrackKind, UnmatchedExportMode};
 
-/// Options for exporting a DaVinci Resolve / Syncaila-compatible Final Cut Pro 7 XML (`<xmeml version="5">`).
+/// Options for exporting a DaVinci Resolve & Adobe Premiere Pro compatible Final Cut Pro 7 XML (`<xmeml version="5">`).
 #[derive(Debug, Clone)]
 pub struct XmemlExportOptions {
     pub width: u32,
@@ -16,6 +16,7 @@ pub struct XmemlExportOptions {
     pub start_timecode_seconds: f64,
     pub drop_frame: bool,
     pub include_markers: bool,
+    pub unmatched_mode: UnmatchedExportMode,
 }
 
 impl Default for XmemlExportOptions {
@@ -26,6 +27,7 @@ impl Default for XmemlExportOptions {
             start_timecode_seconds: 3600.0,
             drop_frame: false,
             include_markers: true,
+            unmatched_mode: UnmatchedExportMode::KeepOnTrack,
         }
     }
 }
@@ -58,7 +60,7 @@ struct XmemlClipItem {
     source_track_index: Option<u32>,
 }
 
-/// Parse a DaVinci Resolve / Premiere / Syncaila Final Cut Pro 7 XML (`<xmeml version="4|5">`)
+/// Parse a DaVinci Resolve / Premiere Pro Final Cut Pro 7 XML (`<xmeml version="4|5">`)
 /// timeline into a `Project`, preserving every camera layer (`V1`, `V2`, ...) and standalone
 /// external audio track (`A1`, `A2`, ...) while automatically deduplicating camera-linked
 /// scratch audio and stereo L/R track pairs.
@@ -397,6 +399,8 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                 frame_rate: Some(timeline_fps),
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             };
             let cid: ClipId = project.add_clip(tid, clip_name, meta, content_hash);
             project.clips[cid.0 as usize].timeline_offset_seconds = offset_sec;
@@ -487,6 +491,8 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                 frame_rate: None,
                 start_timecode: None,
                 creation_timestamp_unix: None,
+                audio_ltc_seconds: None,
+                is_vfr: false,
             };
             let cid: ClipId = project.add_clip(tid, clip_name, meta, content_hash);
             project.clips[cid.0 as usize].timeline_offset_seconds = offset_sec;
@@ -503,6 +509,9 @@ pub fn export_xmeml(
     project: &Project,
     opts: &XmemlExportOptions,
 ) -> Result<String, InterchangeError> {
+    let prepared = project.prepared_for_export(opts.unmatched_mode);
+    let project = &prepared;
+
     let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
     writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))?;
     writer.write_event(Event::DocType(BytesText::new("xmeml")))?;
@@ -641,11 +650,30 @@ pub fn export_xmeml(
     }
     writer.write_event(Event::End(BytesEnd::new("video")))?;
 
-    // <audio> tracks: camera scratch audio first (disabled if mute_scratch_audio_on_export),
-    // followed by ExternalAudio master tracks.
+    // <audio> tracks: Stereo-safe bus header + camera scratch audio + ExternalAudio masters.
     writer.write_event(Event::Start(BytesStart::new("audio")))?;
+    write_text_el(&mut writer, "numOutputChannels", "2")?;
+    writer.write_event(Event::Start(BytesStart::new("format")))?;
+    writer.write_event(Event::Start(BytesStart::new("samplecharacteristics")))?;
+    write_text_el(&mut writer, "depth", "24")?;
+    write_text_el(&mut writer, "samplerate", "48000")?;
+    writer.write_event(Event::End(BytesEnd::new("samplecharacteristics")))?;
+    writer.write_event(Event::End(BytesEnd::new("format")))?;
+    writer.write_event(Event::Start(BytesStart::new("outputs")))?;
+    writer.write_event(Event::Start(BytesStart::new("group")))?;
+    write_text_el(&mut writer, "index", "1")?;
+    write_text_el(&mut writer, "numchannels", "2")?;
+    write_text_el(&mut writer, "downmix", "0")?;
+    writer.write_event(Event::Start(BytesStart::new("channel")))?;
+    write_text_el(&mut writer, "index", "1")?;
+    writer.write_event(Event::End(BytesEnd::new("channel")))?;
+    writer.write_event(Event::Start(BytesStart::new("channel")))?;
+    write_text_el(&mut writer, "index", "2")?;
+    writer.write_event(Event::End(BytesEnd::new("channel")))?;
+    writer.write_event(Event::End(BytesEnd::new("group")))?;
+    writer.write_event(Event::End(BytesEnd::new("outputs")))?;
+
     for (track_idx, track) in camera_tracks.iter().enumerate() {
-        writer.write_event(Event::Start(BytesStart::new("track")))?;
         let mut clips: Vec<(usize, &sync_model::Clip)> = project
             .clips
             .iter()
@@ -656,6 +684,13 @@ pub fn export_xmeml(
             a.1.timeline_offset_seconds
                 .total_cmp(&b.1.timeline_offset_seconds)
         });
+        let track_is_stereo = clips.iter().any(|(_, c)| c.media.channels >= 2);
+        let mut tr = BytesStart::new("track");
+        tr.push_attribute((
+            "premiereTrackType",
+            if track_is_stereo { "Stereo" } else { "Mono" },
+        ));
+        writer.write_event(Event::Start(tr))?;
 
         for (clip_idx, clip) in clips {
             let (v_id, a_id) = &linked_pairs[&clip_idx];
@@ -664,9 +699,14 @@ pub fn export_xmeml(
             let end_f = start_f + dur_f;
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
+            let is_stereo = clip.media.channels >= 2;
 
             let mut ci = BytesStart::new("clipitem");
             ci.push_attribute(("id", a_id.as_str()));
+            ci.push_attribute((
+                "premiereChannelType",
+                if is_stereo { "stereo" } else { "mono" },
+            ));
             writer.write_event(Event::Start(ci))?;
             write_text_el(&mut writer, "name", &clip.name)?;
             write_text_el(
@@ -710,11 +750,11 @@ pub fn export_xmeml(
             },
         )?;
         write_text_el(&mut writer, "locked", "FALSE")?;
+        write_text_el(&mut writer, "outputchannelindex", "1")?;
         writer.write_event(Event::End(BytesEnd::new("track")))?;
     }
 
     for track in &audio_tracks {
-        writer.write_event(Event::Start(BytesStart::new("track")))?;
         let mut clips: Vec<&sync_model::Clip> = project
             .clips
             .iter()
@@ -724,6 +764,13 @@ pub fn export_xmeml(
             a.timeline_offset_seconds
                 .total_cmp(&b.timeline_offset_seconds)
         });
+        let track_is_stereo = clips.iter().any(|c| c.media.channels >= 2);
+        let mut tr = BytesStart::new("track");
+        tr.push_attribute((
+            "premiereTrackType",
+            if track_is_stereo { "Stereo" } else { "Mono" },
+        ));
+        writer.write_event(Event::Start(tr))?;
 
         for clip in clips {
             let a_id = format!("clipitem-{clipitem_counter}");
@@ -733,9 +780,14 @@ pub fn export_xmeml(
             let end_f = start_f + dur_f;
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
+            let is_stereo = clip.media.channels >= 2;
 
             let mut ci = BytesStart::new("clipitem");
             ci.push_attribute(("id", a_id.as_str()));
+            ci.push_attribute((
+                "premiereChannelType",
+                if is_stereo { "stereo" } else { "mono" },
+            ));
             writer.write_event(Event::Start(ci))?;
             write_text_el(&mut writer, "name", &clip.name)?;
             write_text_el(&mut writer, "enabled", "TRUE")?;
@@ -761,6 +813,7 @@ pub fn export_xmeml(
 
         write_text_el(&mut writer, "enabled", "TRUE")?;
         write_text_el(&mut writer, "locked", "FALSE")?;
+        write_text_el(&mut writer, "outputchannelindex", "1")?;
         writer.write_event(Event::End(BytesEnd::new("track")))?;
     }
     writer.write_event(Event::End(BytesEnd::new("audio")))?;
@@ -865,10 +918,12 @@ fn write_xmeml_file_ref(
         &clip.media.sample_rate.max(48_000).to_string(),
     )?;
     writer.write_event(Event::End(BytesEnd::new("samplecharacteristics")))?;
+    let ch_count = clip.media.channels.max(1);
+    write_text_el(writer, "channelcount", &ch_count.to_string())?;
     write_text_el(
         writer,
-        "channelcount",
-        &clip.media.channels.max(1).to_string(),
+        "layout",
+        if ch_count >= 2 { "stereo" } else { "mono" },
     )?;
     writer.write_event(Event::End(BytesEnd::new("audio")))?;
     writer.write_event(Event::End(BytesEnd::new("media")))?;

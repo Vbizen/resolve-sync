@@ -1156,6 +1156,7 @@ dependencies = [
  "rayon",
  "serde_json",
  "sync-cache",
+ "sync-dsp",
  "sync-engine",
  "sync-interchange",
  "sync-model",

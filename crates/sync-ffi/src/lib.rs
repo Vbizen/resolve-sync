@@ -2,18 +2,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use sync_cache::{compute_file_content_hash, DiskCache, WaveformMipmaps};
+use sync_dsp::analyze_multichannel_audio;
 use sync_engine::{
-    conform_drifted_wav, DecodeError, MediaDecoder, SymphoniaMediaDecoder, SyncEngine,
-    SyncMetrics, SyncPhase, SyncProgress,
+    conform_drifted_wav, decode_mxf_mono_pcm, probe_mxf, DecodeError, MediaDecoder,
+    SymphoniaMediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress,
 };
 use sync_interchange::{
-    build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_xmeml,
+    build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_otio, export_xmeml,
     has_amwa_aaf_sdk, parse_resolve_timeline_xml, validate_aaf_plan_native, AafExportOptions,
-    FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, XmemlExportOptions,
+    FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions, XmemlExportOptions,
 };
 use sync_model::{
     Clip, DriftWarning, FrameRate, MediaMetadata, Project, RationalTime, SyncConfidence,
-    SyncIsland, SyncMode, SyncStatus, Track, TrackId, TrackKind,
+    SyncIsland, SyncMode, SyncStatus, TimecodeSyncPolicy, Track, TrackId, TrackKind,
+    UnmatchedExportMode,
 };
 use thiserror::Error;
 
@@ -140,6 +142,57 @@ impl From<SyncMode> for FfiSyncMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiTimecodeSyncPolicy {
+    Auto,
+    Off,
+    ForceTcLtc,
+}
+
+impl From<FfiTimecodeSyncPolicy> for TimecodeSyncPolicy {
+    fn from(p: FfiTimecodeSyncPolicy) -> Self {
+        match p {
+            FfiTimecodeSyncPolicy::Auto => TimecodeSyncPolicy::Auto,
+            FfiTimecodeSyncPolicy::Off => TimecodeSyncPolicy::Off,
+            FfiTimecodeSyncPolicy::ForceTcLtc => TimecodeSyncPolicy::ForceTcLtc,
+        }
+    }
+}
+
+impl From<TimecodeSyncPolicy> for FfiTimecodeSyncPolicy {
+    fn from(p: TimecodeSyncPolicy) -> Self {
+        match p {
+            TimecodeSyncPolicy::Auto => FfiTimecodeSyncPolicy::Auto,
+            TimecodeSyncPolicy::Off => FfiTimecodeSyncPolicy::Off,
+            TimecodeSyncPolicy::ForceTcLtc => FfiTimecodeSyncPolicy::ForceTcLtc,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiUnmatchedExportMode {
+    KeepOnTrack,
+    SeparateBRollTrack,
+    Exclude,
+}
+
+impl From<FfiUnmatchedExportMode> for UnmatchedExportMode {
+    fn from(m: FfiUnmatchedExportMode) -> Self {
+        match m {
+            FfiUnmatchedExportMode::KeepOnTrack => UnmatchedExportMode::KeepOnTrack,
+            FfiUnmatchedExportMode::SeparateBRollTrack => UnmatchedExportMode::SeparateBRollTrack,
+            FfiUnmatchedExportMode::Exclude => UnmatchedExportMode::Exclude,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiChannelAnalysis {
+    pub best_speech_channel: u32,
+    pub ltc_channel: Option<u32>,
+    pub ltc_start_seconds: Option<f64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
 pub enum FfiSyncStatus {
     Pending,
@@ -178,6 +231,8 @@ pub struct FfiMediaMetadata {
     pub frame_rate: Option<FfiFrameRate>,
     pub start_timecode_seconds: Option<f64>,
     pub creation_timestamp_unix: Option<i64>,
+    pub audio_ltc_seconds: Option<f64>,
+    pub is_vfr: bool,
 }
 
 impl From<FfiMediaMetadata> for MediaMetadata {
@@ -199,6 +254,8 @@ impl From<FfiMediaMetadata> for MediaMetadata {
             frame_rate,
             start_timecode,
             creation_timestamp_unix: m.creation_timestamp_unix,
+            audio_ltc_seconds: m.audio_ltc_seconds,
+            is_vfr: m.is_vfr,
         }
     }
 }
@@ -214,6 +271,8 @@ impl From<&MediaMetadata> for FfiMediaMetadata {
             frame_rate: m.frame_rate.map(Into::into),
             start_timecode_seconds: m.start_timecode.map(|rt| rt.to_seconds()),
             creation_timestamp_unix: m.creation_timestamp_unix,
+            audio_ltc_seconds: m.audio_ltc_seconds,
+            is_vfr: m.is_vfr,
         }
     }
 }
@@ -460,6 +519,7 @@ pub struct FfiFcpXmlExportOptions {
     pub include_island_markers: bool,
     pub include_drift_markers: bool,
     pub include_unmatched_markers: bool,
+    pub unmatched_mode: FfiUnmatchedExportMode,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -486,9 +546,24 @@ struct DecoderAdapter {
     inner: Box<dyn ForeignMediaDecoder>,
 }
 
+fn is_mxf_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("mxf"))
+        .unwrap_or(false)
+}
+
 impl MediaDecoder for DecoderAdapter {
     fn probe(&self, path: &Path) -> Result<MediaMetadata, DecodeError> {
-        if SymphoniaMediaDecoder::is_audio_only_extension(path) {
+        if is_mxf_path(path) {
+            if let Ok(meta) = probe_mxf(path) {
+                return Ok(meta);
+            }
+        }
+        if let Ok(meta) = self.inner.probe(path.to_string_lossy().into_owned()) {
+            return Ok(meta.into());
+        }
+        if SymphoniaMediaDecoder::is_candidate_extension(path) {
             if let Ok(meta) = SymphoniaMediaDecoder.probe(path) {
                 return Ok(meta);
             }
@@ -507,19 +582,38 @@ impl MediaDecoder for DecoderAdapter {
         path: &Path,
         target_sample_rate: u32,
     ) -> Result<Vec<f32>, DecodeError> {
-        if SymphoniaMediaDecoder::is_candidate_extension(path) {
-            if let Ok(pcm) = SymphoniaMediaDecoder.decode_mono_pcm(path, target_sample_rate) {
+        Ok(self.decode_mono_pcm_with_ltc(path, target_sample_rate)?.0)
+    }
+
+    fn decode_mono_pcm_with_ltc(
+        &self,
+        path: &Path,
+        target_sample_rate: u32,
+    ) -> Result<(Vec<f32>, Option<f64>), DecodeError> {
+        if is_mxf_path(path) {
+            if let Ok((pcm, ltc)) = decode_mxf_mono_pcm(path, target_sample_rate) {
                 if !pcm.is_empty() {
-                    return Ok(pcm);
+                    return Ok((pcm, ltc));
                 }
             }
         }
-        self.inner
+        if SymphoniaMediaDecoder::is_candidate_extension(path) {
+            if let Ok((pcm, ltc)) =
+                SymphoniaMediaDecoder.decode_mono_pcm_with_ltc(path, target_sample_rate)
+            {
+                if !pcm.is_empty() {
+                    return Ok((pcm, ltc));
+                }
+            }
+        }
+        let pcm = self
+            .inner
             .decode_mono_pcm(path.to_string_lossy().into_owned(), target_sample_rate)
             .map_err(|e| DecodeError::Unsupported {
                 path: path.to_path_buf(),
                 reason: e.to_string(),
-            })
+            })?;
+        Ok((pcm, None))
     }
 }
 
@@ -821,6 +915,7 @@ impl SyncSession {
                 include_island_markers: opts.include_island_markers,
                 include_drift_markers: opts.include_drift_markers,
                 include_unmatched_markers: opts.include_unmatched_markers,
+                unmatched_mode: opts.unmatched_mode.into(),
             },
         )
         .map_err(|e| FfiError::Interchange {
@@ -830,13 +925,38 @@ impl SyncSession {
         Ok(())
     }
 
-    /// Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) for DaVinci Resolve.
+    /// Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline for DaVinci Resolve Free & Studio.
+    pub fn export_otio_to_file(
+        &self,
+        out_path: String,
+        start_timecode_seconds: f64,
+        include_markers: bool,
+        unmatched_mode: FfiUnmatchedExportMode,
+    ) -> Result<(), FfiError> {
+        let guard = self.project.lock().unwrap();
+        let otio_json = export_otio(
+            &guard,
+            &OtioExportOptions {
+                start_timecode_seconds,
+                include_markers,
+                unmatched_mode: unmatched_mode.into(),
+            },
+        )
+        .map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
+        std::fs::write(out_path, otio_json)?;
+        Ok(())
+    }
+
+    /// Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`, stereo-fixed) for Premiere Pro & DaVinci Resolve.
     pub fn export_xmeml_to_file(
         &self,
         out_path: String,
         width: u32,
         height: u32,
         drop_frame: bool,
+        unmatched_mode: FfiUnmatchedExportMode,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
         let xml = export_xmeml(
@@ -845,6 +965,7 @@ impl SyncSession {
                 width,
                 height,
                 drop_frame,
+                unmatched_mode: unmatched_mode.into(),
                 ..Default::default()
             },
         )
@@ -887,12 +1008,14 @@ impl SyncSession {
         &self,
         out_path: String,
         include_video: bool,
+        unmatched_mode: FfiUnmatchedExportMode,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
         let plan = build_aaf_export_plan(
             &guard,
             &AafExportOptions {
                 include_video_tracks: include_video,
+                unmatched_mode: unmatched_mode.into(),
                 ..Default::default()
             },
         );
@@ -909,12 +1032,14 @@ impl SyncSession {
         &self,
         out_path: String,
         include_video: bool,
+        unmatched_mode: FfiUnmatchedExportMode,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
         let plan = build_aaf_export_plan(
             &guard,
             &AafExportOptions {
                 include_video_tracks: include_video,
+                unmatched_mode: unmatched_mode.into(),
                 ..Default::default()
             },
         );
@@ -940,6 +1065,16 @@ impl SyncSession {
     pub fn set_sync_mode(&self, mode: FfiSyncMode) {
         let mut guard = self.project.lock().unwrap();
         guard.config.sync_mode = mode.into();
+    }
+
+    pub fn get_timecode_sync_policy(&self) -> FfiTimecodeSyncPolicy {
+        let guard = self.project.lock().unwrap();
+        guard.config.timecode_sync_policy.into()
+    }
+
+    pub fn set_timecode_sync_policy(&self, policy: FfiTimecodeSyncPolicy) {
+        let mut guard = self.project.lock().unwrap();
+        guard.config.timecode_sync_policy = policy.into();
     }
 
     /// Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
@@ -1171,6 +1306,50 @@ fn open_opt_cache(cache_dir: Option<String>) -> Result<Option<DiskCache>, FfiErr
     }
 }
 
+/// Fast pure-Rust SMPTE ST 377-1 MXF probe (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, ARRI).
+#[uniffi::export]
+pub fn probe_mxf_native(path: String) -> Result<FfiMediaMetadata, FfiError> {
+    let meta = probe_mxf(Path::new(&path)).map_err(|e| FfiError::Decode {
+        message: e.to_string(),
+    })?;
+    Ok(FfiMediaMetadata::from(&meta))
+}
+
+/// Fast pure-Rust SMPTE ST 377-1 MXF uncompressed PCM audio decode (with per-channel LTC rejection).
+#[uniffi::export]
+pub fn decode_mxf_pcm_native(path: String, target_sample_rate: u32) -> Result<Vec<f32>, FfiError> {
+    let (pcm, _ltc) = decode_mxf_mono_pcm(Path::new(&path), target_sample_rate).map_err(|e| {
+        FfiError::Decode {
+            message: e.to_string(),
+        }
+    })?;
+    Ok(pcm)
+}
+
+/// Inspect interleaved multi-channel PCM (up to 8 channels) to detect SMPTE 12M Audio LTC
+/// and select the cleanest non-LTC speech channel for waveform sync.
+#[uniffi::export]
+pub fn analyze_pcm_channels_native(
+    interleaved: Vec<f32>,
+    channels: u16,
+    sample_rate: u32,
+) -> FfiChannelAnalysis {
+    let ch = (channels as usize).clamp(1, 8);
+    let frames = interleaved.len() / ch;
+    let mut per_ch: Vec<Vec<f32>> = (0..ch).map(|_| Vec::with_capacity(frames)).collect();
+    for frame in interleaved[..frames * ch].chunks_exact(ch) {
+        for c in 0..ch {
+            per_ch[c].push(frame[c]);
+        }
+    }
+    let analysis = analyze_multichannel_audio(&per_ch, sample_rate);
+    FfiChannelAnalysis {
+        best_speech_channel: analysis.best_speech_channel as u32,
+        ltc_channel: analysis.ltc_channel.map(|c| c as u32),
+        ltc_start_seconds: analysis.ltc.map(|r| r.start_seconds),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1192,6 +1371,8 @@ mod tests {
                 frame_rate: Some(FfiFrameRate::Fps23_976),
                 start_timecode_seconds: None,
                 creation_timestamp_unix: Some(1_750_000_000),
+                audio_ltc_seconds: None,
+                is_vfr: false,
             })
         }
 
@@ -1210,7 +1391,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_session_syncs_caches_mipmaps_and_exports_fcpxml() {
+    fn ffi_session_syncs_caches_mipmaps_and_exports_otio_and_fcpxml() {
         let tmp = std::env::temp_dir().join(format!("resolve_sync_ffi_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1287,6 +1468,18 @@ mod tests {
         assert_eq!(mm.levels.len(), 4);
         assert!(!mm.levels[0].mins.is_empty());
 
+        let otio_path = tmp.join("out.otio");
+        session
+            .export_otio_to_file(
+                otio_path.to_string_lossy().into_owned(),
+                3600.0,
+                true,
+                FfiUnmatchedExportMode::KeepOnTrack,
+            )
+            .unwrap();
+        let otio_json = std::fs::read_to_string(&otio_path).unwrap();
+        assert!(otio_json.contains("\"OTIO_SCHEMA\": \"Timeline.1\""));
+
         let fcpxml_path = tmp.join("out.fcpxml");
         session
             .export_fcpxml_to_file(
@@ -1303,6 +1496,7 @@ mod tests {
                     include_island_markers: true,
                     include_drift_markers: true,
                     include_unmatched_markers: true,
+                    unmatched_mode: FfiUnmatchedExportMode::KeepOnTrack,
                 },
             )
             .unwrap();
@@ -1324,6 +1518,7 @@ mod tests {
                     include_island_markers: true,
                     include_drift_markers: true,
                     include_unmatched_markers: true,
+                    unmatched_mode: FfiUnmatchedExportMode::KeepOnTrack,
                 },
             )
             .unwrap();

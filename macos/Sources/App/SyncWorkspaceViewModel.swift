@@ -57,6 +57,60 @@ private struct WorkspaceUIState: Codable {
     var snapToFrames: Bool = true
 }
 
+public enum ExportTargetNle: String, CaseIterable, Identifiable, Sendable {
+    case resolve
+    case premiere
+    case fcp
+    case avid
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .resolve: return "DaVinci Resolve"
+        case .premiere: return "Premiere Pro"
+        case .fcp: return "Final Cut Pro"
+        case .avid: return "Avid / Pro Tools"
+        }
+    }
+
+    public var defaultFormat: ExportFormat {
+        switch self {
+        case .resolve: return .otio
+        case .premiere: return .xmeml
+        case .fcp: return .fcpxml
+        case .avid: return .aaf
+        }
+    }
+}
+
+public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
+    case otio
+    case fcpxml
+    case xmeml
+    case aaf
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .otio: return "OpenTimelineIO (.otio)"
+        case .fcpxml: return "FCPXML (.fcpxml)"
+        case .xmeml: return "FCP7 XML (.xml)"
+        case .aaf: return "Linked-Media AAF (.aaf)"
+        }
+    }
+
+    public var fileExtension: String {
+        switch self {
+        case .otio: return "otio"
+        case .fcpxml: return "fcpxml"
+        case .xmeml: return "xml"
+        case .aaf: return "aaf"
+        }
+    }
+}
+
 /// Main view model orchestrating the Rust `SyncSession`,
 /// native `AVFoundationMediaDecoder`, hybrid `MultiTrackAudioEngine`,
 /// lossless Undo/Redo, `.syncproj` persistence, offline media relinking,
@@ -107,8 +161,14 @@ public final class SyncWorkspaceViewModel {
     public var snapToFrames: Bool = true
     public var showInspector: Bool = false
     public var showUnmatchedDrawer: Bool = false
+    public var showExportSheet: Bool = false
     public var renamingTrackId: UInt32? = nil
     public var renameTrackDraft: String = ""
+
+    // Export Sheet State
+    public var exportTargetNle: ExportTargetNle = .resolve
+    public var exportFormat: ExportFormat = .otio
+    public var unmatchedExportMode: FfiUnmatchedExportMode = .keepOnTrack
     /// Defaults to OFF so DaVinci Resolve never wraps clips in Compound Clips via FCPXML `<timeMap>`.
     public var applyDriftCorrectionOnExport: Bool = false
     public var fcpxmlVersion: FfiFcpXmlVersion = SyncWorkspaceViewModel.loadSavedFcpxmlVersion() {
@@ -121,7 +181,20 @@ public final class SyncWorkspaceViewModel {
             session.setSyncMode(mode: syncMode)
         }
     }
+    public var timecodeSyncPolicy: FfiTimecodeSyncPolicy = .auto {
+        didSet {
+            session.setTimecodeSyncPolicy(policy: timecodeSyncPolicy)
+        }
+    }
     public var scrollToRequest: (id: UUID, seconds: Double)?
+
+    public func selectExportTargetNle(_ target: ExportTargetNle) {
+        exportTargetNle = target
+        exportFormat = target.defaultFormat
+        if target == .fcp {
+            fcpxmlVersion = .v113
+        }
+    }
 
     public let audioEngine = MultiTrackAudioEngine()
 
@@ -1210,6 +1283,7 @@ public final class SyncWorkspaceViewModel {
         let activeSession = session
         let activeMode = syncMode
         activeSession.setSyncMode(mode: activeMode)
+        activeSession.setTimecodeSyncPolicy(policy: timecodeSyncPolicy)
         let activeDecoder = decoder
         let vmRef = WeakViewModelBox(self)
         let listener = ProgressForwarder { prog in
@@ -1354,6 +1428,17 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    public func exportOtio(to url: URL) throws {
+        guard ensureExportAllowed() else { return }
+        try session.exportOtioToFile(
+            outPath: url.path,
+            startTimecodeSeconds: 3600.0,
+            includeMarkers: true,
+            unmatchedMode: unmatchedExportMode
+        )
+        statusBanner = "Exported OpenTimelineIO (.otio) to \(url.lastPathComponent)"
+    }
+
     public func exportFcpxml(
         to url: URL,
         version: FfiFcpXmlVersion? = nil,
@@ -1372,7 +1457,8 @@ public final class SyncWorkspaceViewModel {
             applyDriftCorrection: applyDriftCorrectionOnExport,
             includeIslandMarkers: true,
             includeDriftMarkers: true,
-            includeUnmatchedMarkers: true
+            includeUnmatchedMarkers: true,
+            unmatchedMode: unmatchedExportMode
         )
         try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
         let verLabel = Self.fcpxmlVersionLabel(ver)
@@ -1383,8 +1469,14 @@ public final class SyncWorkspaceViewModel {
     public func exportXmeml(to url: URL) throws {
         guard ensureExportAllowed() else { return }
         let dropFrame = snapshot.timelineFps == .fps2997 || snapshot.timelineFps == .fps5994
-        try session.exportXmemlToFile(outPath: url.path, width: 1920, height: 1080, dropFrame: dropFrame)
-        statusBanner = "Exported FCP7 XML to \(url.lastPathComponent)"
+        try session.exportXmemlToFile(
+            outPath: url.path,
+            width: 1920,
+            height: 1080,
+            dropFrame: dropFrame,
+            unmatchedMode: unmatchedExportMode
+        )
+        statusBanner = "Exported FCP7 XML (Stereo-Fixed) to \(url.lastPathComponent)"
     }
 
     public func conformDriftedWav(clipId: UInt32, to url: URL) throws {
@@ -1395,21 +1487,33 @@ public final class SyncWorkspaceViewModel {
 
     public func exportAafPlan(to url: URL) throws {
         guard ensureExportAllowed() else { return }
-        try session.exportAafPlanToFile(outPath: url.path, includeVideo: true)
+        try session.exportAafPlanToFile(
+            outPath: url.path,
+            includeVideo: true,
+            unmatchedMode: unmatchedExportMode
+        )
         statusBanner = "Exported Linked-Media AAF Plan to \(url.lastPathComponent)"
     }
 
     public func exportLinkedAaf(to url: URL) throws {
         guard ensureExportAllowed() else { return }
         if session.hasAmwaAafSdk() {
-            try session.exportLinkedAafToFile(outPath: url.path, includeVideo: true)
+            try session.exportLinkedAafToFile(
+                outPath: url.path,
+                includeVideo: true,
+                unmatchedMode: unmatchedExportMode
+            )
             statusBanner = "Exported Linked-Media AAF to \(url.lastPathComponent)"
             return
         }
         let tmpPlan = FileManager.default.temporaryDirectory
             .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tmpPlan) }
-        try session.exportAafPlanToFile(outPath: tmpPlan.path, includeVideo: true)
+        try session.exportAafPlanToFile(
+            outPath: tmpPlan.path,
+            includeVideo: true,
+            unmatchedMode: unmatchedExportMode
+        )
         let summary = try aafExporter.exportLinkedAaf(fromPlanFile: tmpPlan, to: url)
         statusBanner = "Exported Linked-Media AAF (.aaf) to \(url.lastPathComponent) (\(summary.tracks) tracks, \(summary.clips) clips)"
     }
@@ -1541,6 +1645,7 @@ public final class SyncWorkspaceViewModel {
         session = nextSession
         snapshot = nextSession.snapshot()
         syncMode = nextSession.getSyncMode()
+        timecodeSyncPolicy = nextSession.getTimecodeSyncPolicy()
         currentProjectURL = projectURL
         hasUnsavedChanges = false
         undoStack.removeAll()
@@ -1609,13 +1714,14 @@ public final class SyncWorkspaceViewModel {
     }
 
     nonisolated private static let ignoredFolderNames: Set<String> = [
-        "thmbnl", "sub", "proxy", "proxies", "cache", "clipcache",
+        "thmbnl", "thm", "sub", "proxy", "proxies", "cache", "clipcache",
+        "clipinf", "playlist", "backup", "general", "status", "lrv",
         ".spotlight-v100", ".trashes", "__macosx"
     ]
 
     nonisolated private static let cameraCardWrapperNames: Set<String> = [
         "private", "dcim", "avchd", "bdmv", "contents", "m4root",
-        "clip", "xdroot", "bpav", "stream", "video", "audio"
+        "clip", "xdroot", "bpav", "stream", "video", "audio", "canonmsc"
     ]
 
     nonisolated private static func resolveImportGroups(
@@ -1767,6 +1873,11 @@ public final class SyncWorkspaceViewModel {
     nonisolated private static func isSupportedMediaFile(_ url: URL) -> Bool {
         let name = url.lastPathComponent
         if name.hasPrefix("._") || name.hasPrefix(".") {
+            return false
+        }
+        let lowerName = name.lowercased()
+        // Auto-skip Sony in-camera sub-proxy clips (e.g. C0012S03.MP4) and proxy suffixes
+        if lowerName.hasSuffix("s03.mp4") || lowerName.hasSuffix("_proxy.mp4") || lowerName.hasSuffix("_proxy.mov") {
             return false
         }
         return AVFoundationMediaDecoder.supportedExtensions.contains(url.pathExtension.lowercased())
