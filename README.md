@@ -18,7 +18,7 @@
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-highlights">Highlights</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-how-it-works">Workflow</a>
+  <a href="#-3-step-xml-roundtrip">Workflow</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-supported-cameras--exports">Cameras &amp; Exports</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -45,26 +45,28 @@
 
 ---
 
-## 🎬 How It Works
+## 🎬 3-Step XML Roundtrip
+
+> **Export from your editor → Sync in ResolveSync → Import back.** No timecode needed.
 
 <table>
 <tr>
 <td width="33%" valign="top">
 
-### 1. Import Timeline (`⌘I`)
-Export your rough stacked timeline from DaVinci Resolve, Premiere Pro, Final Cut Pro, or Avid as **`.otio`**, **`.fcpxml`/`.fcpxmld`**, **`.xml`**, or **`.aaf`** and drop it into ResolveSync — opens in `< 100 ms`.
+### 1. Export & Drop
+Stack each camera and audio recorder on its own track in your editor, export your timeline (**XML**, **FCPXML**, **OTIO**, or **AAF**), and drop it into ResolveSync.
 
 </td>
 <td width="33%" valign="top">
 
-### 2. Click Synchronize
-Our 5-layer pure-audio engine (+ safe optional Hybrid TC / Audio LTC) locks unlimited clips & cameras even with wrong camera clocks, church reverb, wind, or anti-phase stereo cables, showing a vivid **Color-Coded Metal Timeline Map** + **Sync Log**.
+### 2. Synchronize
+Click **Synchronize**. ResolveSync listens to your audio and locks every camera and recorder into place on a color-coded timeline map.
 
 </td>
 <td width="33%" valign="top">
 
-### 3. Export Back (`⌘E`)
-Confirm the pre-filled output path (`<Timeline>_synced.<ext>`), pick **DaVinci Resolve (`.otio` / `.fcpxml`)**, **Premiere Pro (Stereo `.xml`)**, **Final Cut Pro (`.fcpxml`)**, or **Avid / Pro Tools (`.aaf`)**, plus optional **Zero-Compound-Clip Drift Fix** — and re-import straight into your NLE.
+### 3. Re-Import
+Click **Export** and open the synced XML / timeline back in DaVinci Resolve, Premiere Pro, Final Cut Pro, or Avid — ready to edit, with zero Compound Clips.
 
 </td>
 </tr>
