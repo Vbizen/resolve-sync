@@ -43,91 +43,173 @@ private final class WeakViewModelBox: @unchecked Sendable {
 
 /// Serializable desktop UI state saved inside `.syncproj` files so reopening restores
 /// track heights and zoom level cleanly. Legacy fields remain optional for backwards compatibility.
-private struct WorkspaceUIState: Codable {
+private struct WorkspaceUIState: Codable, Sendable {
     var videoTrackHeight: Double = 64.0
     var audioTrackHeight: Double = 54.0
     var customTrackHeights: [String: Double] = [:]
     var pixelsPerSecond: Double = 14.0
 }
 
-public enum ExportTargetNle: String, CaseIterable, Identifiable, Sendable {
-    case resolve
-    case premiere
-    case fcp
-    case avid
+private struct PostLoadMetadata: Sendable {
+    let mipmaps: [UInt32: FfiWaveformMipmaps]
+    let offlineClipIds: Set<UInt32>
+    let totalMediaBytes: UInt64
+}
 
-    public var id: String { rawValue }
+/// Precomputed layout and diagnostic statistics rebuilt ONLY when the project snapshot,
+/// offline set, media byte total, or track heights change — never inside SwiftUI `body`.
+public struct WorkspaceDerivedStats: Sendable {
+    public let rows: [TimelineTrackRow]
+    public let rowByTrack: [UInt32: TimelineTrackRow]
+    public let dividerY: CGFloat?
+    public let totalContentHeight: CGFloat
+    public let timelineDurationSeconds: Double
+    public let syncedClipsCount: Int
+    public let unmatchedClips: [FfiClip]
+    public let driftedClips: [FfiClip]
+    public let vfrClips: [FfiClip]
+    public let lowConfidenceClips: [FfiClip]
+    public let issueClips: [FfiClip]
+    public let issueCount: Int
+    public let allCameraScratchMutedOnExport: Bool
+    public let hasCompletedSync: Bool
+    public let totalMediaBytes: UInt64
+    public let formattedTotalMediaSize: String
 
-    public var displayName: String {
-        switch self {
-        case .resolve: return "DaVinci Resolve"
-        case .premiere: return "Premiere Pro"
-        case .fcp: return "Final Cut Pro"
-        case .avid: return "Avid / Pro Tools"
+    public static func compute(
+        snapshot: FfiProjectSnapshot,
+        offlineClipIds: Set<UInt32>,
+        totalMediaBytes: UInt64,
+        videoTrackHeight: CGFloat,
+        audioTrackHeight: CGFloat,
+        customTrackHeights: [UInt32: CGFloat]
+    ) -> WorkspaceDerivedStats {
+        let layout = TimelineLayout.computeRows(
+            snapshot: snapshot,
+            videoHeight: videoTrackHeight,
+            audioHeight: audioTrackHeight,
+            customHeights: customTrackHeights
+        )
+        let rowByTrack = TimelineLayout.computeRowLookup(layout.rows)
+
+        var maxEnd: Double = 0.0
+        var syncedCount = 0
+        var hasCompleted = !snapshot.islands.isEmpty
+        var unmatched: [FfiClip] = []
+        var drifted: [FfiClip] = []
+        var vfr: [FfiClip] = []
+        var lowConf: [FfiClip] = []
+        var issues: [FfiClip] = []
+
+        for clip in snapshot.clips {
+            let end = clip.timelineOffsetSeconds + clip.activeDurationSeconds
+            if end > maxEnd { maxEnd = end }
+
+            var isIssue = false
+            if offlineClipIds.contains(clip.id) {
+                isIssue = true
+            }
+            if clip.driftWarning != nil {
+                drifted.append(clip)
+                isIssue = true
+            }
+            if clip.media.isVfr {
+                vfr.append(clip)
+                isIssue = true
+            }
+
+            switch clip.status {
+            case .synced(let conf, _):
+                syncedCount += 1
+                hasCompleted = true
+                if conf == .low {
+                    lowConf.append(clip)
+                    isIssue = true
+                }
+            case .locked:
+                syncedCount += 1
+                hasCompleted = true
+            case .unmatched:
+                hasCompleted = true
+                unmatched.append(clip)
+                isIssue = true
+            case .pending:
+                break
+            }
+
+            if isIssue {
+                issues.append(clip)
+            }
         }
-    }
 
-    public var defaultFormat: ExportFormat {
-        switch self {
-        case .resolve: return .otio
-        case .premiere: return .xmeml
-        case .fcp: return .fcpxml
-        case .avid: return .aaf
+        let cameraTracks = snapshot.tracks.filter { $0.kind == .camera }
+        let allMuted = !cameraTracks.isEmpty && cameraTracks.allSatisfy(\.muteScratchAudioOnExport)
+
+        let formattedSize: String
+        if totalMediaBytes > 0 {
+            formattedSize = ByteCountFormatter.string(
+                fromByteCount: Int64(min(totalMediaBytes, UInt64(Int64.max))),
+                countStyle: .file
+            )
+        } else {
+            formattedSize = "—"
         }
+
+        return WorkspaceDerivedStats(
+            rows: layout.rows,
+            rowByTrack: rowByTrack,
+            dividerY: layout.dividerY,
+            totalContentHeight: layout.totalContentHeight,
+            timelineDurationSeconds: max(10.0, maxEnd),
+            syncedClipsCount: syncedCount,
+            unmatchedClips: unmatched,
+            driftedClips: drifted,
+            vfrClips: vfr,
+            lowConfidenceClips: lowConf,
+            issueClips: issues,
+            issueCount: issues.count,
+            allCameraScratchMutedOnExport: allMuted,
+            hasCompletedSync: hasCompleted,
+            totalMediaBytes: totalMediaBytes,
+            formattedTotalMediaSize: formattedSize
+        )
     }
 }
 
-public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
-    case otio
-    case fcpxml
-    case xmeml
-    case aaf
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .otio: return "OpenTimelineIO (.otio)"
-        case .fcpxml: return "FCPXML (.fcpxml)"
-        case .xmeml: return "FCP7 XML (.xml)"
-        case .aaf: return "Linked-Media AAF (.aaf)"
-        }
-    }
-
-    public var fileExtension: String {
-        switch self {
-        case .otio: return "otio"
-        case .fcpxml: return "fcpxml"
-        case .xmeml: return "xml"
-        case .aaf: return "aaf"
-        }
-    }
-}
-
-/// Main view model for ResolveSync v0.7.0 (Pure Roundtrip Edition):
-/// Strictly 4-format timeline roundtrip (`.otio`, `.fcpxml`/`.fcpxmld`, `.xml`, `.aaf`),
+/// Main view model for ResolveSync (Pure 4-Format Roundtrip Edition):
+/// Strictly `.otio`, `.fcpxml`/`.fcpxmld`, stereo-fixed `.xml`, and linked-media `.aaf`,
 /// instant `< 100 ms` timeline open, 5-layer pure-audio sync engine, read-only color-coded
 /// Metal timeline map, zero-Compound-Clip drift fixes, `.syncproj` save/open, and Resolve Studio bridge.
 @MainActor
 @Observable
 public final class SyncWorkspaceViewModel {
-    private static let recentProjectsDefaultsKey = "com.resolvesync.recentProjects"
-    private static let fcpxmlVersionDefaultsKey = "com.resolvesync.fcpxmlVersion"
+    private static let diskCacheCapBytes: UInt64 = 2 * 1024 * 1024 * 1024 // 2 GB
 
     public static let supportedTimelineExtensions: Set<String> = [
         "otio", "fcpxml", "fcpxmld", "xml", "aaf", "syncproj"
     ]
 
+    // Isolated high-frequency progress & export stores
+    public let progress = SyncProgressModel()
+    public let exportConfig = ExportConfiguration()
+
+    public var appearance: AppAppearancePreference = AppAppearancePreference.load() {
+        didSet { appearance.save() }
+    }
+
     public private(set) var snapshot: FfiProjectSnapshot
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
-    public private(set) var isSyncing: Bool = false
-    public private(set) var isImporting: Bool = false
-    public private(set) var progressText: String = "Ready"
-    public private(set) var progressFraction: Double = 0.0
-    public private(set) var syncElapsedSeconds: Double = 0.0
+    public private(set) var derived: WorkspaceDerivedStats
     public private(set) var lastMetrics: FfiSyncMetrics?
     public private(set) var statusBanner: String?
-    public private(set) var resolveStatusText: String = "Resolve: Checking..."
+    public private(set) var resolveStatusText: String = "Resolve Studio: Ready (File menu)"
+    public private(set) var isCheckingResolve: Bool = false
+    public private(set) var isResolveBridgeBusy: Bool = false
+    public private(set) var diskCacheSizeText: String = "Calculating..."
+
+    // Monotonic diff revisions so WaveformTimelineView skips unrelated SwiftUI invalidations
+    public private(set) var timelineDataRevision: UInt64 = 0
+    public private(set) var selectionRevision: UInt64 = 0
 
     // Document, Source Timeline & Offline Media State
     public private(set) var currentProjectURL: URL? = nil
@@ -135,14 +217,14 @@ public final class SyncWorkspaceViewModel {
     public private(set) var hasUnsavedChanges: Bool = false
     public private(set) var recentProjectURLs: [URL] = []
     public private(set) var offlineClipIds: Set<UInt32> = []
-    private var preSyncClipOffsets: [UInt32: Double]? = nil
+    @ObservationIgnored private var cachedTotalMediaBytes: UInt64 = 0
+    @ObservationIgnored private var preSyncClipOffsets: [UInt32: Double]? = nil
+    @ObservationIgnored private var importGeneration: UInt64 = 0
 
-    // Read-Only Timeline Map Layout & Navigation
+    // Read-Only Timeline Map Layout & Navigation (vertical scroll is owned natively in AppKit)
     public var videoTrackHeight: CGFloat = TrackHeightPreset.medium.videoHeight
     public var audioTrackHeight: CGFloat = TrackHeightPreset.medium.audioHeight
     public var customTrackHeights: [UInt32: CGFloat] = [:]
-    public var timelineVerticalScrollY: CGFloat = 0.0
-    public var externalVerticalScrollY: CGFloat? = nil
     public var timelineViewportWidth: CGFloat = 960.0
     public var pixelsPerSecond: CGFloat = 14.0
     public var selectedClipId: UInt32? = nil
@@ -154,7 +236,7 @@ public final class SyncWorkspaceViewModel {
     public var showExportSheet: Bool = false
     public var showSyncLogPopover: Bool = false
 
-    // Sync Settings (Single Compact Settings Popover)
+    // Sync Settings
     public var syncMode: FfiSyncMode = .normal {
         didSet { session.setSyncMode(mode: syncMode) }
     }
@@ -164,45 +246,14 @@ public final class SyncWorkspaceViewModel {
     public var clipOrderPolicy: FfiClipOrderPolicy = .auto {
         didSet { session.setClipOrderPolicy(policy: clipOrderPolicy) }
     }
-    public var unmatchedExportMode: FfiUnmatchedExportMode = .chronologicalInPlace
-    public var removeCommonGaps: Bool = true
-    public var cutLoneRecorderAudio: Bool = false
 
-    // Export Sheet State (Output Location + Format + Zero-Compound-Clip Drift Fix)
-    public var exportTargetNle: ExportTargetNle = .resolve
-    public var exportFormat: ExportFormat = .otio
-    public var driftExportMode: FfiDriftExportMode = .off
-    public var exportDirectoryURL: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
-        ?? FileManager.default.homeDirectoryForCurrentUser
-    public var exportFileBaseName: String = "Untitled_synced"
-    public var fcpxmlVersion: FfiFcpXmlVersion = SyncWorkspaceViewModel.loadSavedFcpxmlVersion() {
-        didSet {
-            UserDefaults.standard.set(Self.fcpxmlVersionLabel(fcpxmlVersion), forKey: Self.fcpxmlVersionDefaultsKey)
-        }
-    }
-
-    private var session: SyncSession
-    private let decoder = AVFoundationMediaDecoder()
-    private let resolveBridge = ResolveBridgeService()
-    private let aafService = AafExportService()
-    private let cacheDirectory: String
-    private var syncTimer: Timer?
-    private var syncStartDate: Date?
-    private var activeSyncPhaseLabel: String = "Starting sync..."
-    private var activeSyncCompleted: UInt32 = 0
-    private var activeSyncTotal: UInt32 = 0
+    @ObservationIgnored private var session: SyncSession
+    @ObservationIgnored private let decoder = AVFoundationMediaDecoder()
+    @ObservationIgnored private let resolveBridge = ResolveBridgeService()
+    @ObservationIgnored private let aafService = AafExportService()
+    @ObservationIgnored private let cacheDirectory: String?
 
     // MARK: - Computed Properties
-
-    public var hasCompletedSync: Bool {
-        if !snapshot.islands.isEmpty { return true }
-        return snapshot.clips.contains { clip in
-            switch clip.status {
-            case .synced, .locked, .unmatched: return true
-            case .pending: return false
-            }
-        }
-    }
 
     public var windowTitle: String {
         let base = currentProjectURL?.deletingPathExtension().lastPathComponent
@@ -211,75 +262,13 @@ public final class SyncWorkspaceViewModel {
         return hasUnsavedChanges ? "\(base) — Edited" : base
     }
 
-    public var exportOutputURL: URL {
-        let cleanBase = exportFileBaseName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        let stem = cleanBase.isEmpty ? "\(snapshot.name)_synced" : cleanBase
-        return exportDirectoryURL.appendingPathComponent("\(stem).\(exportFormat.fileExtension)")
-    }
-
-    public var currentExportCleanupOptions: FfiExportCleanupOptions {
-        FfiExportCleanupOptions(
-            unmatchedMode: unmatchedExportMode,
-            removeCommonGaps: removeCommonGaps,
-            cutLoneRecorderAudio: cutLoneRecorderAudio,
-            driftExportMode: driftExportMode
-        )
-    }
-
-    public var timelineLayoutResult: (rows: [TimelineTrackRow], dividerY: CGFloat?, totalContentHeight: CGFloat) {
-        TimelineLayout.computeRows(
-            snapshot: snapshot,
-            videoHeight: videoTrackHeight,
-            audioHeight: audioTrackHeight,
-            customHeights: customTrackHeights
-        )
-    }
-
-    public var allCameraScratchMutedOnExport: Bool {
-        let cams = snapshot.tracks.filter { $0.kind == .camera }
-        return !cams.isEmpty && cams.allSatisfy(\.muteScratchAudioOnExport)
-    }
-
-    public var syncedClipsCount: Int {
-        snapshot.clips.filter { clip in
-            switch clip.status {
-            case .synced, .locked: return true
-            case .pending, .unmatched: return false
-            }
-        }.count
-    }
-
-    public var unmatchedClips: [FfiClip] {
-        snapshot.clips.filter { $0.status == .unmatched }
-    }
-
-    public var driftedClips: [FfiClip] {
-        snapshot.clips.filter { $0.driftWarning != nil }
-    }
-
-    public var vfrClips: [FfiClip] {
-        snapshot.clips.filter { $0.media.isVfr }
-    }
-
-    public var lowConfidenceClips: [FfiClip] {
-        snapshot.clips.filter { clip in
-            if case .synced(let conf, _) = clip.status {
-                return conf == .low
-            }
-            return false
+    public var windowSubtitle: String {
+        guard !snapshot.clips.isEmpty else { return "" }
+        let fps = FrameRateFormatting.label(for: snapshot.timelineFps)
+        if derived.hasCompletedSync {
+            return "\(fps) fps • \(derived.syncedClipsCount)/\(snapshot.clips.count) synced"
         }
-    }
-
-    public var issueCount: Int {
-        var ids = Set<UInt32>()
-        for c in unmatchedClips { ids.insert(c.id) }
-        for c in driftedClips { ids.insert(c.id) }
-        for c in vfrClips { ids.insert(c.id) }
-        for c in lowConfidenceClips { ids.insert(c.id) }
-        for id in offlineClipIds { ids.insert(id) }
-        return ids.count
+        return "\(fps) fps • \(snapshot.clips.count) clips"
     }
 
     public var selectedClip: FfiClip? {
@@ -287,44 +276,14 @@ public final class SyncWorkspaceViewModel {
         return snapshot.clips.first(where: { $0.id == cid })
     }
 
-    public var totalMediaBytes: UInt64 {
-        var seen = Set<String>()
-        var total: UInt64 = 0
-        for clip in snapshot.clips {
-            if seen.insert(clip.media.path).inserted {
-                if clip.media.fileSize > 0 {
-                    total += clip.media.fileSize
-                } else if let attrs = try? FileManager.default.attributesOfItem(atPath: clip.media.path),
-                          let sz = attrs[.size] as? UInt64
-                {
-                    total += sz
-                }
-            }
-        }
-        return total
-    }
-
-    public var formattedTotalMediaSize: String {
-        let bytes = totalMediaBytes
-        guard bytes > 0 else { return "—" }
-        return ByteCountFormatter.string(fromByteCount: Int64(min(bytes, UInt64(Int64.max))), countStyle: .file)
-    }
-
     public var hasAmwaAafSdk: Bool {
         session.hasAmwaAafSdk()
-    }
-
-    public var timelineDurationSeconds: Double {
-        let maxEnd = snapshot.clips
-            .map { $0.timelineOffsetSeconds + $0.activeDurationSeconds }
-            .max() ?? 60.0
-        return max(10.0, maxEnd)
     }
 
     /// Dynamic minimum zoom so even 6–12 hour multicam shoots fit cleanly inside the viewport.
     public var minPixelsPerSecond: CGFloat {
         let usable = max(200.0, timelineViewportWidth - TimelineLayout.leftPadding - 44.0)
-        let fitPps = usable / CGFloat(timelineDurationSeconds)
+        let fitPps = usable / CGFloat(derived.timelineDurationSeconds)
         return max(0.002, min(0.25, fitPps * 0.65))
     }
 
@@ -348,86 +307,67 @@ public final class SyncWorkspaceViewModel {
     }
 
     public static func fpsLabel(_ fps: FfiFrameRate) -> String {
-        switch fps {
-        case .fps23976: return "23.976"
-        case .fps24: return "24"
-        case .fps25: return "25"
-        case .fps2997: return "29.97"
-        case .fps30: return "30"
-        case .fps50: return "50"
-        case .fps5994: return "59.94"
-        case .fps60: return "60"
-        }
+        FrameRateFormatting.label(for: fps)
     }
 
-    public static func fcpxmlVersionLabel(_ version: FfiFcpXmlVersion) -> String {
-        switch version {
-        case .v19: return "1.9"
-        case .v110: return "1.10"
-        case .v111: return "1.11"
-        case .v113: return "1.13"
-        }
-    }
-
-    public static func loadSavedFcpxmlVersion() -> FfiFcpXmlVersion {
-        switch UserDefaults.standard.string(forKey: fcpxmlVersionDefaultsKey) {
-        case "1.9": return .v19
-        case "1.10": return .v110
-        case "1.11": return .v111
-        case "1.13": return .v113
-        default: return .v110
-        }
-    }
-
-    // MARK: - Init
+    // MARK: - Init & Deferred Startup
 
     public init() {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        let appCache = caches.appendingPathComponent("com.resolvesync.app/cache", isDirectory: true)
-        self.cacheDirectory = appCache.path
+        let cachesURL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let appCachePath = cachesURL
+            .appendingPathComponent("com.resolvesync.app/cache", isDirectory: true)
+            .path
+        self.cacheDirectory = appCachePath
 
-        let initialSession = try! SyncSession(name: "Untitled Timeline", fps: .fps23976, cacheDir: appCache.path)
+        let initialSession = Self.makeEmptySession(cacheDir: appCachePath)
+        let initialSnapshot = initialSession.snapshot()
         self.session = initialSession
-        self.snapshot = initialSession.snapshot()
-        self.recentProjectURLs = Self.loadRecentProjects()
+        self.snapshot = initialSnapshot
+        self.derived = WorkspaceDerivedStats.compute(
+            snapshot: initialSnapshot,
+            offlineClipIds: [],
+            totalMediaBytes: 0,
+            videoTrackHeight: TrackHeightPreset.medium.videoHeight,
+            audioTrackHeight: TrackHeightPreset.medium.audioHeight,
+            customTrackHeights: [:]
+        )
+        // Instant UserDefaults read — never stalls launch on unmounted RAID/NAS volumes
+        self.recentProjectURLs = RecentProjectsStore.loadUnchecked()
     }
 
-    // MARK: - Export Target & Output Path Helpers
-
-    public func selectExportTargetNle(_ target: ExportTargetNle) {
-        exportTargetNle = target
-        exportFormat = target.defaultFormat
-        if target == .fcp {
-            fcpxmlVersion = .v113
+    private static func makeEmptySession(cacheDir: String?) -> SyncSession {
+        if let dir = cacheDir,
+           let s = try? SyncSession(name: "Untitled Timeline", fps: .fps23976, cacheDir: dir)
+        {
+            return s
         }
+        if let fallback = try? SyncSession(name: "Untitled Timeline", fps: .fps23976, cacheDir: nil) {
+            return fallback
+        }
+        preconditionFailure("Unable to initialize in-memory SyncSession")
     }
 
-    private func prefillExportDestination(from sourceURL: URL?) {
-        if let src = sourceURL {
-            exportDirectoryURL = src.deletingLastPathComponent()
-            let stem = src.deletingPathExtension().lastPathComponent
-            exportFileBaseName = stem.hasSuffix("_synced") ? stem : "\(stem)_synced"
-            // Match input format nicely as default unless user explicitly switched later
-            switch src.pathExtension.lowercased() {
-            case "otio":
-                exportTargetNle = .resolve
-                exportFormat = .otio
-            case "fcpxml", "fcpxmld":
-                exportTargetNle = .resolve
-                exportFormat = .fcpxml
-            case "xml":
-                exportTargetNle = .premiere
-                exportFormat = .xmeml
-            case "aaf":
-                exportTargetNle = .avid
-                exportFormat = .aaf
-            default:
-                break
-            }
-        } else {
-            let safeName = snapshot.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            exportFileBaseName = safeName.isEmpty ? "Timeline_synced" : "\(safeName)_synced"
+    /// Runs lightweight startup housekeeping off `@MainActor` after the first frame renders.
+    /// Does NOT eagerly spawn Python for DaVinci Resolve detection on launch.
+    public func performDeferredStartupTasks() async {
+        let validated = await RecentProjectsStore.validateExisting(recentProjectURLs)
+        if validated.map(\.path) != recentProjectURLs.map(\.path) {
+            recentProjectURLs = validated
         }
+        await refreshDiskCacheSizeAsync()
+    }
+
+    private func rebuildDerivedStats() {
+        derived = WorkspaceDerivedStats.compute(
+            snapshot: snapshot,
+            offlineClipIds: offlineClipIds,
+            totalMediaBytes: cachedTotalMediaBytes,
+            videoTrackHeight: videoTrackHeight,
+            audioTrackHeight: audioTrackHeight,
+            customTrackHeights: customTrackHeights
+        )
+        timelineDataRevision &+= 1
     }
 
     // MARK: - Read-Only Navigation, Selection & Track Height
@@ -436,21 +376,29 @@ public final class SyncWorkspaceViewModel {
         videoTrackHeight = preset.videoHeight
         audioTrackHeight = preset.audioHeight
         customTrackHeights.removeAll()
+        rebuildDerivedStats()
     }
 
     public func setCustomTrackHeight(_ trackId: UInt32, height: CGFloat) {
         customTrackHeights[trackId] = TimelineLayout.clampHeight(height)
+        rebuildDerivedStats()
     }
 
     public func selectClip(_ clipId: UInt32?, openInspector: Bool = false) {
-        selectedClipId = clipId
+        if selectedClipId != clipId {
+            selectedClipId = clipId
+            selectionRevision &+= 1
+        }
         if openInspector && clipId != nil {
             showInspector = true
         }
     }
 
     public func jumpToClip(_ clip: FfiClip, openInspector: Bool = false) {
-        selectedClipId = clip.id
+        if selectedClipId != clip.id {
+            selectedClipId = clip.id
+            selectionRevision &+= 1
+        }
         scrollToRequest = (id: UUID(), seconds: max(0.0, clip.timelineOffsetSeconds))
         if openInspector {
             showInspector = true
@@ -467,22 +415,26 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func toggleAllCameraScratchMuteOnExport() {
-        let next = !allCameraScratchMutedOnExport
+        guard !progress.isSyncing else { return }
+        let next = !derived.allCameraScratchMutedOnExport
         session.setAllCameraTracksMuteScratch(muted: next)
         snapshot = session.snapshot()
+        rebuildDerivedStats()
         hasUnsavedChanges = true
     }
 
     public func toggleScratchAudioMuteOnExport(trackId: UInt32) {
+        guard !progress.isSyncing else { return }
         guard let track = snapshot.tracks.first(where: { $0.id == trackId }) else { return }
         try? session.setTrackMuteScratch(trackId: trackId, muted: !track.muteScratchAudioOnExport)
         snapshot = session.snapshot()
+        rebuildDerivedStats()
         hasUnsavedChanges = true
     }
 
     public func zoomToFitTimeline() {
         let usableWidth = max(200.0, timelineViewportWidth - TimelineLayout.leftPadding - 44.0)
-        let targetPps = usableWidth / CGFloat(timelineDurationSeconds)
+        let targetPps = usableWidth / CGFloat(derived.timelineDurationSeconds)
         pixelsPerSecond = max(minPixelsPerSecond, min(maxPixelsPerSecond, targetPps))
         scrollToRequest = (id: UUID(), seconds: 0.0)
     }
@@ -502,7 +454,7 @@ public final class SyncWorkspaceViewModel {
     // MARK: - Reset Sync & Close Project
 
     public func resetSync() {
-        guard !isSyncing, !snapshot.clips.isEmpty else { return }
+        guard !progress.isSyncing, !snapshot.clips.isEmpty else { return }
         session.resetSync()
         if let originalOffsets = preSyncClipOffsets {
             for (cid, offset) in originalOffsets {
@@ -511,51 +463,30 @@ public final class SyncWorkspaceViewModel {
         }
         snapshot = session.snapshot()
         lastMetrics = nil
-        selectedClipId = nil
+        if selectedClipId != nil {
+            selectedClipId = nil
+            selectionRevision &+= 1
+        }
+        rebuildDerivedStats()
         zoomToFitTimeline()
-        progressText = "Ready"
-        progressFraction = 0.0
+        progress.reset()
         statusBanner = "Sync reset — ready to synchronize again."
         hasUnsavedChanges = true
     }
 
     public func resetToEmptyProject() {
-        if isSyncing {
+        if progress.isSyncing {
             session.cancelSync()
         }
-        isImporting = false
-        isSyncing = false
-        stopSyncTimer()
-        let fresh = try! SyncSession(name: "Untitled Timeline", fps: .fps23976, cacheDir: cacheDirectory)
-        replaceSession(fresh, projectURL: nil, sourceURL: nil)
+        importGeneration &+= 1
+        progress.reset()
+        let fresh = Self.makeEmptySession(cacheDir: cacheDirectory)
+        let emptyMeta = PostLoadMetadata(mipmaps: [:], offlineClipIds: [], totalMediaBytes: 0)
+        replaceSession(fresh, snapshot: fresh.snapshot(), metadata: emptyMeta, projectURL: nil, sourceURL: nil)
         preSyncClipOffsets = nil
         lastMetrics = nil
-        progressText = "Ready"
-        progressFraction = 0.0
         statusBanner = nil
         pixelsPerSecond = 14.0
-    }
-
-    public func confirmDiscardUnsavedChangesIfNeeded(onSaveRequest: () -> Bool) -> Bool {
-        guard hasUnsavedChanges && !snapshot.clips.isEmpty else {
-            return true
-        }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Save project \"\(snapshot.name)\" before closing?"
-        alert.informativeText = "Your synced timeline state will be cleared if you don't save a .syncproj file."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Don't Save")
-        alert.addButton(withTitle: "Cancel")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            return onSaveRequest()
-        case .alertSecondButtonReturn:
-            return true
-        default:
-            return false
-        }
     }
 
     // MARK: - Instant 4-Format Timeline Import (.otio, .fcpxml/.fcpxmld, .xml, .aaf, .syncproj)
@@ -574,11 +505,7 @@ public final class SyncWorkspaceViewModel {
 
         let ext = url.pathExtension.lowercased()
         if ext == "syncproj" {
-            do {
-                try openProject(from: url)
-            } catch {
-                statusBanner = "Failed to open \(url.lastPathComponent): \(error.localizedDescription)"
-            }
+            openProjectAsync(from: url)
             return
         }
 
@@ -586,16 +513,18 @@ public final class SyncWorkspaceViewModel {
     }
 
     /// Instant (< 100 ms) timeline import for `.otio`, `.fcpxml`, `.fcpxmld`, `.xml`, and `.aaf`.
-    /// Never blocks on full disk probing — original XML/OTIO/AAF timecodes & layout appear immediately,
-    /// while media hashing and audio decoding happen lazily during `Synchronize`.
+    /// Runs parsing, mipmap cache lookup, and offline/file-size checks completely off `@MainActor`.
     public func importTimeline(from url: URL) {
-        if isSyncing {
+        if progress.isSyncing {
             session.cancelSync()
         }
-        isImporting = true
+        importGeneration &+= 1
+        let gen = importGeneration
+
+        progress.isImporting = true
         let fileName = url.lastPathComponent
         let ext = url.pathExtension.lowercased()
-        progressText = "Opening \(fileName)..."
+        progress.progressText = "Opening \(fileName)..."
         statusBanner = nil
 
         let cacheDir = cacheDirectory
@@ -612,15 +541,16 @@ public final class SyncWorkspaceViewModel {
                     imported = try SyncSession.importTimeline(timelinePath: url.path, cacheDir: cacheDir)
                 }
                 let finalSnap = imported.snapshot()
+                let meta = Self.collectPostLoadMetadata(session: imported, snapshot: finalSnap)
 
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let vm = vmRef.value else { return }
-                        vm.replaceSession(imported, projectURL: nil, sourceURL: url)
-                        vm.isImporting = false
-                        vm.progressText = "Ready"
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.replaceSession(imported, snapshot: finalSnap, metadata: meta, projectURL: nil, sourceURL: url)
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
                         vm.hasUnsavedChanges = true
-                        let offlineCount = vm.offlineClipIds.count
+                        let offlineCount = meta.offlineClipIds.count
                         if offlineCount > 0 {
                             vm.statusBanner = "Opened '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(finalSnap.clips.count) clips, \(offlineCount) offline) — use File → Relink Media Folder if drives moved."
                         } else {
@@ -632,9 +562,9 @@ public final class SyncWorkspaceViewModel {
                 let message = error.localizedDescription
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let vm = vmRef.value else { return }
-                        vm.isImporting = false
-                        vm.progressText = "Ready"
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
                         vm.statusBanner = "Failed to import \(fileName): \(message)"
                     }
                 }
@@ -644,56 +574,19 @@ public final class SyncWorkspaceViewModel {
 
     // MARK: - Sync Execution
 
-    private func startSyncTimer() {
-        syncTimer?.invalidate()
-        syncStartDate = Date()
-        syncElapsedSeconds = 0.0
-        let vmRef = WeakViewModelBox(self)
-        let timer = Timer(timeInterval: 0.25, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                guard let vm = vmRef.value, vm.isSyncing, let start = vm.syncStartDate else { return }
-                vm.syncElapsedSeconds = Date().timeIntervalSince(start)
-                vm.updateLiveSyncProgressText()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        syncTimer = timer
-    }
-
-    private func stopSyncTimer() {
-        syncTimer?.invalidate()
-        syncTimer = nil
-        syncStartDate = nil
-    }
-
-    private func updateLiveSyncProgressText() {
-        let elapsedStr = String(format: "%.1fs", syncElapsedSeconds)
-        if activeSyncTotal > 0 {
-            progressText = "\(activeSyncPhaseLabel) (\(activeSyncCompleted)/\(activeSyncTotal)) • \(elapsedStr)"
-        } else {
-            progressText = "\(activeSyncPhaseLabel) • \(elapsedStr)"
-        }
-    }
-
     private static func formatDurationMs(_ ms: UInt64) -> String {
         if ms < 1000 { return "\(ms) ms" }
         return String(format: "%.2fs", Double(ms) / 1000.0)
     }
 
     public func runSync() {
-        guard !isSyncing, !snapshot.clips.isEmpty else { return }
-        if !hasCompletedSync {
+        guard !progress.isSyncing, !progress.isImporting, !snapshot.clips.isEmpty else { return }
+        if !derived.hasCompletedSync {
             preSyncClipOffsets = Dictionary(
                 uniqueKeysWithValues: snapshot.clips.map { ($0.id, $0.timelineOffsetSeconds) }
             )
         }
-        isSyncing = true
-        activeSyncPhaseLabel = "Decoding & fingerprinting"
-        activeSyncCompleted = 0
-        activeSyncTotal = UInt32(snapshot.clips.count)
-        progressFraction = 0.0
-        startSyncTimer()
-        updateLiveSyncProgressText()
+        progress.beginSync(totalClips: UInt32(snapshot.clips.count))
 
         let activeSession = session
         let activeMode = syncMode
@@ -702,24 +595,24 @@ public final class SyncWorkspaceViewModel {
         activeSession.setClipOrderPolicy(policy: clipOrderPolicy)
         let activeDecoder = decoder
         let vmRef = WeakViewModelBox(self)
+
         let listener = ProgressForwarder { prog in
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let vm = vmRef.value, vm.isSyncing else { return }
+                    guard let vm = vmRef.value, vm.progress.isSyncing else { return }
                     let label: String
                     switch prog.phase {
                     case .ingesting: label = "Decoding & Fingerprinting"
                     case .indexing: label = "Matching Acoustic Landmarks"
-                    case .fineAligning: label = activeMode == .deepBadAudio ? "Aligning (Bad Audio Mode)" : "Fine-Aligning (GCC-PHAT)"
+                    case .fineAligning:
+                        label = activeMode == .deepBadAudio
+                            ? "Aligning (Bad Audio Mode)"
+                            : "Fine-Aligning (GCC-PHAT)"
                     case .rescuing: label = "4-Band Reverb & Onset Rescue"
                     case .solving: label = "Solving Global Timeline"
                     case .complete: label = "Complete"
                     }
-                    vm.activeSyncPhaseLabel = label
-                    vm.activeSyncCompleted = prog.completed
-                    vm.activeSyncTotal = prog.total
-                    vm.progressFraction = prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0
-                    vm.updateLiveSyncProgressText()
+                    vm.progress.updateSyncPhase(label: label, completed: prog.completed, total: prog.total)
                 }
             }
         }
@@ -729,40 +622,38 @@ public final class SyncWorkspaceViewModel {
             do {
                 let metrics = try activeSession.runSync(decoder: activeDecoder, progress: listener)
                 let newSnapshot = activeSession.snapshot()
-                var loadedMipmaps: [UInt32: FfiWaveformMipmaps] = [:]
-                for clip in newSnapshot.clips {
-                    if let mm = try? activeSession.loadWaveformMipmaps(clipId: clip.id) {
-                        loadedMipmaps[clip.id] = mm
-                    }
-                }
-                let finalMipmaps = loadedMipmaps
+                let meta = Self.collectPostLoadMetadata(session: activeSession, snapshot: newSnapshot)
 
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let vm = vmRef.value else { return }
-                        vm.stopSyncTimer()
                         vm.snapshot = newSnapshot
-                        vm.mipmaps = finalMipmaps
+                        vm.mipmaps = meta.mipmaps
+                        vm.offlineClipIds = meta.offlineClipIds
+                        vm.cachedTotalMediaBytes = meta.totalMediaBytes
                         vm.lastMetrics = metrics
-                        vm.isSyncing = false
-                        vm.progressFraction = 1.0
-                        vm.recomputeOfflineClips()
+                        vm.rebuildDerivedStats()
                         vm.zoomToFitTimeline()
                         vm.hasUnsavedChanges = true
 
                         let totalStr = Self.formatDurationMs(metrics.totalMs)
                         let cacheNote = metrics.cacheHits > 0 ? " • \(metrics.cacheHits) cached" : ""
-                        vm.progressText = "Synced \(metrics.syncedClips)/\(newSnapshot.clips.count) clips across \(metrics.islandsFound) group(s) in \(totalStr)\(cacheNote)"
+                        vm.progress.finishSync(
+                            summary: "Synced \(metrics.syncedClips)/\(newSnapshot.clips.count) clips across \(metrics.islandsFound) group(s) in \(totalStr)\(cacheNote)"
+                        )
 
                         if metrics.driftWarnings > 0 {
                             vm.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift — see Issues log or choose Drift Fix on Export."
                         } else if metrics.unmatchedClips > 0 {
                             vm.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) — open Issues log to inspect reasons."
-                        } else if !vm.lowConfidenceClips.isEmpty {
-                            vm.statusBanner = "Spot-check \(vm.lowConfidenceClips.count) clip(s) rescued via 4-Band Reverb Rescue."
+                        } else if !vm.derived.lowConfidenceClips.isEmpty {
+                            vm.statusBanner = "Spot-check \(vm.derived.lowConfidenceClips.count) clip(s) rescued via 4-Band Reverb Rescue."
                         } else {
                             vm.statusBanner = "All \(metrics.syncedClips) clips locked cleanly — click Export."
                         }
+
+                        // Background 2 GB disk cache cap so cached PCM/mipmaps never grow unbounded
+                        vm.pruneDiskCacheInBackground(session: activeSession)
                     }
                 }
             } catch {
@@ -770,9 +661,7 @@ public final class SyncWorkspaceViewModel {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let vm = vmRef.value else { return }
-                        vm.stopSyncTimer()
-                        vm.isSyncing = false
-                        vm.progressText = "Sync stopped: \(message)"
+                        vm.progress.stopSync(message: "Sync stopped: \(message)")
                     }
                 }
             }
@@ -783,10 +672,64 @@ public final class SyncWorkspaceViewModel {
         session.cancelSync()
     }
 
-    // MARK: - Resolve Studio Bridge & 4-Format Exports
+    // MARK: - Disk Cache Management (2 GB Cap + User-Triggered Clear)
+
+    private func pruneDiskCacheInBackground(session activeSession: SyncSession) {
+        let vmRef = WeakViewModelBox(self)
+        let cap = Self.diskCacheCapBytes
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? activeSession.pruneCache(maxBytes: cap)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let vm = vmRef.value else { return }
+                    Task {
+                        await vm.refreshDiskCacheSizeAsync()
+                    }
+                }
+            }
+        }
+    }
+
+    public func refreshDiskCacheSizeAsync() async {
+        guard let dir = cacheDirectory else {
+            diskCacheSizeText = "Disabled"
+            return
+        }
+        let bytes = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Self.calculateDirectoryBytes(at: dir))
+            }
+        }
+        if bytes == 0 {
+            diskCacheSizeText = "Empty"
+        } else {
+            diskCacheSizeText = ByteCountFormatter.string(
+                fromByteCount: Int64(min(bytes, UInt64(Int64.max))),
+                countStyle: .file
+            )
+        }
+    }
+
+    public func clearDiskCacheAsync() async {
+        let activeSession = session
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                _ = try? activeSession.pruneCache(maxBytes: 0)
+                continuation.resume()
+            }
+        }
+        await refreshDiskCacheSizeAsync()
+        statusBanner = "Cleared ResolveSync audio & waveform disk cache."
+    }
+
+    // MARK: - Resolve Studio Bridge & Non-Blocking 4-Format Exports
 
     public func refreshResolveStatus() {
+        guard !isCheckingResolve else { return }
+        isCheckingResolve = true
+        resolveStatusText = "Resolve Studio: Checking..."
         Task {
+            defer { isCheckingResolve = false }
             do {
                 let res = try await resolveBridge.detect()
                 if res.ok {
@@ -803,19 +746,48 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func pullFromResolveStudio() {
+        guard !isResolveBridgeBusy, !progress.isSyncing else { return }
+        isResolveBridgeBusy = true
+        progress.isImporting = true
+        progress.progressText = "Pulling timeline from Resolve Studio..."
+        let cacheDir = cacheDirectory
+
         Task {
+            defer {
+                isResolveBridgeBusy = false
+                progress.isImporting = false
+                if !progress.isSyncing {
+                    progress.progressText = "Ready"
+                }
+            }
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("resolve_pull_\(UUID().uuidString).fcpxml")
+            defer { try? FileManager.default.removeItem(at: tmp) }
+
             do {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("resolve_pull_\(UUID().uuidString).fcpxml")
                 let res = try await resolveBridge.pullTimeline(to: tmp)
                 guard res.ok, let fcpxmlPath = res.fcpxmlPath else {
                     statusBanner = res.error ?? "Failed to pull timeline from Resolve Studio."
                     return
                 }
-                let imported = try SyncSession.importTimeline(timelinePath: fcpxmlPath, cacheDir: cacheDirectory)
-                replaceSession(imported, projectURL: nil, sourceURL: nil)
+
+                let (imported, snap, meta) = try await withCheckedThrowingContinuation {
+                    (continuation: CheckedContinuation<(SyncSession, FfiProjectSnapshot, PostLoadMetadata), Error>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            let s = try SyncSession.importTimeline(timelinePath: fcpxmlPath, cacheDir: cacheDir)
+                            let sn = s.snapshot()
+                            let md = Self.collectPostLoadMetadata(session: s, snapshot: sn)
+                            continuation.resume(returning: (s, sn, md))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+
+                replaceSession(imported, snapshot: snap, metadata: meta, projectURL: nil, sourceURL: nil)
                 hasUnsavedChanges = true
-                statusBanner = "Pulled '\(res.timelineName ?? "Timeline")' from Resolve Studio (\(snapshot.clips.count) clips)."
+                statusBanner = "Pulled '\(res.timelineName ?? "Timeline")' from Resolve Studio (\(snap.clips.count) clips)."
             } catch {
                 statusBanner = "Resolve pull failed: \(error.localizedDescription)"
             }
@@ -823,15 +795,44 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func pushToResolveStudio() {
+        guard !isResolveBridgeBusy, !progress.isSyncing, !snapshot.clips.isEmpty else { return }
+        isResolveBridgeBusy = true
+        progress.isExporting = true
+        let activeSession = session
+        let ver = exportConfig.fcpxmlVersion
+        let cleanup = exportConfig.cleanupOptions
+        let fps = snapshot.timelineFps
+        let timelineName = "\(snapshot.name) (Synced)"
+
         Task {
+            defer {
+                isResolveBridgeBusy = false
+                progress.isExporting = false
+            }
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("resolve_push_\(UUID().uuidString).fcpxml")
+            defer { try? FileManager.default.removeItem(at: tmp) }
+
             do {
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("resolve_push_\(UUID().uuidString).fcpxml")
-                try exportFcpxml(to: tmp)
-                let name = "\(snapshot.name) (Synced)"
-                let res = try await resolveBridge.pushTimeline(fcpxmlURL: tmp, timelineName: name)
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        do {
+                            try Self.writeFcpxml(
+                                session: activeSession,
+                                to: tmp,
+                                version: ver,
+                                fps: fps,
+                                cleanup: cleanup
+                            )
+                            continuation.resume()
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                }
+                let res = try await resolveBridge.pushTimeline(fcpxmlURL: tmp, timelineName: timelineName)
                 if res.ok {
-                    statusBanner = "Pushed '\(res.timelineName ?? name)' to Resolve Studio (\(res.videoTracks ?? 0)V / \(res.audioTracks ?? 0)A)."
+                    statusBanner = "Pushed '\(res.timelineName ?? timelineName)' to Resolve Studio (\(res.videoTracks ?? 0)V / \(res.audioTracks ?? 0)A)."
                 } else {
                     statusBanner = res.error ?? "Resolve rejected synced timeline import."
                 }
@@ -841,241 +842,400 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
-    /// Exports directly to `exportOutputURL` using the Export Sheet's chosen format & cleanup options.
-    public func performConfiguredExport() throws -> URL {
-        let dest = exportOutputURL
-        try FileManager.default.createDirectory(
-            at: dest.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        switch exportFormat {
-        case .otio:
-            try exportOtio(to: dest)
-        case .fcpxml:
-            try exportFcpxml(to: dest)
-        case .xmeml:
-            try exportXmeml(to: dest)
-        case .aaf:
-            try exportLinkedAaf(to: dest)
+    /// Exports directly to `exportConfig.outputURL` off `@MainActor` so long WAV-baking
+    /// or AAF conversions never freeze the UI.
+    public func performConfiguredExportAsync() async throws -> URL {
+        let dest = exportConfig.outputURL(fallbackTimelineName: snapshot.name)
+        let format = exportConfig.format
+        let ver = exportConfig.fcpxmlVersion
+        let cleanup = exportConfig.cleanupOptions
+        let fps = snapshot.timelineFps
+        let activeSession = session
+        let aafSvc = aafService
+
+        progress.isExporting = true
+        defer { progress.isExporting = false }
+
+        let bannerMsg: String = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: dest.deletingLastPathComponent(),
+                        withIntermediateDirectories: true
+                    )
+                    let msg: String
+                    switch format {
+                    case .otio:
+                        try activeSession.exportOtioToFile(
+                            outPath: dest.path,
+                            startTimecodeSeconds: 3600.0,
+                            includeMarkers: true,
+                            cleanup: cleanup
+                        )
+                        msg = "Exported \(dest.lastPathComponent) (OpenTimelineIO)"
+                    case .fcpxml:
+                        try Self.writeFcpxml(
+                            session: activeSession,
+                            to: dest,
+                            version: ver,
+                            fps: fps,
+                            cleanup: cleanup
+                        )
+                        msg = "Exported \(dest.lastPathComponent) (FCPXML v\(ExportConfiguration.fcpxmlVersionLabel(ver)))"
+                    case .xmeml:
+                        try activeSession.exportXmemlToFile(
+                            outPath: dest.path,
+                            width: 1920,
+                            height: 1080,
+                            dropFrame: FrameRateFormatting.isDropFrameCapable(fps),
+                            cleanup: cleanup
+                        )
+                        msg = "Exported \(dest.lastPathComponent) (FCP7 XML Stereo-Fixed)"
+                    case .aaf:
+                        if activeSession.hasAmwaAafSdk() {
+                            try activeSession.exportLinkedAafToFile(
+                                outPath: dest.path,
+                                includeVideo: true,
+                                cleanup: cleanup
+                            )
+                            msg = "Exported \(dest.lastPathComponent) (Linked-Media AAF)"
+                        } else {
+                            let tmpPlan = FileManager.default.temporaryDirectory
+                                .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
+                            defer { try? FileManager.default.removeItem(at: tmpPlan) }
+                            try activeSession.exportAafPlanToFile(
+                                outPath: tmpPlan.path,
+                                includeVideo: true,
+                                cleanup: cleanup
+                            )
+                            let summary = try aafSvc.exportLinkedAaf(fromPlanFile: tmpPlan, to: dest)
+                            msg = "Exported \(dest.lastPathComponent) (\(summary.tracks) tracks, \(summary.clips) clips)"
+                        }
+                    }
+                    continuation.resume(returning: msg)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
+
+        statusBanner = bannerMsg
         return dest
     }
 
-    public func exportOtio(to url: URL) throws {
-        try session.exportOtioToFile(
-            outPath: url.path,
-            startTimecodeSeconds: 3600.0,
-            includeMarkers: true,
-            cleanup: currentExportCleanupOptions
-        )
-        statusBanner = "Exported \(url.lastPathComponent) (OpenTimelineIO)"
-    }
-
-    public func exportFcpxml(to url: URL, version: FfiFcpXmlVersion? = nil) throws {
-        let ver = version ?? fcpxmlVersion
+    private nonisolated static func writeFcpxml(
+        session: SyncSession,
+        to url: URL,
+        version: FfiFcpXmlVersion,
+        fps: FfiFrameRate,
+        cleanup: FfiExportCleanupOptions
+    ) throws {
         let opts = FfiFcpXmlExportOptions(
-            version: ver,
+            version: version,
             eventName: "Synced Multicam",
             width: 1920,
             height: 1080,
             startTimecodeSeconds: 3600.0,
-            dropFrame: snapshot.timelineFps == .fps2997 || snapshot.timelineFps == .fps5994,
+            dropFrame: FrameRateFormatting.isDropFrameCapable(fps),
             timelineMode: .stackedTimeline,
             applyDriftCorrection: false,
             includeIslandMarkers: true,
             includeDriftMarkers: true,
             includeUnmatchedMarkers: true,
-            cleanup: currentExportCleanupOptions
+            cleanup: cleanup
         )
         try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
-        statusBanner = "Exported \(url.lastPathComponent) (FCPXML v\(Self.fcpxmlVersionLabel(ver)))"
-    }
-
-    public func exportXmeml(to url: URL) throws {
-        let dropFrame = snapshot.timelineFps == .fps2997 || snapshot.timelineFps == .fps5994
-        try session.exportXmemlToFile(
-            outPath: url.path,
-            width: 1920,
-            height: 1080,
-            dropFrame: dropFrame,
-            cleanup: currentExportCleanupOptions
-        )
-        statusBanner = "Exported \(url.lastPathComponent) (FCP7 XML Stereo-Fixed)"
-    }
-
-    public func exportLinkedAaf(to url: URL) throws {
-        if session.hasAmwaAafSdk() {
-            try session.exportLinkedAafToFile(
-                outPath: url.path,
-                includeVideo: true,
-                cleanup: currentExportCleanupOptions
-            )
-            statusBanner = "Exported \(url.lastPathComponent) (Linked-Media AAF)"
-            return
-        }
-        let tmpPlan = FileManager.default.temporaryDirectory
-            .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: tmpPlan) }
-        try session.exportAafPlanToFile(
-            outPath: tmpPlan.path,
-            includeVideo: true,
-            cleanup: currentExportCleanupOptions
-        )
-        let summary = try aafService.exportLinkedAaf(fromPlanFile: tmpPlan, to: url)
-        statusBanner = "Exported \(url.lastPathComponent) (\(summary.tracks) tracks, \(summary.clips) clips)"
     }
 
     public func reportStatusBanner(_ message: String?) {
         statusBanner = message
     }
 
-    // MARK: - Project Save / Open / Recent / Relink
+    // MARK: - Non-Blocking Project Save / Open / Recent / Relink
 
-    public func saveCurrentProjectIfBound() throws -> Bool {
+    public func saveCurrentProjectIfBoundAsync() async -> Bool {
         guard let url = currentProjectURL else { return false }
-        try saveProject(to: url)
-        return true
+        return await saveProjectAsync(to: url)
     }
 
-    public func saveProject(to url: URL) throws {
+    @discardableResult
+    public func saveProjectAsync(to url: URL) async -> Bool {
         let uiState = WorkspaceUIState(
             videoTrackHeight: Double(videoTrackHeight),
             audioTrackHeight: Double(audioTrackHeight),
             customTrackHeights: Dictionary(uniqueKeysWithValues: customTrackHeights.map { (String($0.key), Double($0.value)) }),
             pixelsPerSecond: Double(pixelsPerSecond)
         )
-        if let encoded = try? JSONEncoder().encode(uiState),
-           let jsonStr = String(data: encoded, encoding: .utf8)
-        {
-            session.setUiStateJson(json: jsonStr)
-        }
+        let activeSession = session
         let stem = url.deletingPathExtension().lastPathComponent
-        if !stem.isEmpty {
-            session.setProjectName(name: stem)
-            snapshot = session.snapshot()
-        }
-        try session.saveProject(projectPath: url.path)
-        currentProjectURL = url
-        hasUnsavedChanges = false
-        recordRecentProject(url)
-        statusBanner = "Saved \(url.lastPathComponent)"
-    }
 
-    public func openProject(from url: URL) throws {
-        let loaded = try SyncSession.openProject(projectPath: url.path, cacheDir: cacheDirectory)
-        replaceSession(loaded, projectURL: url, sourceURL: nil)
-        recordRecentProject(url)
-
-        if let jsonStr = loaded.getUiStateJson(),
-           let data = jsonStr.data(using: .utf8),
-           let ui = try? JSONDecoder().decode(WorkspaceUIState.self, from: data)
-        {
-            videoTrackHeight = TimelineLayout.clampHeight(CGFloat(ui.videoTrackHeight))
-            audioTrackHeight = TimelineLayout.clampHeight(CGFloat(ui.audioTrackHeight))
-            var restoredHeights: [UInt32: CGFloat] = [:]
-            for (k, v) in ui.customTrackHeights {
-                if let tid = UInt32(k) {
-                    restoredHeights[tid] = TimelineLayout.clampHeight(CGFloat(v))
+        do {
+            let updatedSnap = try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<FfiProjectSnapshot, Error>) in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        if let encoded = try? JSONEncoder().encode(uiState),
+                           let jsonStr = String(data: encoded, encoding: .utf8)
+                        {
+                            activeSession.setUiStateJson(json: jsonStr)
+                        }
+                        if !stem.isEmpty {
+                            activeSession.setProjectName(name: stem)
+                        }
+                        try activeSession.saveProject(projectPath: url.path)
+                        continuation.resume(returning: activeSession.snapshot())
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
                 }
             }
-            customTrackHeights = restoredHeights
-            pixelsPerSecond = max(minPixelsPerSecond, min(maxPixelsPerSecond, CGFloat(ui.pixelsPerSecond)))
-        }
-
-        hasUnsavedChanges = false
-        if offlineClipIds.isEmpty {
-            statusBanner = "Opened \(url.lastPathComponent) (\(snapshot.tracks.count) tracks, \(snapshot.clips.count) clips)"
-        } else {
-            statusBanner = "Opened \(url.lastPathComponent) — \(offlineClipIds.count) clip(s) offline. Use File → Relink Media Folder."
+            snapshot = updatedSnap
+            rebuildDerivedStats()
+            currentProjectURL = url
+            hasUnsavedChanges = false
+            recentProjectURLs = RecentProjectsStore.record(url, current: recentProjectURLs)
+            statusBanner = "Saved \(url.lastPathComponent)"
+            return true
+        } catch {
+            statusBanner = "Failed to save project: \(error.localizedDescription)"
+            return false
         }
     }
 
-    public func relinkMediaFolder(at url: URL) {
-        do {
-            let count = try session.relinkMediaFolder(folderPath: url.path)
-            snapshot = session.snapshot()
-            reloadMipmapsFromCache()
-            recomputeOfflineClips()
-            if count > 0 {
-                hasUnsavedChanges = true
-                statusBanner = "Relinked \(count) offline clip(s) from \(url.lastPathComponent)."
-            } else {
-                statusBanner = "No matching offline filenames found in \(url.lastPathComponent)."
+    public func openProjectAsync(from url: URL) {
+        if progress.isSyncing {
+            session.cancelSync()
+        }
+        importGeneration &+= 1
+        let gen = importGeneration
+        progress.isImporting = true
+        progress.progressText = "Opening \(url.lastPathComponent)..."
+        let cacheDir = cacheDirectory
+        let vmRef = WeakViewModelBox(self)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let loaded = try SyncSession.openProject(projectPath: url.path, cacheDir: cacheDir)
+                let snap = loaded.snapshot()
+                let meta = Self.collectPostLoadMetadata(session: loaded, snapshot: snap)
+                let uiStateJson = loaded.getUiStateJson()
+
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.replaceSession(loaded, snapshot: snap, metadata: meta, projectURL: url, sourceURL: nil)
+                        vm.recentProjectURLs = RecentProjectsStore.record(url, current: vm.recentProjectURLs)
+
+                        if let jsonStr = uiStateJson,
+                           let data = jsonStr.data(using: .utf8),
+                           let ui = try? JSONDecoder().decode(WorkspaceUIState.self, from: data)
+                        {
+                            vm.videoTrackHeight = TimelineLayout.clampHeight(CGFloat(ui.videoTrackHeight))
+                            vm.audioTrackHeight = TimelineLayout.clampHeight(CGFloat(ui.audioTrackHeight))
+                            var restoredHeights: [UInt32: CGFloat] = [:]
+                            for (k, v) in ui.customTrackHeights {
+                                if let tid = UInt32(k) {
+                                    restoredHeights[tid] = TimelineLayout.clampHeight(CGFloat(v))
+                                }
+                            }
+                            vm.customTrackHeights = restoredHeights
+                            vm.rebuildDerivedStats()
+                            vm.pixelsPerSecond = max(
+                                vm.minPixelsPerSecond,
+                                min(vm.maxPixelsPerSecond, CGFloat(ui.pixelsPerSecond))
+                            )
+                        }
+
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.hasUnsavedChanges = false
+                        if meta.offlineClipIds.isEmpty {
+                            vm.statusBanner = "Opened \(url.lastPathComponent) (\(snap.tracks.count) tracks, \(snap.clips.count) clips)"
+                        } else {
+                            vm.statusBanner = "Opened \(url.lastPathComponent) — \(meta.offlineClipIds.count) clip(s) offline. Use File → Relink Media Folder."
+                        }
+                    }
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.statusBanner = "Failed to open \(url.lastPathComponent): \(msg)"
+                    }
+                }
             }
-        } catch {
-            statusBanner = "Relink failed: \(error.localizedDescription)"
+        }
+    }
+
+    public func relinkMediaFolderAsync(at url: URL) {
+        guard !progress.isSyncing else { return }
+        let activeSession = session
+        let vmRef = WeakViewModelBox(self)
+        progress.isImporting = true
+        progress.progressText = "Relinking media from \(url.lastPathComponent)..."
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let count = try activeSession.relinkMediaFolder(folderPath: url.path)
+                let snap = activeSession.snapshot()
+                let meta = Self.collectPostLoadMetadata(session: activeSession, snapshot: snap)
+
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.snapshot = snap
+                        vm.mipmaps = meta.mipmaps
+                        vm.offlineClipIds = meta.offlineClipIds
+                        vm.cachedTotalMediaBytes = meta.totalMediaBytes
+                        vm.rebuildDerivedStats()
+                        if count > 0 {
+                            vm.hasUnsavedChanges = true
+                            vm.statusBanner = "Relinked \(count) offline clip(s) from \(url.lastPathComponent)."
+                        } else {
+                            vm.statusBanner = "No matching offline filenames found in \(url.lastPathComponent)."
+                        }
+                    }
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.statusBanner = "Relink failed: \(msg)"
+                    }
+                }
+            }
         }
     }
 
     public func clearRecentProjects() {
         recentProjectURLs = []
-        UserDefaults.standard.removeObject(forKey: Self.recentProjectsDefaultsKey)
+        RecentProjectsStore.clear()
     }
 
-    private func recordRecentProject(_ url: URL) {
-        var list = recentProjectURLs.filter { $0.path != url.path }
-        list.insert(url, at: 0)
-        if list.count > 10 {
-            list = Array(list.prefix(10))
-        }
-        recentProjectURLs = list
-        UserDefaults.standard.set(list.map(\.path), forKey: Self.recentProjectsDefaultsKey)
-    }
+    // MARK: - Internal Helpers
 
-    private static func loadRecentProjects() -> [URL] {
-        let paths = UserDefaults.standard.stringArray(forKey: recentProjectsDefaultsKey) ?? []
-        return paths.compactMap { path in
-            FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
-        }
-    }
-
-    private func replaceSession(_ nextSession: SyncSession, projectURL: URL?, sourceURL: URL?) {
+    private func replaceSession(
+        _ nextSession: SyncSession,
+        snapshot nextSnapshot: FfiProjectSnapshot,
+        metadata: PostLoadMetadata,
+        projectURL: URL?,
+        sourceURL: URL?
+    ) {
         session = nextSession
-        snapshot = nextSession.snapshot()
+        snapshot = nextSnapshot
+        mipmaps = metadata.mipmaps
+        offlineClipIds = metadata.offlineClipIds
+        cachedTotalMediaBytes = metadata.totalMediaBytes
+
         syncMode = nextSession.getSyncMode()
         timecodeSyncPolicy = nextSession.getTimecodeSyncPolicy()
         clipOrderPolicy = nextSession.getClipOrderPolicy()
         currentProjectURL = projectURL
         sourceTimelineURL = sourceURL
         hasUnsavedChanges = false
-        selectedClipId = nil
+        if selectedClipId != nil {
+            selectedClipId = nil
+            selectionRevision &+= 1
+        }
         customTrackHeights.removeAll()
         preSyncClipOffsets = nil
-        prefillExportDestination(from: sourceURL ?? projectURL)
-        reloadMipmapsFromCache()
-        recomputeOfflineClips()
-        if !snapshot.clips.isEmpty {
+        exportConfig.prefill(from: sourceURL ?? projectURL, timelineName: nextSnapshot.name)
+        rebuildDerivedStats()
+        if !nextSnapshot.clips.isEmpty {
             zoomToFitTimeline()
         }
     }
 
-    private func reloadMipmapsFromCache() {
-        var loaded: [UInt32: FfiWaveformMipmaps] = [:]
-        for clip in snapshot.clips {
-            if let mm = try? session.loadWaveformMipmaps(clipId: clip.id) {
-                loaded[clip.id] = mm
-            }
-        }
-        mipmaps = loaded
-    }
+    /// Loads cached waveform mipmaps (deduplicated by `contentHash`), checks offline files
+    /// (deduplicated by path), and sums media file sizes off `@MainActor`.
+    private nonisolated static func collectPostLoadMetadata(
+        session: SyncSession,
+        snapshot: FfiProjectSnapshot
+    ) -> PostLoadMetadata {
+        var mipmapsByHash: [String: FfiWaveformMipmaps] = [:]
+        var loadedMipmaps: [UInt32: FfiWaveformMipmaps] = [:]
+        loadedMipmaps.reserveCapacity(snapshot.clips.count)
 
-    private func recomputeOfflineClips() {
-        var missing: Set<UInt32> = []
-        var pathCache: [String: Bool] = [:]
+        var offline: Set<UInt32> = []
+        var pathExistsCache: [String: Bool] = [:]
+        var seenMediaPaths: Set<String> = []
+        var totalBytes: UInt64 = 0
+        let fm = FileManager.default
+
         for clip in snapshot.clips {
-            let p = clip.media.path
+            let hash = clip.contentHash
+            if !hash.isEmpty {
+                if let cached = mipmapsByHash[hash] {
+                    loadedMipmaps[clip.id] = cached
+                } else if let mm = try? session.loadWaveformMipmaps(clipId: clip.id) {
+                    mipmapsByHash[hash] = mm
+                    loadedMipmaps[clip.id] = mm
+                }
+            } else if let mm = try? session.loadWaveformMipmaps(clipId: clip.id) {
+                loadedMipmaps[clip.id] = mm
+            }
+
+            let path = clip.media.path
             let exists: Bool
-            if let cached = pathCache[p] {
+            if let cached = pathExistsCache[path] {
                 exists = cached
             } else {
-                let ok = FileManager.default.fileExists(atPath: p)
-                pathCache[p] = ok
+                let ok = fm.fileExists(atPath: path)
+                pathExistsCache[path] = ok
                 exists = ok
             }
             if !exists {
-                missing.insert(clip.id)
+                offline.insert(clip.id)
+            }
+
+            if seenMediaPaths.insert(path).inserted {
+                if clip.media.fileSize > 0 {
+                    totalBytes &+= clip.media.fileSize
+                } else if exists,
+                          let attrs = try? fm.attributesOfItem(atPath: path),
+                          let sz = (attrs[.size] as? NSNumber)?.uint64Value
+                {
+                    totalBytes &+= sz
+                }
             }
         }
-        offlineClipIds = missing
+
+        return PostLoadMetadata(
+            mipmaps: loadedMipmaps,
+            offlineClipIds: offline,
+            totalMediaBytes: totalBytes
+        )
+    }
+
+    private nonisolated static func calculateDirectoryBytes(at path: String) -> UInt64 {
+        let fm = FileManager.default
+        let rootURL = URL(fileURLWithPath: path, isDirectory: true)
+        guard let enumerator = fm.enumerator(
+            at: rootURL,
+            includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return 0
+        }
+        var total: UInt64 = 0
+        for case let fileURL as URL in enumerator {
+            guard let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true,
+                  let sz = values.fileSize,
+                  sz > 0
+            else {
+                continue
+            }
+            total &+= UInt64(sz)
+        }
+        return total
     }
 }

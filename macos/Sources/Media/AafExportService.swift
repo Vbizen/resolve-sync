@@ -36,6 +36,9 @@ public enum AafExportServiceError: LocalizedError {
 
 /// Reads and writes real SMPTE ST 377-1 binary linked-media `.aaf` files using the
 /// bundled pure-Python `pyaaf2` scripts (`aaf_importer.py`, `aaf_exporter.py`, `aaf_vendor/`).
+///
+/// Uses `SubprocessRunner` for deadlock-free concurrent pipe draining and `--out` temp-file
+/// transfer so large multi-camera AAF JSON plans never saturate POSIX pipe buffers.
 public final class AafExportService: Sendable {
     private let exporterScriptURL: URL?
     private let importerScriptURL: URL?
@@ -76,36 +79,31 @@ public final class AafExportService: Sendable {
             throw AafExportServiceError.pythonNotFound
         }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: pythonPath)
-        proc.arguments = [script.path, "--in", aafURL.path]
+        let tmpOutURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("resolvesync_aaf_import_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tmpOutURL) }
 
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        proc.standardOutput = stdoutPipe
-        proc.standardError = stderrPipe
+        let result = try SubprocessRunner.run(
+            executableURL: URL(fileURLWithPath: pythonPath),
+            arguments: [script.path, "--in", aafURL.path, "--out", tmpOutURL.path]
+        )
 
-        try proc.run()
-        proc.waitUntilExit()
-
-        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-
-        if proc.terminationStatus == 0,
-           let jsonStr = String(data: outData, encoding: .utf8),
+        if result.terminationStatus == 0,
+           let jsonStr = try? String(contentsOf: tmpOutURL, encoding: .utf8),
            !jsonStr.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
             return jsonStr
         }
 
-        let stderrText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let stderrText = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stdoutText = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let details = [stderrText, stdoutText].filter { !$0.isEmpty }.joined(separator: " ")
         throw AafExportServiceError.executionFailed(
-            "AAF import failed (exit \(proc.terminationStatus)): \(stderrText.isEmpty ? "unknown error" : stderrText)"
+            "AAF import failed (exit \(result.terminationStatus)): \(details.isEmpty ? "unknown error" : details)"
         )
     }
 
-    /// Synchronously converts a ResolveSync AAF plan JSON file into a binary `.aaf` file.
-    /// Safe to call from a background queue or MainActor (completes in ~50–250 ms).
+    /// Converts a ResolveSync AAF plan JSON file into a binary `.aaf` file on the calling worker thread.
     public func exportLinkedAaf(fromPlanFile planURL: URL, to outURL: URL) throws -> AafExportSummary {
         guard let script = exporterScriptURL else {
             throw AafExportServiceError.exporterScriptMissing
@@ -114,37 +112,27 @@ public final class AafExportService: Sendable {
             throw AafExportServiceError.pythonNotFound
         }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: pythonPath)
-        proc.arguments = [
-            script.path,
-            "--plan", planURL.path,
-            "--out", outURL.path,
-            "--json",
-        ]
+        let result = try SubprocessRunner.run(
+            executableURL: URL(fileURLWithPath: pythonPath),
+            arguments: [
+                script.path,
+                "--plan", planURL.path,
+                "--out", outURL.path,
+                "--json",
+            ]
+        )
 
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        proc.standardOutput = stdoutPipe
-        proc.standardError = stderrPipe
-
-        try proc.run()
-        proc.waitUntilExit()
-
-        let outData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-
-        if proc.terminationStatus == 0,
-           let summary = try? JSONDecoder().decode(AafExportSummary.self, from: outData)
+        if result.terminationStatus == 0,
+           let summary = try? JSONDecoder().decode(AafExportSummary.self, from: result.stdout)
         {
             return summary
         }
 
-        let stderrText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let stdoutText = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let stderrText = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stdoutText = result.stdoutString.trimmingCharacters(in: .whitespacesAndNewlines)
         let details = [stderrText, stdoutText].filter { !$0.isEmpty }.joined(separator: " ")
         throw AafExportServiceError.executionFailed(
-            "AAF export failed (exit \(proc.terminationStatus)): \(details.isEmpty ? "unknown error" : details)"
+            "AAF export failed (exit \(result.terminationStatus)): \(details.isEmpty ? "unknown error" : details)"
         )
     }
 

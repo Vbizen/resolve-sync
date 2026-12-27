@@ -1,6 +1,6 @@
 import Foundation
 
-/// Privacy-safe diagnostic report exported for customer support without leaking
+/// Privacy-safe diagnostic report exported for troubleshooting without leaking
 /// private media paths, license keys, or footage.
 public struct DiagnosticReport: Codable, Sendable {
     public let generatedAtISO8601: String
@@ -27,8 +27,8 @@ public struct DiagnosticReport: Codable, Sendable {
 
 public enum DiagnosticExporter {
     @MainActor
-    public static func export(from vm: SyncWorkspaceViewModel, to url: URL) throws {
-        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
+    public static func buildReport(from vm: SyncWorkspaceViewModel) -> DiagnosticReport {
+        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.7.0"
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
         #if arch(arm64)
         let arch = "arm64"
@@ -36,21 +36,19 @@ public enum DiagnosticExporter {
         let arch = "x86_64"
         #endif
 
-        let entSummary = "Open Source (GPL-3.0)"
-
-        let report = DiagnosticReport(
+        return DiagnosticReport(
             generatedAtISO8601: ISO8601DateFormatter().string(from: Date()),
             appVersion: appVer,
             macOSVersion: osVer,
             architecture: arch,
-            entitlementSummary: entSummary,
+            entitlementSummary: "Open Source (GPL-3.0)",
             hasAmwaAafSdk: vm.hasAmwaAafSdk,
             resolveStatus: vm.resolveStatusText,
             trackCount: vm.snapshot.tracks.count,
             clipCount: vm.snapshot.clips.count,
             islandCount: vm.snapshot.islands.count,
-            unmatchedCount: vm.unmatchedClips.count,
-            driftWarningCount: vm.snapshot.clips.filter { $0.driftWarning != nil }.count,
+            unmatchedCount: vm.derived.unmatchedClips.count,
+            driftWarningCount: vm.derived.driftedClips.count,
             lastSyncIngestMs: vm.lastMetrics?.ingestMs,
             lastSyncIndexMs: vm.lastMetrics?.indexMs,
             lastSyncFineAlignMs: vm.lastMetrics?.fineAlignMs,
@@ -60,10 +58,23 @@ public enum DiagnosticExporter {
             lastCacheHits: vm.lastMetrics?.cacheHits,
             lastCacheMisses: vm.lastMetrics?.cacheMisses
         )
+    }
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(report)
-        try data.write(to: url, options: .atomic)
+    @MainActor
+    public static func exportAsync(from vm: SyncWorkspaceViewModel, to url: URL) async throws {
+        let report = buildReport(from: vm)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    let data = try encoder.encode(report)
+                    try data.write(to: url, options: .atomic)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
     }
 }
