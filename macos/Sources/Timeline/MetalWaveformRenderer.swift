@@ -8,7 +8,7 @@ struct MetalViewportUniforms {
     var viewportSize: SIMD2<Float>
 }
 
-/// Matches `WaveformBarInstance` in `WaveformShaders.metal`.
+/// Matches `WaveformBarInstance` in `WaveformShaders.metal` (explicit 48-byte stride).
 public struct MetalWaveformBarInstance {
     public var x: Float
     public var width: Float
@@ -16,6 +16,8 @@ public struct MetalWaveformBarInstance {
     public var halfHeight: Float
     public var minVal: Float
     public var maxVal: Float
+    public var _pad0: Float
+    public var _pad1: Float
     public var color: SIMD4<Float>
 
     public init(
@@ -33,20 +35,28 @@ public struct MetalWaveformBarInstance {
         self.halfHeight = halfHeight
         self.minVal = minVal
         self.maxVal = maxVal
+        self._pad0 = 0
+        self._pad1 = 0
         self.color = color
     }
 }
 
-/// Hardware-accelerated Metal renderer drawing subtle mipmapped waveforms inside
+/// Hardware-accelerated triple-buffered Metal renderer drawing subtle mipmapped waveforms inside
 /// every color-coded Sync Group clip bar in a single instanced GPU draw call.
+@MainActor
 public final class MetalWaveformRenderer {
+    private static let inFlightBufferCount = 3
+
     public let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
-    private var instanceBuffer: MTLBuffer?
-    private var instanceCapacity: Int = 0
+    private let inFlightSemaphore = DispatchSemaphore(value: MetalWaveformRenderer.inFlightBufferCount)
+    private var instanceBuffers: [MTLBuffer?]
+    private var bufferCapacities: [Int]
+    private var currentBufferIndex: Int = 0
 
     public init?(pixelFormat: MTLPixelFormat = .bgra8Unorm) {
+        assert(MemoryLayout<MetalWaveformBarInstance>.stride == 48)
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary(),
@@ -73,13 +83,16 @@ public final class MetalWaveformRenderer {
         self.device = device
         self.commandQueue = queue
         self.pipelineState = pipeline
+        self.instanceBuffers = Array(repeating: nil, count: Self.inFlightBufferCount)
+        self.bufferCapacities = Array(repeating: 0, count: Self.inFlightBufferCount)
     }
 
-    /// Collect visible mipmapped waveform bars across all clips inside `[visibleMinX, visibleMaxX]`
-    /// using Sync Group color coding and `sourceInSeconds` / `activeDurationSeconds`.
-    public static func buildVisibleBars(
+    /// Collects visible mipmapped waveform bars across all clips inside `[visibleMinX, visibleMaxX]`
+    /// into a caller-reused scratch array using precomputed `rowByTrack` (zero per-frame heap churn).
+    public nonisolated static func buildVisibleBars(
+        into bars: inout [MetalWaveformBarInstance],
         snapshot: FfiProjectSnapshot,
-        rows: [TimelineTrackRow],
+        rowByTrack: [UInt32: TimelineTrackRow],
         mipmaps: [UInt32: FfiWaveformMipmaps],
         pixelsPerSecond: Double,
         leftPadding: Double,
@@ -87,20 +100,16 @@ public final class MetalWaveformRenderer {
         visibleMaxX: Double,
         visibleMinY: Double = 0.0,
         visibleMaxY: Double = .greatestFiniteMagnitude
-    ) -> [MetalWaveformBarInstance] {
-        var rowByTrack: [UInt32: TimelineTrackRow] = [:]
-        rowByTrack.reserveCapacity(rows.count)
-        for row in rows {
-            rowByTrack[row.id] = row
+    ) {
+        bars.removeAll(keepingCapacity: true)
+        if bars.capacity < 4096 {
+            bars.reserveCapacity(4096)
         }
-
-        var bars: [MetalWaveformBarInstance] = []
-        bars.reserveCapacity(4096)
 
         for clip in snapshot.clips {
             guard let row = rowByTrack[clip.trackId],
                   let mm = mipmaps[clip.id],
-                  !mm.levels.isEmpty
+                  let level = TimelineLayout.selectMipmapLevel(in: mm, pixelsPerSecond: pixelsPerSecond)
             else { continue }
 
             let rowTop = Double(row.y)
@@ -115,9 +124,6 @@ public final class MetalWaveformRenderer {
                 continue
             }
 
-            let samplesPerPixel = Double(mm.sampleRate) / max(pixelsPerSecond, 0.002)
-            let level = mm.levels.last(where: { Double($0.samplesPerBucket) <= samplesPerPixel })
-                ?? mm.levels[0]
             let bucketCount = min(level.mins.count, level.maxs.count)
             guard bucketCount > 0 else { continue }
 
@@ -127,7 +133,7 @@ public final class MetalWaveformRenderer {
             let midY = Float(laneTop + waveHeight * 0.5)
             let halfH = Float(waveHeight * 0.44)
 
-            let color = TimelineLayout.clipWaveformSIMD(for: clip, kind: row.track.kind)
+            let color = DesignTokens.Colors.clipWaveformSIMD(for: clip, kind: row.track.kind)
             let bucketSec = Double(level.samplesPerBucket) / Double(mm.sampleRate)
             let startX = floor(max(clipMinX, visibleMinX))
             let endX = ceil(min(clipMaxX, visibleMaxX))
@@ -152,7 +158,6 @@ public final class MetalWaveformRenderer {
                 x += 1.0
             }
         }
-        return bars
     }
 
     @MainActor
@@ -161,17 +166,25 @@ public final class MetalWaveformRenderer {
         bars: [MetalWaveformBarInstance],
         viewportSize: CGSize
     ) {
+        guard viewportSize.width > 0, viewportSize.height > 0 else { return }
+
+        inFlightSemaphore.wait()
+
         guard let passDesc = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let cmdBuf = commandQueue.makeCommandBuffer(),
               let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc)
         else {
+            inFlightSemaphore.signal()
             return
         }
 
+        let slot = currentBufferIndex
+        currentBufferIndex = (currentBufferIndex + 1) % Self.inFlightBufferCount
+
         if !bars.isEmpty {
-            ensureBufferCapacity(bars.count)
-            if let buf = instanceBuffer {
+            ensureBufferCapacity(bars.count, slot: slot)
+            if let buf = instanceBuffers[slot] {
                 bars.withUnsafeBytes { raw in
                     if let base = raw.baseAddress {
                         memcpy(buf.contents(), base, raw.count)
@@ -188,15 +201,19 @@ public final class MetalWaveformRenderer {
         }
 
         encoder.endEncoding()
+        let semaphore = inFlightSemaphore
+        cmdBuf.addCompletedHandler { _ in
+            semaphore.signal()
+        }
         cmdBuf.present(drawable)
         cmdBuf.commit()
     }
 
-    private func ensureBufferCapacity(_ needed: Int) {
-        guard needed > instanceCapacity else { return }
-        let nextCap = max(needed, max(2048, instanceCapacity * 2))
+    private func ensureBufferCapacity(_ needed: Int, slot: Int) {
+        guard needed > bufferCapacities[slot] else { return }
+        let nextCap = max(needed, max(2048, bufferCapacities[slot] * 2))
         let byteLen = nextCap * MemoryLayout<MetalWaveformBarInstance>.stride
-        instanceBuffer = device.makeBuffer(length: byteLen, options: .storageModeShared)
-        instanceCapacity = nextCap
+        instanceBuffers[slot] = device.makeBuffer(length: byteLen, options: .storageModeShared)
+        bufferCapacities[slot] = nextCap
     }
 }

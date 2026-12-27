@@ -638,21 +638,20 @@ impl MediaDecoder for DecoderAdapter {
                 return Ok(meta);
             }
         }
-        if let Ok(meta) = self.inner.probe(path.to_string_lossy().into_owned()) {
-            return Ok(meta.into());
-        }
+        let path_str = path.to_string_lossy().into_owned();
+        let primary_err = match self.inner.probe(path_str) {
+            Ok(meta) => return Ok(meta.into()),
+            Err(err) => err,
+        };
         if SymphoniaMediaDecoder::is_candidate_extension(path) {
             if let Ok(meta) = SymphoniaMediaDecoder.probe(path) {
                 return Ok(meta);
             }
         }
-        self.inner
-            .probe(path.to_string_lossy().into_owned())
-            .map(Into::into)
-            .map_err(|e| DecodeError::Unsupported {
-                path: path.to_path_buf(),
-                reason: e.to_string(),
-            })
+        Err(DecodeError::Unsupported {
+            path: path.to_path_buf(),
+            reason: primary_err.to_string(),
+        })
     }
 
     fn decode_mono_pcm(
@@ -892,12 +891,18 @@ impl SyncSession {
         let adapter = DecoderAdapter { inner: decoder };
         let engine = SyncEngine::new(self.cache.clone());
 
-        let mut guard = self.project.lock().unwrap();
+        // Snapshot project briefly so the Main Thread is never blocked on `self.project`
+        // mutex while multi-second/multi-minute audio decoding & sync runs.
+        let mut working = {
+            let guard = self.project.lock().unwrap();
+            guard.clone()
+        };
+
         // Lazily compute real BLAKE3 hashes & missing file metadata on-the-fly for instantly-opened
         // timelines while preserving original XML/OTIO start_timecode first.
-        let _ = refresh_unprobed_clips_inner(&mut guard, &adapter, false);
+        let _ = refresh_unprobed_clips_inner(&mut working, &adapter, false);
 
-        let res = engine.sync_project(&mut guard, &adapter, &self.cancel_flag, |p: SyncProgress| {
+        let res = engine.sync_project(&mut working, &adapter, &self.cancel_flag, |p: SyncProgress| {
             if let Some(listener) = &progress {
                 listener.on_progress(FfiSyncProgress {
                     phase: match p.phase {
@@ -915,7 +920,27 @@ impl SyncSession {
         });
 
         match res {
-            Ok(metrics) => Ok(metrics.into()),
+            Ok(metrics) => {
+                let mut guard = self.project.lock().unwrap();
+                // Preserve any non-sync metadata edits made while sync ran
+                let current_name = guard.name.clone();
+                let current_ui_state = guard.ui_state_json.clone();
+                let current_mutes: Vec<(TrackId, bool)> = guard
+                    .tracks
+                    .iter()
+                    .map(|t| (t.id, t.mute_scratch_audio_on_export))
+                    .collect();
+
+                working.name = current_name;
+                working.ui_state_json = current_ui_state;
+                for (tid, muted) in current_mutes {
+                    if let Some(track) = working.tracks.iter_mut().find(|t| t.id == tid) {
+                        track.mute_scratch_audio_on_export = muted;
+                    }
+                }
+                *guard = working;
+                Ok(metrics.into())
+            }
             Err(sync_engine::SyncError::Cancelled) => Err(FfiError::Cancelled),
             Err(e) => Err(FfiError::Sync {
                 message: e.to_string(),
@@ -1176,7 +1201,7 @@ impl SyncSession {
         guard.config.clip_order_policy = policy.into();
     }
 
-    /// Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
+    /// Lay out every track's clips side-by-side chronologically.
     pub fn layout_tracks_chronologically(&self, gap_seconds: f64) {
         let mut guard = self.project.lock().unwrap();
         guard.layout_tracks_chronologically(gap_seconds);

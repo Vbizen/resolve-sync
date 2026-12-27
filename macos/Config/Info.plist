@@ -59,6 +59,10 @@
             <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>io.opentimeline.otio</string>
+            </array>
         </dict>
         <dict>
             <key>CFBundleTypeExtensions</key>
@@ -72,6 +76,11 @@
             <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.apple.finalcutpro.xml</string>
+                <string>com.apple.finalcutpro.xml-bundle</string>
+            </array>
         </dict>
         <dict>
             <key>CFBundleTypeExtensions</key>
@@ -84,6 +93,10 @@
             <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.xml</string>
+            </array>
         </dict>
         <dict>
             <key>CFBundleTypeExtensions</key>
@@ -96,6 +109,10 @@
             <string>Viewer</string>
             <key>LSHandlerRank</key>
             <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.smpte.aaf</string>
+            </array>
         </dict>
     </array>
     <key>UTExportedTypeDeclarations</key>
@@ -115,6 +132,80 @@
                 <key>public.filename-extension</key>
                 <array>
                     <string>syncproj</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.json</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>OpenTimelineIO Timeline</string>
+            <key>UTTypeIdentifier</key>
+            <string>io.opentimeline.otio</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>otio</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.xml</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Final Cut Pro XML</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.apple.finalcutpro.xml</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>fcpxml</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>com.apple.package</string>
+                <string>public.directory</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Final Cut Pro XML Bundle</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.apple.finalcutpro.xml-bundle</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>fcpxmld</string>
+                </array>
+            </dict>
+        </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Advanced Authoring Format</string>
+            <key>UTTypeIdentifier</key>
+            <string>org.smpte.aaf</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>aaf</string>
                 </array>
             </dict>
         </dict>

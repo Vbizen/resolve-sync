@@ -268,9 +268,24 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             })?;
 
         let mut src_rate = hint_rate;
-        let cap_frames = hint_frames.min(48_000 * 120);
+        let probe_limit_frames = (hint_rate as usize).max(8_000) * 30;
+        let est_out = if hint_frames > 0 && hint_rate > 0 {
+            ((hint_frames as f64) * (target_sample_rate as f64) / (hint_rate as f64)).ceil()
+                as usize
+        } else {
+            target_sample_rate as usize * 30
+        };
+
+        // Phase 1 (<= 30s): buffer up to 8 discrete channels for LTC + anti-phase + speech analysis.
+        // Phase 2 (> 30s): lock onto the single winning speech channel, drop all unused channels,
+        // and stream chunks directly into `StreamingMonoResampler` (~40x lower peak RAM on 8-ch 2-hr WAVs).
+        let cap_frames = hint_frames.min(probe_limit_frames);
         let mut per_channel: Vec<Vec<f32>> =
             (0..hint_channels).map(|_| Vec::with_capacity(cap_frames)).collect();
+        let mut chosen_channel: Option<usize> = None;
+        let mut detected_ltc: Option<f64> = None;
+        let mut resampler: Option<sync_dsp::StreamingMonoResampler> = None;
+        let mut mono_chunk: Vec<f32> = Vec::with_capacity(4096);
         let mut sample_buf: Option<SampleBuffer<f32>> = None;
 
         loop {
@@ -282,7 +297,9 @@ impl MediaDecoder for SymphoniaMediaDecoder {
                     continue;
                 }
                 Err(e) => {
-                    if per_channel.first().map(|c| !c.is_empty()).unwrap_or(false) {
+                    let has_data = chosen_channel.is_some()
+                        || per_channel.first().map(|c| !c.is_empty()).unwrap_or(false);
+                    if has_data {
                         break;
                     }
                     return Err(DecodeError::Unsupported {
@@ -301,7 +318,9 @@ impl MediaDecoder for SymphoniaMediaDecoder {
                 Err(SymphoniaError::DecodeError(_)) => continue,
                 Err(SymphoniaError::IoError(e)) if e.kind() == ErrorKind::UnexpectedEof => break,
                 Err(e) => {
-                    if per_channel.first().map(|c| !c.is_empty()).unwrap_or(false) {
+                    let has_data = chosen_channel.is_some()
+                        || per_channel.first().map(|c| !c.is_empty()).unwrap_or(false);
+                    if has_data {
                         break;
                     }
                     return Err(DecodeError::Unsupported {
@@ -319,9 +338,6 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             src_rate = spec.rate;
             let channels = spec.channels.count().max(1);
             let tracked = channels.min(8);
-            if per_channel.len() != tracked {
-                per_channel.resize_with(tracked, Vec::new);
-            }
 
             let needed_capacity = decoded.capacity() as u64;
             let buf = match sample_buf.as_mut() {
@@ -334,15 +350,74 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             buf.copy_interleaved_ref(decoded);
             let interleaved = buf.samples();
 
-            if channels == 1 {
-                per_channel[0].extend_from_slice(&interleaved[..frames]);
-            } else {
-                for frame in interleaved[..frames * channels].chunks_exact(channels) {
-                    for c in 0..tracked {
-                        per_channel[c].push(frame[c]);
+            if let Some(ch_idx) = chosen_channel {
+                let target_ch = ch_idx.min(channels - 1);
+                mono_chunk.clear();
+                if channels == 1 {
+                    mono_chunk.extend_from_slice(&interleaved[..frames]);
+                } else {
+                    for frame in interleaved[..frames * channels].chunks_exact(channels) {
+                        mono_chunk.push(frame[target_ch]);
                     }
                 }
+                if let Some(rs) = resampler.as_mut() {
+                    rs.push(&mono_chunk);
+                }
+            } else {
+                if per_channel.len() != tracked {
+                    per_channel.resize_with(tracked, Vec::new);
+                }
+                if channels == 1 {
+                    per_channel[0].extend_from_slice(&interleaved[..frames]);
+                } else {
+                    for frame in interleaved[..frames * channels].chunks_exact(channels) {
+                        for c in 0..tracked {
+                            per_channel[c].push(frame[c]);
+                        }
+                    }
+                }
+
+                // Transition to streaming single-channel resampling once we have >= 30s of probe audio
+                let active_probe_limit = (src_rate as usize).max(8_000) * 30;
+                if per_channel[0].len() >= active_probe_limit {
+                    let (winner_idx, ltc) = if per_channel.len() == 1 {
+                        let l = decode_ltc_channel(&per_channel[0], src_rate)
+                            .map(|r| r.start_seconds);
+                        (0usize, l)
+                    } else {
+                        let analysis = analyze_multichannel_audio(&per_channel, src_rate);
+                        (
+                            analysis.best_speech_channel.min(per_channel.len() - 1),
+                            analysis.ltc.map(|r| r.start_seconds),
+                        )
+                    };
+                    detected_ltc = ltc;
+                    chosen_channel = Some(winner_idx);
+
+                    let mut rs = sync_dsp::StreamingMonoResampler::new(
+                        src_rate,
+                        target_sample_rate,
+                        est_out,
+                    );
+                    rs.push(&per_channel[winner_idx]);
+                    resampler = Some(rs);
+
+                    // Immediately release all multi-channel probe buffers
+                    per_channel.clear();
+                    per_channel.shrink_to_fit();
+                }
             }
+        }
+
+        if let Some(rs) = resampler {
+            let out = rs.finish();
+            if out.is_empty() {
+                return Err(DecodeError::Unsupported {
+                    path: path.to_path_buf(),
+                    reason: "symphonia decoded 0 audio samples".to_string(),
+                });
+            }
+            return Ok((out, detected_ltc));
         }
 
         if per_channel.first().map(|c| c.is_empty()).unwrap_or(true) {
@@ -686,6 +761,50 @@ mod tests {
         assert_eq!(pcm.len(), 8_000);
         let rms: f32 = (pcm.iter().map(|x| x * x).sum::<f32>() / pcm.len() as f32).sqrt();
         assert!(rms > 0.30 && rms < 0.42, "unexpected rms {rms}");
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn symphonia_streaming_multichannel_selects_speech_over_silence_past_30s() {
+        let tmp = std::env::temp_dir().join("resolve_sync_symphonia_stream35s_test.wav");
+        let sr = 8_000u32;
+        let dur_sec = 35usize;
+        let spec = hound::WavSpec {
+            channels: 4,
+            sample_rate: sr,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        {
+            let mut w = hound::WavWriter::create(&tmp, spec).unwrap();
+            for i in 0..(sr as usize * dur_sec) {
+                let t = i as f32 / sr as f32;
+                let mod_env = 0.5 + 0.5 * (2.0 * PI * 2.5 * t).sin();
+                let speech = mod_env * (2.0 * PI * 600.0 * t).sin();
+                let s = (speech * 0.45 * i16::MAX as f32) as i16;
+                // Ch 0: silent, Ch 1: silent, Ch 2: active speech, Ch 3: silent
+                w.write_sample(0i16).unwrap();
+                w.write_sample(0i16).unwrap();
+                w.write_sample(s).unwrap();
+                w.write_sample(0i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+
+        let dec = SymphoniaMediaDecoder;
+        let (pcm, _ltc) = dec.decode_mono_pcm_with_ltc(&tmp, 8_000).unwrap();
+        assert_eq!(pcm.len(), sr as usize * dur_sec);
+        let tail_rms: f32 = (pcm[sr as usize * 31..]
+            .iter()
+            .map(|x| x * x)
+            .sum::<f32>()
+            / (sr as usize * 4) as f32)
+            .sqrt();
+        assert!(
+            tail_rms > 0.15,
+            "streaming decoder lost active speech channel after 30s transition (tail_rms={tail_rms})"
+        );
 
         let _ = std::fs::remove_file(&tmp);
     }

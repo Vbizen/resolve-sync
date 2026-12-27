@@ -342,7 +342,7 @@ fn parses_resolve_nested_clip_video_audio_without_merging_lanes_or_duplicating_s
   </resources>
   <library>
     <event name="Timeline 1">
-      <project name="Resolve Syncaila Test">
+      <project name="Resolve Multicam Test">
         <sequence format="r1" duration="30s" tcStart="3600s" tcFormat="NDF">
           <spine>
             <clip name="Cam1.MP4" offset="3600s" start="0s" duration="10s">
@@ -364,7 +364,7 @@ fn parses_resolve_nested_clip_video_audio_without_merging_lanes_or_duplicating_s
 </fcpxml>"#;
 
     let project = sync_interchange::parse_resolve_timeline_xml(xml).unwrap();
-    assert_eq!(project.name, "Resolve Syncaila Test");
+    assert_eq!(project.name, "Resolve Multicam Test");
     // Must produce 2 separate Camera tracks (V1 + V2) + 1 ExternalAudio track (Zoom),
     // NOT merge V2 into V1 and NOT duplicate r2/r3 embedded camera scratch audio!
     assert_eq!(project.tracks.len(), 3);
