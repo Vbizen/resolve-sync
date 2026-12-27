@@ -7,132 +7,143 @@ public enum TimelineClipContextAction: Sendable {
     case revealInFinder(UInt32)
 }
 
-/// Pure Read-Only Color-Coded Metal Timeline Map for ResolveSync v0.7.0.
+/// Pure Read-Only Color-Coded Metal Timeline Map + Synchronized AppKit Track Headers.
 ///
-/// Design:
-/// - Vivid distinct color per Sync Group (Island) with subtle GPU Metal waveforms inside every clip
-/// - Zero playhead, zero scrubbing, zero clip dragging, zero editing clutter
-/// - Click clip to inspect metadata & sync diagnostics; double-click opens Inspector
-/// - Smooth cursor-anchored trackpad pinch / Option+scroll zoom, horizontal/vertical scroll, and Fit (`Shift+Z`)
+/// Architecture:
+/// - Hosts `ReadOnlyTrackHeaderNSView` (left 208 pt) + `NSScrollView` + stationary viewport-sized
+///   `PassThroughMTKView` inside a single `CoordinatedTimelineContainerNSView`.
+/// - Vertical scrolling synchronizes Track Headers, Canvas, and Metal waveforms synchronously on
+///   AppKit's main runloop (0 SwiftUI re-renders per scroll frame, 0 `MTKView` backing-store resizes).
+/// - Diff-guarded `updateNSView` ignores unrelated SwiftUI updates (e.g. 4 Hz sync progress ticks).
+/// - Zero playhead, zero scrubbing, zero clip dragging, zero playback M/S clutter.
 public struct WaveformTimelineView: NSViewRepresentable {
     public let snapshot: FfiProjectSnapshot
-    public let rows: [TimelineTrackRow]
-    public let dividerY: CGFloat?
-    public let totalContentHeight: CGFloat
+    public let derived: WorkspaceDerivedStats
     public let mipmaps: [UInt32: FfiWaveformMipmaps]
     public let offlineClipIds: Set<UInt32>
+    public let dataRevision: UInt64
+    public let selectionRevision: UInt64
+    public let isSyncing: Bool
     public let pixelsPerSecond: CGFloat
     public let minPixelsPerSecond: CGFloat
     public let maxPixelsPerSecond: CGFloat
     public let selectedClipId: UInt32?
     public let scrollToRequest: (id: UUID, seconds: Double)?
-    public let externalVerticalScrollY: CGFloat?
 
     public let onSelectClip: (UInt32?, Bool) -> Void
     public let onZoomChange: (CGFloat) -> Void
-    public let onVerticalScrollChange: (CGFloat) -> Void
     public let onViewportWidthChange: (CGFloat) -> Void
     public let onClipContextAction: (TimelineClipContextAction) -> Void
     public let onZoomToFit: () -> Void
+    public let onToggleScratchMute: (UInt32) -> Void
 
     public init(
         snapshot: FfiProjectSnapshot,
-        rows: [TimelineTrackRow],
-        dividerY: CGFloat?,
-        totalContentHeight: CGFloat,
+        derived: WorkspaceDerivedStats,
         mipmaps: [UInt32: FfiWaveformMipmaps],
         offlineClipIds: Set<UInt32>,
+        dataRevision: UInt64,
+        selectionRevision: UInt64,
+        isSyncing: Bool,
         pixelsPerSecond: CGFloat,
         minPixelsPerSecond: CGFloat = 0.002,
         maxPixelsPerSecond: CGFloat = 260.0,
         selectedClipId: UInt32?,
         scrollToRequest: (id: UUID, seconds: Double)? = nil,
-        externalVerticalScrollY: CGFloat? = nil,
         onSelectClip: @escaping (UInt32?, Bool) -> Void,
         onZoomChange: @escaping (CGFloat) -> Void,
-        onVerticalScrollChange: @escaping (CGFloat) -> Void = { _ in },
         onViewportWidthChange: @escaping (CGFloat) -> Void = { _ in },
         onClipContextAction: @escaping (TimelineClipContextAction) -> Void = { _ in },
-        onZoomToFit: @escaping () -> Void = {}
+        onZoomToFit: @escaping () -> Void = {},
+        onToggleScratchMute: @escaping (UInt32) -> Void = { _ in }
     ) {
         self.snapshot = snapshot
-        self.rows = rows
-        self.dividerY = dividerY
-        self.totalContentHeight = totalContentHeight
+        self.derived = derived
         self.mipmaps = mipmaps
         self.offlineClipIds = offlineClipIds
+        self.dataRevision = dataRevision
+        self.selectionRevision = selectionRevision
+        self.isSyncing = isSyncing
         self.pixelsPerSecond = pixelsPerSecond
         self.minPixelsPerSecond = minPixelsPerSecond
         self.maxPixelsPerSecond = maxPixelsPerSecond
         self.selectedClipId = selectedClipId
         self.scrollToRequest = scrollToRequest
-        self.externalVerticalScrollY = externalVerticalScrollY
         self.onSelectClip = onSelectClip
         self.onZoomChange = onZoomChange
-        self.onVerticalScrollChange = onVerticalScrollChange
         self.onViewportWidthChange = onViewportWidthChange
         self.onClipContextAction = onClipContextAction
         self.onZoomToFit = onZoomToFit
+        self.onToggleScratchMute = onToggleScratchMute
     }
 
-    public func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.hasHorizontalScroller = true
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
-        scroll.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 1.0)
-        scroll.contentView.postsBoundsChangedNotifications = true
-
-        let canvas = ReadOnlyTimelineCanvasNSView()
-        scroll.documentView = canvas
-        canvas.attachScrollObserver(scrollView: scroll)
-        updateCanvas(canvas, in: scroll)
-        return scroll
+    public func makeNSView(context: Context) -> CoordinatedTimelineContainerNSView {
+        let container = CoordinatedTimelineContainerNSView()
+        applyState(to: container, force: true)
+        return container
     }
 
-    public func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let canvas = scrollView.documentView as? ReadOnlyTimelineCanvasNSView else { return }
-        updateCanvas(canvas, in: scrollView)
+    public func updateNSView(_ container: CoordinatedTimelineContainerNSView, context: Context) {
+        applyState(to: container, force: false)
     }
 
-    private func updateCanvas(_ canvas: ReadOnlyTimelineCanvasNSView, in scrollView: NSScrollView) {
-        let prevPps = canvas.lastAppliedPps
-        let prevVisible = scrollView.contentView.bounds
-        let ppsChanged = abs(pixelsPerSecond - prevPps) > 0.0001
+    private func applyState(to container: CoordinatedTimelineContainerNSView, force: Bool) {
+        let canvas = container.canvas
+        let header = container.trackHeader
 
-        canvas.snapshot = snapshot
-        canvas.rows = rows
-        canvas.dividerY = dividerY
-        canvas.totalContentHeight = totalContentHeight
-        canvas.mipmaps = mipmaps
-        canvas.offlineClipIds = offlineClipIds
-        canvas.pixelsPerSecond = pixelsPerSecond
         canvas.minPixelsPerSecond = minPixelsPerSecond
         canvas.maxPixelsPerSecond = maxPixelsPerSecond
-        canvas.selectedClipId = selectedClipId
         canvas.onSelectClip = onSelectClip
         canvas.onZoomChange = onZoomChange
-        canvas.onVerticalScrollChange = onVerticalScrollChange
-        canvas.onViewportWidthChange = onViewportWidthChange
         canvas.onClipContextAction = onClipContextAction
         canvas.onZoomToFit = onZoomToFit
+        header.onToggleScratchMute = onToggleScratchMute
+        container.onViewportWidthChange = onViewportWidthChange
 
-        canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
+        let dataChanged = force || container.lastDataRevision != dataRevision
+        let selectionChanged = force || container.lastSelectionRevision != selectionRevision
+        let prevPps = canvas.lastAppliedPps
+        let ppsChanged = force || abs(pixelsPerSecond - prevPps) > 0.0001
+        let scrollReqChanged = scrollToRequest != nil && scrollToRequest?.id != canvas.lastScrollRequestId
+        let syncingChanged = force || header.isSyncing != isSyncing
 
-        let visWidth = scrollView.contentView.bounds.width
-        if abs(visWidth - canvas.lastReportedViewportWidth) > 2.0 && visWidth > 50 {
-            canvas.lastReportedViewportWidth = visWidth
-            let callback = onViewportWidthChange
-            Task { @MainActor in
-                callback(visWidth)
-            }
+        guard dataChanged || selectionChanged || ppsChanged || scrollReqChanged || syncingChanged else {
+            return
         }
 
+        let scrollView = container.scrollView
+        let prevVisible = scrollView.contentView.bounds
+
+        if dataChanged {
+            container.lastDataRevision = dataRevision
+            canvas.snapshot = snapshot
+            canvas.derived = derived
+            canvas.mipmaps = mipmaps
+            canvas.offlineClipIds = offlineClipIds
+            header.rows = derived.rows
+            header.dividerY = derived.dividerY
+        }
+
+        if selectionChanged {
+            container.lastSelectionRevision = selectionRevision
+            canvas.selectedClipId = selectedClipId
+        }
+
+        if syncingChanged {
+            header.isSyncing = isSyncing
+        }
+
+        canvas.pixelsPerSecond = pixelsPerSecond
+
+        if dataChanged || ppsChanged {
+            canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
+        }
+
+        let visWidth = scrollView.contentView.bounds.width
         let maxScrollX = max(0, canvas.frame.width - visWidth)
         let currentY = scrollView.contentView.bounds.minY
 
-        if let req = scrollToRequest, req.id != canvas.lastScrollRequestId {
+        if let req = scrollToRequest, scrollReqChanged {
             canvas.lastScrollRequestId = req.id
             canvas.pendingZoomAnchor = nil
             let rawX: CGFloat = req.seconds <= 0.001
@@ -142,7 +153,6 @@ public struct WaveformTimelineView: NSViewRepresentable {
             scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         } else if ppsChanged && prevPps > 0.0001 {
-            // Keep cursor (or viewport center) anchored while zooming
             let anchorSec: Double
             let screenOffsetX: CGFloat
             if let anchor = canvas.pendingZoomAnchor {
@@ -164,21 +174,22 @@ public struct WaveformTimelineView: NSViewRepresentable {
         }
 
         canvas.lastAppliedPps = pixelsPerSecond
+        header.scrollY = scrollView.contentView.bounds.minY
+        container.syncMetalOverlayFrame()
 
-        if let extY = externalVerticalScrollY {
-            let curY = scrollView.contentView.bounds.minY
-            let maxScrollY = max(0, canvas.frame.height - scrollView.contentView.bounds.height)
-            let clampedY = max(0, min(maxScrollY, extY))
-            if abs(clampedY - curY) > 1.5 {
-                scrollView.contentView.scroll(to: NSPoint(x: scrollView.contentView.bounds.minX, y: clampedY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-            }
+        if dataChanged || syncingChanged {
+            header.needsDisplay = true
         }
-
-        canvas.syncMetalOverlay()
-        canvas.needsDisplay = true
+        if dataChanged || selectionChanged || ppsChanged || scrollReqChanged {
+            canvas.needsDisplay = true
+        }
+        if dataChanged || ppsChanged || scrollReqChanged {
+            container.requestMetalRedraw()
+        }
     }
 }
+
+// MARK: - Pass-Through Stationary Metal Overlay
 
 private final class PassThroughMTKView: MTKView {
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -186,48 +197,47 @@ private final class PassThroughMTKView: MTKView {
     }
 }
 
-final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
-    var snapshot: FfiProjectSnapshot = FfiProjectSnapshot(
-        name: "",
-        timelineFps: .fps23976,
-        tracks: [],
-        clips: [],
-        islands: []
-    )
-    var rows: [TimelineTrackRow] = []
-    var dividerY: CGFloat? = nil
-    var totalContentHeight: CGFloat = 320
-    var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
-    var offlineClipIds: Set<UInt32> = []
-    var pixelsPerSecond: CGFloat = 14.0
-    var minPixelsPerSecond: CGFloat = 0.002
-    var maxPixelsPerSecond: CGFloat = 260.0
-    var lastAppliedPps: CGFloat = 14.0
-    var pendingZoomAnchor: (seconds: Double, screenOffsetX: CGFloat)? = nil
-    var selectedClipId: UInt32? = nil
-    var lastScrollRequestId: UUID?
-    var lastReportedViewportWidth: CGFloat = 0
+// MARK: - Coordinated AppKit Container (Track Headers + ScrollView + Stationary Metal Overlay)
 
-    var onSelectClip: ((UInt32?, Bool) -> Void)?
-    var onZoomChange: ((CGFloat) -> Void)?
-    var onVerticalScrollChange: ((CGFloat) -> Void)?
+public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
+    let trackHeader = ReadOnlyTrackHeaderNSView()
+    let scrollView = NSScrollView()
+    let canvas = ReadOnlyTimelineCanvasNSView()
+
+    var lastDataRevision: UInt64 = UInt64.max
+    var lastSelectionRevision: UInt64 = UInt64.max
     var onViewportWidthChange: ((CGFloat) -> Void)?
-    var onClipContextAction: ((TimelineClipContextAction) -> Void)?
-    var onZoomToFit: (() -> Void)?
 
     private let metalRenderer: MetalWaveformRenderer?
     private var metalView: PassThroughMTKView?
-    private weak var observedScrollView: NSScrollView?
+    private var scratchBars: [MetalWaveformBarInstance] = []
+    private var lastReportedViewportWidth: CGFloat = 0
     nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
-    private var lastReportedScrollY: CGFloat = -1
-    private var contextMenuClipId: UInt32? = nil
+    nonisolated(unsafe) private var clipFrameObserver: NSObjectProtocol?
 
-    override var isFlipped: Bool { true }
+    public override var isFlipped: Bool { true }
 
-    override init(frame frameRect: NSRect) {
+    public override init(frame frameRect: NSRect) {
         self.metalRenderer = MetalWaveformRenderer()
         super.init(frame: frameRect)
         wantsLayer = true
+        layer?.backgroundColor = DesignTokens.Colors.timelineCanvasNS.cgColor
+
+        scrollView.hasHorizontalScroller = true
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = true
+        scrollView.backgroundColor = DesignTokens.Colors.timelineCanvasNS
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollView.contentView.postsFrameChangedNotifications = true
+        scrollView.documentView = canvas
+
+        canvas.usesCpuWaveformFallback = (metalRenderer == nil)
+        trackHeader.targetScrollView = scrollView
+
+        addSubview(trackHeader)
+        addSubview(scrollView)
+
         if let renderer = metalRenderer {
             let mtk = PassThroughMTKView(frame: .zero, device: renderer.device)
             mtk.delegate = self
@@ -241,9 +251,31 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
             addSubview(mtk)
             self.metalView = mtk
         }
+
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleScrollBoundsDidChange()
+            }
+        }
+
+        clipFrameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.syncMetalOverlayFrame()
+                self?.reportViewportWidthIfNeeded()
+                self?.requestMetalRedraw()
+            }
+        }
     }
 
-    required init?(coder: NSCoder) {
+    public required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
@@ -251,79 +283,443 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         if let obs = boundsObserver {
             NotificationCenter.default.removeObserver(obs)
         }
-    }
-
-    func attachScrollObserver(scrollView: NSScrollView) {
-        self.observedScrollView = scrollView
-        if let obs = boundsObserver {
+        if let obs = clipFrameObserver {
             NotificationCenter.default.removeObserver(obs)
         }
-        boundsObserver = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, let sv = self.observedScrollView else { return }
-                let scrollY = sv.contentView.bounds.minY
-                if abs(scrollY - self.lastReportedScrollY) > 0.5 {
-                    self.lastReportedScrollY = scrollY
-                    self.onVerticalScrollChange?(scrollY)
-                }
-                self.syncMetalOverlay()
-                self.needsDisplay = true
-            }
-        }
     }
 
-    func syncMetalOverlay() {
+    public override func layout() {
+        super.layout()
+        let headerW = min(TimelineLayout.trackHeaderWidth, bounds.width)
+        trackHeader.frame = CGRect(x: 0, y: 0, width: headerW, height: bounds.height)
+        scrollView.frame = CGRect(
+            x: headerW,
+            y: 0,
+            width: max(0, bounds.width - headerW),
+            height: bounds.height
+        )
+        canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
+        syncMetalOverlayFrame()
+        reportViewportWidthIfNeeded()
+    }
+
+    func syncMetalOverlayFrame() {
         guard let mtk = metalView else { return }
-        let vis = visibleRect
-        guard vis.width > 1 && vis.height > TimelineLayout.rulerHeight + 2 else {
+        let clipRect = convert(scrollView.contentView.bounds, from: scrollView.contentView)
+        let waveHeight = clipRect.height - TimelineLayout.rulerHeight
+        guard clipRect.width > 1, waveHeight > 2 else {
             mtk.isHidden = true
             return
         }
         let waveFrame = CGRect(
-            x: vis.minX,
-            y: vis.minY + TimelineLayout.rulerHeight,
-            width: vis.width,
-            height: max(1, vis.height - TimelineLayout.rulerHeight)
+            x: clipRect.minX,
+            y: clipRect.minY + TimelineLayout.rulerHeight,
+            width: clipRect.width,
+            height: waveHeight
         )
         mtk.isHidden = false
         if mtk.frame != waveFrame {
             mtk.frame = waveFrame
         }
+    }
+
+    func requestMetalRedraw() {
+        guard let mtk = metalView, !mtk.isHidden else { return }
         mtk.needsDisplay = true
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    private func handleScrollBoundsDidChange() {
+        let vis = scrollView.contentView.bounds
+        if abs(trackHeader.scrollY - vis.minY) > 0.25 {
+            trackHeader.scrollY = vis.minY
+            trackHeader.needsDisplay = true
+        }
+        canvas.needsDisplay = true
+        requestMetalRedraw()
+    }
 
-    func draw(in view: MTKView) {
+    private func reportViewportWidthIfNeeded() {
+        let visWidth = scrollView.contentView.bounds.width
+        if abs(visWidth - lastReportedViewportWidth) > 2.0 && visWidth > 50 {
+            lastReportedViewportWidth = visWidth
+            Task { @MainActor [weak self] in
+                self?.onViewportWidthChange?(visWidth)
+            }
+        }
+    }
+
+    // MARK: - MTKViewDelegate
+
+    public func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    public func draw(in view: MTKView) {
         guard let renderer = metalRenderer else { return }
-        let vis = visibleRect
-        guard vis.width > 1 && vis.height > TimelineLayout.rulerHeight + 2 else { return }
-        let waveTopY = vis.minY + TimelineLayout.rulerHeight
-        let bars = MetalWaveformRenderer.buildVisibleBars(
-            snapshot: snapshot,
-            rows: rows,
-            mipmaps: mipmaps,
-            pixelsPerSecond: Double(pixelsPerSecond),
+        let vis = scrollView.contentView.bounds
+        guard vis.width > 1, vis.height > TimelineLayout.rulerHeight + 2 else { return }
+
+        let waveTopY = Double(vis.minY + TimelineLayout.rulerHeight)
+        MetalWaveformRenderer.buildVisibleBars(
+            into: &scratchBars,
+            snapshot: canvas.snapshot,
+            rowByTrack: canvas.derived.rowByTrack,
+            mipmaps: canvas.mipmaps,
+            pixelsPerSecond: Double(canvas.pixelsPerSecond),
             leftPadding: Double(TimelineLayout.leftPadding),
             visibleMinX: Double(vis.minX),
             visibleMaxX: Double(vis.maxX),
-            visibleMinY: Double(waveTopY),
+            visibleMinY: waveTopY,
             visibleMaxY: Double(vis.maxY)
         )
-        renderer.render(into: view, bars: bars, viewportSize: view.bounds.size)
+        renderer.render(into: view, bars: scratchBars, viewportSize: view.bounds.size)
+    }
+}
+
+// MARK: - Synchronous AppKit Track Header Column (NO M/S playback buttons)
+
+final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
+    var rows: [TimelineTrackRow] = []
+    var dividerY: CGFloat? = nil
+    var scrollY: CGFloat = 0
+    var isSyncing: Bool = false
+    var onToggleScratchMute: ((UInt32) -> Void)?
+    weak var targetScrollView: NSScrollView?
+
+    private static let truncatingStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        return p
+    }()
+
+    private static let centeredStyle: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.alignment = .center
+        return p
+    }()
+
+    private static let sectionAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.trackHeaderSectionFont,
+        .foregroundColor: NSColor(calibratedWhite: 0.62, alpha: 1.0),
+    ]
+
+    private static let badgeAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.trackHeaderBadgeFont,
+        .foregroundColor: NSColor.white,
+        .paragraphStyle: centeredStyle,
+    ]
+
+    private static let titleAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.trackHeaderTitleFont,
+        .foregroundColor: NSColor(calibratedWhite: 0.94, alpha: 1.0),
+        .paragraphStyle: truncatingStyle,
+    ]
+
+    private static let metaAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.trackHeaderMetaFont,
+        .foregroundColor: NSColor(calibratedWhite: 0.60, alpha: 1.0),
+        .paragraphStyle: truncatingStyle,
+    ]
+
+    private static func makeSymbol(_ name: String, accessibility: String, color: NSColor) -> NSImage? {
+        let base = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+        let palette = NSImage.SymbolConfiguration(paletteColors: [color])
+        return NSImage(systemSymbolName: name, accessibilityDescription: accessibility)?
+            .withSymbolConfiguration(base.applying(palette))
+    }
+
+    private static let speakerMutedImage = makeSymbol(
+        "speaker.slash.fill",
+        accessibility: "Camera scratch audio muted on export",
+        color: NSColor(calibratedRed: 0.98, green: 0.60, blue: 0.16, alpha: 1.0)
+    )
+    private static let speakerMutedDimImage = makeSymbol(
+        "speaker.slash.fill",
+        accessibility: "Camera scratch audio muted on export",
+        color: NSColor(calibratedRed: 0.98, green: 0.60, blue: 0.16, alpha: 0.45)
+    )
+    private static let speakerActiveImage = makeSymbol(
+        "speaker.wave.2",
+        accessibility: "Camera scratch audio enabled on export",
+        color: NSColor(calibratedWhite: 0.62, alpha: 0.90)
+    )
+    private static let speakerActiveDimImage = makeSymbol(
+        "speaker.wave.2",
+        accessibility: "Camera scratch audio enabled on export",
+        color: NSColor(calibratedWhite: 0.62, alpha: 0.35)
+    )
+
+    private var tooltipTag: NSView.ToolTipTag?
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if let tag = tooltipTag {
+            removeToolTip(tag)
+        }
+        tooltipTag = addToolTip(bounds, owner: self, userData: nil)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        targetScrollView?.scrollWheel(with: event)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isSyncing else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        guard pt.y > TimelineLayout.rulerHeight else { return }
+        if let row = hitTestMuteButtonRow(at: pt) {
+            onToggleScratchMute?(row.id)
+        }
+    }
+
+    func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        guard point.y > TimelineLayout.rulerHeight else { return "" }
+        if let row = hitTestMuteButtonRow(at: point) {
+            return row.track.muteScratchAudioOnExport
+                ? "Camera scratch audio muted on export (click to unmute)"
+                : "Mute camera scratch audio on export"
+        }
+        return ""
+    }
+
+    private func muteButtonRect(for row: TimelineTrackRow) -> CGRect {
+        let rowTop = row.y - scrollY
+        let btnSize: CGFloat = 24
+        return CGRect(
+            x: bounds.width - btnSize - 8,
+            y: rowTop + (row.height - btnSize) * 0.5,
+            width: btnSize,
+            height: btnSize
+        )
+    }
+
+    private func hitTestMuteButtonRow(at pt: NSPoint) -> TimelineTrackRow? {
+        for row in rows where row.track.kind == .camera {
+            if muteButtonRect(for: row).insetBy(dx: -3, dy: -3).contains(pt) {
+                return row
+            }
+        }
+        return nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+
+        ctx.setFillColor(DesignTokens.Colors.timelineHeaderBgNS.cgColor)
+        ctx.fill(dirtyRect)
+
+        // Clipped scrollable track header list below ruler
+        let contentArea = CGRect(
+            x: 0,
+            y: TimelineLayout.rulerHeight,
+            width: max(0, bounds.width - 1),
+            height: max(0, bounds.height - TimelineLayout.rulerHeight)
+        )
+        ctx.saveGState()
+        ctx.clip(to: contentArea)
+
+        for row in rows {
+            let rowRect = CGRect(x: 0, y: row.y - scrollY, width: max(0, bounds.width - 1), height: row.height)
+            guard rowRect.intersects(dirtyRect) else { continue }
+
+            ctx.setFillColor(DesignTokens.Colors.timelineHeaderRowNS.cgColor)
+            ctx.fill(rowRect)
+
+            // Bottom row divider
+            ctx.setStrokeColor(DesignTokens.Colors.timelineLaneSeparatorNS.cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.move(to: CGPoint(x: 0, y: rowRect.maxY - 0.5))
+            ctx.addLine(to: CGPoint(x: rowRect.maxX, y: rowRect.maxY - 0.5))
+            ctx.strokePath()
+
+            // Track badge (V1..Vn / A1..Am)
+            let badgeW: CGFloat = 28
+            let badgeH: CGFloat = 18
+            let badgeRect = CGRect(
+                x: 9,
+                y: rowRect.midY - badgeH * 0.5,
+                width: badgeW,
+                height: badgeH
+            )
+            let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+            ctx.setFillColor(DesignTokens.Colors.trackBadgeNSColor(kind: row.track.kind).cgColor)
+            ctx.addPath(badgePath)
+            ctx.fillPath()
+            (row.badge as NSString).draw(
+                in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 2.5, width: badgeW, height: 14),
+                withAttributes: Self.badgeAttrs
+            )
+
+            // Track name + clip count/duration metadata
+            let rightReserved: CGFloat = row.track.kind == .camera ? 34 : 10
+            let textX = badgeRect.maxX + 8
+            let textW = max(10, rowRect.width - textX - rightReserved)
+            let titleY = rowRect.midY - 14
+            (row.track.name as NSString).draw(
+                in: CGRect(x: textX, y: titleY, width: textW, height: 15),
+                withAttributes: Self.titleAttrs
+            )
+
+            let clipWord = row.clipCount == 1 ? "clip" : "clips"
+            let durStr = FrameRateFormatting.formatShortDuration(row.totalDurationSeconds)
+            let metaStr = "\(row.clipCount) \(clipWord) • \(durStr)"
+            (metaStr as NSString).draw(
+                in: CGRect(x: textX, y: titleY + 15, width: textW, height: 13),
+                withAttributes: Self.metaAttrs
+            )
+
+            // Per-camera scratch-audio mute-on-export toggle (preserved feature; NOT playback M/S)
+            if row.track.kind == .camera {
+                let isMuted = row.track.muteScratchAudioOnExport
+                let icon: NSImage?
+                if isMuted {
+                    icon = isSyncing ? Self.speakerMutedDimImage : Self.speakerMutedImage
+                } else {
+                    icon = isSyncing ? Self.speakerActiveDimImage : Self.speakerActiveImage
+                }
+                if let img = icon {
+                    let btnRect = muteButtonRect(for: row)
+                    let iconSize = img.size
+                    let drawRect = CGRect(
+                        x: btnRect.midX - iconSize.width * 0.5,
+                        y: btnRect.midY - iconSize.height * 0.5,
+                        width: iconSize.width,
+                        height: iconSize.height
+                    )
+                    img.draw(in: drawRect)
+                }
+            }
+        }
+
+        if let divY = dividerY {
+            let divBand = CGRect(x: 0, y: divY - 3 - scrollY, width: bounds.width - 1, height: 6)
+            ctx.setFillColor(DesignTokens.Colors.timelineDividerBandNS.cgColor)
+            ctx.fill(divBand)
+        }
+
+        ctx.restoreGState()
+
+        // Sticky top-left corner matching ruler height
+        let cornerRect = CGRect(x: 0, y: 0, width: max(0, bounds.width - 1), height: TimelineLayout.rulerHeight)
+        ctx.setFillColor(DesignTokens.Colors.timelineRulerNS.cgColor)
+        ctx.fill(cornerRect)
+        ("TRACKS" as NSString).draw(
+            at: CGPoint(x: 10, y: (TimelineLayout.rulerHeight - 12) * 0.5),
+            withAttributes: Self.sectionAttrs
+        )
+        ctx.setStrokeColor(DesignTokens.Colors.timelineRulerBorderNS.cgColor)
+        ctx.setLineWidth(1.0)
+        ctx.move(to: CGPoint(x: 0, y: TimelineLayout.rulerHeight - 0.5))
+        ctx.addLine(to: CGPoint(x: bounds.width, y: TimelineLayout.rulerHeight - 0.5))
+        ctx.strokePath()
+
+        // Right column separator
+        ctx.setStrokeColor(DesignTokens.Colors.timelineRulerBorderNS.cgColor)
+        ctx.move(to: CGPoint(x: bounds.width - 0.5, y: 0))
+        ctx.addLine(to: CGPoint(x: bounds.width - 0.5, y: bounds.height))
+        ctx.strokePath()
+    }
+}
+
+// MARK: - Read-Only Color-Coded Timeline Canvas (CoreGraphics Bars + Sticky Ruler)
+
+final class ReadOnlyTimelineCanvasNSView: NSView {
+    var snapshot: FfiProjectSnapshot = FfiProjectSnapshot(
+        name: "",
+        timelineFps: .fps23976,
+        tracks: [],
+        clips: [],
+        islands: []
+    )
+    var derived: WorkspaceDerivedStats = WorkspaceDerivedStats.compute(
+        snapshot: FfiProjectSnapshot(name: "", timelineFps: .fps23976, tracks: [], clips: [], islands: []),
+        offlineClipIds: [],
+        totalMediaBytes: 0,
+        videoTrackHeight: TrackHeightPreset.medium.videoHeight,
+        audioTrackHeight: TrackHeightPreset.medium.audioHeight,
+        customTrackHeights: [:]
+    )
+    var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
+    var offlineClipIds: Set<UInt32> = []
+    var usesCpuWaveformFallback: Bool = false
+    var pixelsPerSecond: CGFloat = 14.0
+    var minPixelsPerSecond: CGFloat = 0.002
+    var maxPixelsPerSecond: CGFloat = 260.0
+    var lastAppliedPps: CGFloat = 14.0
+    var pendingZoomAnchor: (seconds: Double, screenOffsetX: CGFloat)? = nil
+    var selectedClipId: UInt32? = nil
+    var lastScrollRequestId: UUID?
+
+    var onSelectClip: ((UInt32?, Bool) -> Void)?
+    var onZoomChange: ((CGFloat) -> Void)?
+    var onClipContextAction: ((TimelineClipContextAction) -> Void)?
+    var onZoomToFit: (() -> Void)?
+
+    private var contextMenuClipId: UInt32? = nil
+
+    // Cached static text attributes (zero per-frame allocations inside `draw(_:)`)
+    private static let truncatingParagraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        return p
+    }()
+
+    private static let rulerLabelAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.canvasRulerFont,
+        .foregroundColor: DesignTokens.Colors.timelineRulerLabelNS,
+    ]
+
+    private static let clipTitleLargeAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.canvasClipTitleLarge,
+        .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+        .paragraphStyle: truncatingParagraph,
+    ]
+
+    private static let clipTitleSmallAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.canvasClipTitleSmall,
+        .foregroundColor: NSColor.white.withAlphaComponent(0.95),
+        .paragraphStyle: truncatingParagraph,
+    ]
+
+    private static let islandPaletteAttrs: [[NSAttributedString.Key: Any]] = (0..<8).map { idx in
+        let grpColor = DesignTokens.Colors.islandNSColor(islandId: UInt32(idx))
+        let fg = grpColor.blended(withFraction: 0.45, of: .white) ?? grpColor
+        return [
+            .font: DesignTokens.Typography.canvasIslandFont,
+            .foregroundColor: fg,
+            .paragraphStyle: truncatingParagraph,
+        ]
+    }
+
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 
     func resizeToFitTimeline(viewportSize: NSSize) {
-        let maxEnd = snapshot.clips
-            .map { $0.timelineOffsetSeconds + $0.activeDurationSeconds }
-            .max() ?? 60.0
-        let contentWidth = TimelineLayout.leftPadding + CGFloat(max(10.0, maxEnd)) * pixelsPerSecond + 44.0
+        let contentWidth = TimelineLayout.leftPadding + CGFloat(derived.timelineDurationSeconds) * pixelsPerSecond + 44.0
         let width = max(viewportSize.width, contentWidth)
-        let height = max(max(320, viewportSize.height), totalContentHeight)
+        let height = max(max(320, viewportSize.height), derived.totalContentHeight)
         if abs(frame.size.width - width) > 0.5 || abs(frame.size.height - height) > 0.5 {
             setFrameSize(NSSize(width: width, height: height))
         }
@@ -362,20 +758,20 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         let vis = visibleRect
 
         // Dark studio canvas background
-        ctx.setFillColor(NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor)
+        ctx.setFillColor(DesignTokens.Colors.timelineCanvasNS.cgColor)
         ctx.fill(dirtyRect)
 
         // Track lanes
-        for row in rows {
+        for row in derived.rows {
             let laneRect = CGRect(x: dirtyRect.minX, y: row.y, width: dirtyRect.width, height: row.height)
             guard laneRect.intersects(dirtyRect) else { continue }
-            let baseBg: NSColor = row.track.kind == .camera
-                ? NSColor(calibratedWhite: 0.125, alpha: 1.0)
-                : NSColor(calibratedRed: 0.105, green: 0.125, blue: 0.136, alpha: 1.0)
+            let baseBg = row.track.kind == .camera
+                ? DesignTokens.Colors.timelineCameraLaneNS
+                : DesignTokens.Colors.timelineAudioLaneNS
             ctx.setFillColor(baseBg.cgColor)
             ctx.fill(laneRect)
 
-            ctx.setStrokeColor(NSColor(calibratedWhite: 0.17, alpha: 0.85).cgColor)
+            ctx.setStrokeColor(DesignTokens.Colors.timelineLaneSeparatorNS.cgColor)
             ctx.setLineWidth(1.0)
             ctx.move(to: CGPoint(x: dirtyRect.minX, y: row.y + row.height + 0.5))
             ctx.addLine(to: CGPoint(x: dirtyRect.maxX, y: row.y + row.height + 0.5))
@@ -383,21 +779,18 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         }
 
         // Video / Audio divider band
-        if let divY = dividerY {
+        if let divY = derived.dividerY {
             let divBand = CGRect(x: dirtyRect.minX, y: divY - 3, width: dirtyRect.width, height: 6)
-            ctx.setFillColor(NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor)
+            ctx.setFillColor(DesignTokens.Colors.timelineDividerBandNS.cgColor)
             ctx.fill(divBand)
-            ctx.setStrokeColor(NSColor(calibratedWhite: 0.25, alpha: 1.0).cgColor)
+            ctx.setStrokeColor(DesignTokens.Colors.timelineDividerLineNS.cgColor)
             ctx.setLineWidth(1.0)
             ctx.move(to: CGPoint(x: dirtyRect.minX, y: divY))
             ctx.addLine(to: CGPoint(x: dirtyRect.maxX, y: divY))
             ctx.strokePath()
         }
 
-        var rowByTrack: [UInt32: TimelineTrackRow] = [:]
-        for r in rows { rowByTrack[r.id] = r }
-
-        let useCpuWaveformFallback = (metalRenderer == nil)
+        let rowByTrack = derived.rowByTrack
         for clip in snapshot.clips {
             guard let row = rowByTrack[clip.trackId] else { continue }
             let rect = rectForClip(clip, row: row)
@@ -408,7 +801,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
                 row: row,
                 rect: rect,
                 dirtyRect: dirtyRect,
-                drawCpuWaveform: useCpuWaveformFallback
+                drawCpuWaveform: usesCpuWaveformFallback
             )
         }
 
@@ -419,10 +812,10 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
     private func drawStickyRulerAndGroups(ctx: CGContext, visibleRect vis: NSRect) {
         let rulerTop = vis.minY
         let rulerRect = CGRect(x: vis.minX, y: rulerTop, width: vis.width, height: TimelineLayout.rulerHeight)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.145, alpha: 0.98).cgColor)
+        ctx.setFillColor(DesignTokens.Colors.timelineRulerNS.cgColor)
         ctx.fill(rulerRect)
 
-        ctx.setStrokeColor(NSColor(calibratedWhite: 0.24, alpha: 1.0).cgColor)
+        ctx.setStrokeColor(DesignTokens.Colors.timelineRulerBorderNS.cgColor)
         ctx.setLineWidth(1.0)
         ctx.move(to: CGPoint(x: vis.minX, y: rulerTop + TimelineLayout.rulerHeight - 0.5))
         ctx.addLine(to: CGPoint(x: vis.maxX, y: rulerTop + TimelineLayout.rulerHeight - 0.5))
@@ -434,16 +827,13 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
             let w = max(28, CGFloat(island.durationSeconds) * pixelsPerSecond)
             let band = CGRect(x: x, y: rulerTop + TimelineLayout.rulerHeight - 13, width: w, height: 12)
             if band.intersects(rulerRect) {
-                let grpColor = TimelineLayout.islandNSColor(islandId: island.id)
+                let grpColor = DesignTokens.Colors.islandNSColor(islandId: island.id)
                 ctx.setFillColor(grpColor.withAlphaComponent(0.28).cgColor)
                 ctx.fill(band)
                 ctx.setFillColor(grpColor.withAlphaComponent(0.95).cgColor)
                 ctx.fill(CGRect(x: x, y: band.minY, width: w, height: 2))
 
-                let islandAttrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: 9.0, weight: .semibold),
-                    .foregroundColor: grpColor.blended(withFraction: 0.45, of: .white) ?? grpColor,
-                ]
+                let islandAttrs = Self.islandPaletteAttrs[Int(island.id) % Self.islandPaletteAttrs.count]
                 (island.name as NSString).draw(
                     in: CGRect(x: x + 4, y: band.minY + 1, width: max(0, w - 8), height: 11),
                     withAttributes: islandAttrs
@@ -458,12 +848,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         let startSec = max(0.0, floor(Double(vis.minX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) / step) * step)
         let endSec = Double(vis.maxX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) + step
 
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium),
-            .foregroundColor: NSColor(calibratedWhite: 0.68, alpha: 1.0),
-        ]
-
-        ctx.setStrokeColor(NSColor(calibratedWhite: 0.34, alpha: 1.0).cgColor)
+        ctx.setStrokeColor(DesignTokens.Colors.timelineRulerTickNS.cgColor)
         ctx.setLineWidth(1.0)
 
         var t = startSec
@@ -474,7 +859,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
             ctx.strokePath()
 
             let label = formatRulerTime(t) as NSString
-            label.draw(at: CGPoint(x: x + 4, y: rulerTop + 2), withAttributes: attrs)
+            label.draw(at: CGPoint(x: x + 4, y: rulerTop + 2), withAttributes: Self.rulerLabelAttrs)
             t += step
         }
     }
@@ -490,13 +875,13 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         let isSelected = (selectedClipId == clip.id)
         let isOffline = offlineClipIds.contains(clip.id)
 
-        let bodyColor = TimelineLayout.clipBodyNSColor(for: clip, kind: row.track.kind)
-        let statusStripe = TimelineLayout.statusStripeNSColor(for: clip)
+        let bodyColor = DesignTokens.Colors.clipBodyNSColor(for: clip, kind: row.track.kind)
+        let statusStripe = DesignTokens.Colors.statusNSColor(for: clip, isOffline: isOffline)
 
         let bodyAlpha: CGFloat = isSelected ? 0.52 : (clip.status == .unmatched ? 0.24 : 0.36)
         let borderAlpha: CGFloat = isSelected ? 1.0 : 0.80
 
-        let path = CGPath(roundedRect: rect, cornerWidth: 4.0, cornerHeight: 4.0, transform: nil)
+        let path = CGPath(roundedRect: rect, cornerWidth: DesignTokens.Radius.clip, cornerHeight: DesignTokens.Radius.clip, transform: nil)
         ctx.saveGState()
         ctx.addPath(path)
         ctx.clip()
@@ -511,7 +896,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         ctx.setFillColor(NSColor(calibratedWhite: 0.05, alpha: 0.44).cgColor)
         ctx.fill(titleStrip)
 
-        // Top 2.5 pt status stripe (Green locked / Orange drift / Yellow low-conf / Red unmatched)
+        // Top 2.5 pt status stripe (Green locked / Orange drift / Yellow low-conf / Red offline or unmatched)
         let stripeRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 2.5)
         ctx.setFillColor(statusStripe.withAlphaComponent(0.95).cgColor)
         ctx.fill(stripeRect)
@@ -529,11 +914,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         }
 
         if rect.width >= 26 {
-            let fontSize: CGFloat = row.height >= 48 ? 10.0 : 9.0
-            let titleAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.95),
-            ]
+            let titleAttrs = row.height >= 48 ? Self.clipTitleLargeAttrs : Self.clipTitleSmallAttrs
             var label = clip.name
             if isOffline {
                 label = "⚠ OFFLINE • " + label
@@ -572,9 +953,9 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
         dirtyRect: NSRect,
         color: NSColor
     ) {
-        let samplesPerPixel = Double(mipmaps.sampleRate) / Double(max(pixelsPerSecond, 0.002))
-        let level = mipmaps.levels.last(where: { Double($0.samplesPerBucket) <= samplesPerPixel })
-            ?? mipmaps.levels[0]
+        guard let level = TimelineLayout.selectMipmapLevel(in: mipmaps, pixelsPerSecond: Double(pixelsPerSecond)) else {
+            return
+        }
         let bucketCount = min(level.mins.count, level.maxs.count)
         guard bucketCount > 0 else { return }
 
@@ -613,8 +994,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
     }
 
     private func hitTestClip(at pt: NSPoint) -> FfiClip? {
-        var rowByTrack: [UInt32: TimelineTrackRow] = [:]
-        for r in rows { rowByTrack[r.id] = r }
+        let rowByTrack = derived.rowByTrack
         for clip in snapshot.clips.reversed() {
             guard let row = rowByTrack[clip.trackId] else { continue }
             if rectForClip(clip, row: row).contains(pt) {

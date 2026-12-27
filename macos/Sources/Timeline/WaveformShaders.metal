@@ -5,6 +5,7 @@ struct ViewportUniforms {
     float2 viewportSize; // width, height in points
 };
 
+// Explicit 48-byte layout matching `MetalWaveformBarInstance` in Swift.
 struct WaveformBarInstance {
     float x;          // center X in points
     float width;      // bar width in points (typically 1.0 - 1.5)
@@ -12,7 +13,9 @@ struct WaveformBarInstance {
     float halfHeight; // half lane height in points
     float minVal;     // peak min in [-1, 1]
     float maxVal;     // peak max in [-1, 1]
-    float4 color;     // RGBA
+    float _pad0;      // explicit alignment padding before float4 (offset 24)
+    float _pad1;      // explicit alignment padding before float4 (offset 28)
+    float4 color;     // RGBA (16-byte aligned at offset 32)
 };
 
 struct VertexOut {
@@ -20,7 +23,7 @@ struct VertexOut {
     float4 color;
 };
 
-// 6-vertex unit quad covering [0..1] x [0..1]
+// 6-vertex unit quad covering [-0.5..0.5] x [0..1]
 constant float2 kUnitQuad[6] = {
     float2(-0.5, 0.0),
     float2( 0.5, 0.0),
