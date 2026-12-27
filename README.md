@@ -166,7 +166,7 @@ python3 -m unittest scripts/test_resolve_bridge.py -v
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 brew install xcodegen
 ./macos/scripts/build_rust_xcframework.sh
-./macos/scripts/package_dmg.sh 0.6.0
+./macos/scripts/package_dmg.sh 0.9.0
 
 # 3. Headless CLI multicam sync (optional)
 cargo run --release -p sync-cli -- sync \
