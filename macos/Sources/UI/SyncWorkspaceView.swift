@@ -17,6 +17,14 @@ struct SyncWorkspaceView: View {
                 statusBannerBar(banner)
             }
 
+            if vm.derived.hasCompletedSync
+                && !vm.progress.isSyncing
+                && !vm.snapshot.clips.isEmpty
+                && (!vm.snapshot.islands.isEmpty || vm.derived.issueCount > 0)
+            {
+                syncGroupJumpBar
+            }
+
             if vm.snapshot.clips.isEmpty && !vm.progress.isImporting {
                 EmptyTimelineDropView(vm: vm)
             } else {
@@ -71,7 +79,7 @@ struct SyncWorkspaceView: View {
         }
         .inspector(isPresented: $vm.showInspector) {
             ClipInspectorView(vm: vm)
-                .inspectorColumnWidth(min: 240, ideal: 270, max: 340)
+                .inspectorColumnWidth(min: 250, ideal: 280, max: 350)
         }
         .task {
             await vm.performDeferredStartupTasks()
@@ -82,8 +90,8 @@ struct SyncWorkspaceView: View {
         .overlay {
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.panel)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
-                    .background(Color.accentColor.opacity(0.08))
+                    .strokeBorder(DesignTokens.Colors.syncAccent, style: StrokeStyle(lineWidth: 2.5, dash: [8, 5]))
+                    .background(DesignTokens.Colors.syncAccent.opacity(0.10))
                     .padding(DesignTokens.Space.sm)
                     .allowsHitTesting(false)
             }
@@ -93,7 +101,105 @@ struct SyncWorkspaceView: View {
         }
     }
 
-    // MARK: - Native macOS Unified Toolbar (Strict 3-Button Core Workflow)
+    // MARK: - Post-Sync Group & Issue Jump Pill Bar
+
+    private var syncGroupJumpBar: some View {
+        HStack(spacing: DesignTokens.Space.sm) {
+            if !vm.snapshot.islands.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 7) {
+                        ForEach(vm.snapshot.islands, id: \.id) { island in
+                            let tint = DesignTokens.Colors.islandSwiftUIColor(islandId: island.id)
+                            Button {
+                                vm.jumpToIsland(island)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(tint)
+                                        .frame(width: 6, height: 6)
+                                    Text(island.name)
+                                        .font(DesignTokens.Typography.caption.weight(.semibold))
+                                        .foregroundStyle(tint)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(tint.opacity(0.14), in: Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(tint.opacity(0.38), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help("Jump to \(island.name) (\(FrameRateFormatting.formatTimecode(seconds: island.startSeconds, fps: vm.snapshot.timelineFps)))")
+                            .accessibilityLabel("Jump to \(island.name)")
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+
+            Spacer(minLength: DesignTokens.Space.sm)
+
+            if vm.derived.issueCount > 0 {
+                Button {
+                    vm.jumpToNextIssue()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(issuePillTitle)
+                            .font(DesignTokens.Typography.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(DesignTokens.Colors.warningOrange)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(DesignTokens.Colors.warningOrange.opacity(0.15), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(DesignTokens.Colors.warningOrange.opacity(0.42), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Jump to next clip needing attention and open Clip Inspector")
+                .accessibilityLabel(issuePillTitle)
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("All \(vm.derived.syncedClipsCount) clips locked")
+                        .font(DesignTokens.Typography.caption.weight(.semibold))
+                }
+                .foregroundStyle(DesignTokens.Colors.syncedGreen)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(DesignTokens.Colors.syncedGreen.opacity(0.14), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(DesignTokens.Colors.syncedGreen.opacity(0.35), lineWidth: 1)
+                )
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.md)
+        .padding(.vertical, 6)
+        .background(DesignTokens.Colors.studioHeaderSurface)
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private var issuePillTitle: String {
+        let driftCount = vm.derived.driftedClips.count
+        let total = vm.derived.issueCount
+        if driftCount > 0 && driftCount == total {
+            return driftCount == 1 ? "1 Drift" : "\(driftCount) Drifts"
+        }
+        if driftCount > 0 {
+            return "\(driftCount) Drift • \(total) Issues"
+        }
+        return total == 1 ? "1 Issue" : "\(total) Issues"
+    }
+
+    // MARK: - Native macOS Unified Toolbar (Pro Studio Glass: Icon + Text with Proper Spacing)
 
     @ToolbarContentBuilder
     private var workspaceToolbarContent: some ToolbarContent {
@@ -102,22 +208,23 @@ struct SyncWorkspaceView: View {
                 Button {
                     TimelinePanels.closeProject(vm: vm)
                 } label: {
-                    Label("Close Timeline", systemImage: "xmark.circle")
+                    Image(systemName: "xmark.circle")
                 }
                 .help("Close Timeline (⌘W)")
                 .accessibilityLabel("Close Timeline")
             }
         }
 
-        // Center: The 3 Core Actions — Import -> Synchronize (+ Settings) -> Export
+        // Center: The 3 Core Actions — Import -> Synchronize (+ Settings) -> Export...
         ToolbarItem(placement: .principal) {
-            HStack(spacing: DesignTokens.Space.sm) {
+            HStack(spacing: 10) {
                 Button {
                     TimelinePanels.openTimeline(vm: vm)
                 } label: {
-                    Label("Import", systemImage: "square.and.arrow.down")
+                    toolbarButtonLabel("Import", systemImage: "square.and.arrow.down")
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.regular)
                 .disabled(vm.progress.isSyncing || vm.progress.isImporting)
                 .help("Import .otio, .fcpxml, .fcpxmld, .xml, or .aaf timeline (⌘I)")
                 .accessibilityLabel("Import Timeline")
@@ -126,9 +233,10 @@ struct SyncWorkspaceView: View {
                     Button {
                         vm.cancelSync()
                     } label: {
-                        Label("Stop", systemImage: "stop.fill")
+                        toolbarButtonLabel("Stop", systemImage: "stop.fill", weight: .semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
                     .tint(.red)
                     .help("Stop Synchronization")
                     .accessibilityLabel("Stop Synchronization")
@@ -136,9 +244,11 @@ struct SyncWorkspaceView: View {
                     Button {
                         vm.runSync()
                     } label: {
-                        Label("Synchronize", systemImage: "waveform.badge.magnifyingglass")
+                        toolbarButtonLabel("Synchronize", systemImage: "sparkles", weight: .semibold)
                     }
                     .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .tint(DesignTokens.Colors.syncAccent)
                     .disabled(vm.snapshot.clips.isEmpty || vm.progress.isImporting)
                     .help("Synchronize all camera and audio tracks")
                     .accessibilityLabel("Synchronize Timeline")
@@ -149,8 +259,10 @@ struct SyncWorkspaceView: View {
                         vm.resetSync()
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
+                            .padding(.horizontal, 2)
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.regular)
                     .help("Reset Sync back to pre-sync state")
                     .accessibilityLabel("Reset Sync")
                 }
@@ -158,9 +270,10 @@ struct SyncWorkspaceView: View {
                 Button {
                     vm.showSettingsPopover.toggle()
                 } label: {
-                    Image(systemName: "gearshape")
+                    toolbarButtonLabel("Settings", systemImage: "gearshape")
                 }
                 .buttonStyle(.bordered)
+                .controlSize(.regular)
                 .disabled(vm.progress.isSyncing)
                 .help("Sync & Cleanup Settings")
                 .accessibilityLabel("Synchronization Settings")
@@ -168,77 +281,130 @@ struct SyncWorkspaceView: View {
                     SyncSettingsView(vm: vm, exportConfig: vm.exportConfig, isSettingsWindow: false)
                 }
 
+                let exportReady = vm.derived.hasCompletedSync && !vm.progress.isSyncing && !vm.snapshot.clips.isEmpty
+                if exportReady {
+                    Button {
+                        vm.showExportSheet = true
+                    } label: {
+                        toolbarButtonLabel("Export...", systemImage: "square.and.arrow.up", weight: .semibold)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.regular)
+                    .tint(DesignTokens.Colors.exportReadyAccent)
+                    .disabled(vm.progress.isExporting)
+                    .help("Export Synced Timeline (⌘E)")
+                    .accessibilityLabel("Export Synced Timeline")
+                } else {
+                    Button {
+                        vm.showExportSheet = true
+                    } label: {
+                        toolbarButtonLabel("Export...", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
+                    .disabled(vm.snapshot.clips.isEmpty || vm.progress.isSyncing || vm.progress.isExporting)
+                    .help("Export Synced Timeline (⌘E)")
+                    .accessibilityLabel("Export Synced Timeline")
+                }
+            }
+            .padding(.horizontal, 4)
+        }
+
+        // Trailing: Spaced Read-Only Navigation (Zoom, Fit, Track Height menu, Inspector)
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Button {
+                        vm.zoomOut()
+                    } label: {
+                        Image(systemName: "minus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(vm.snapshot.clips.isEmpty)
+                    .help("Zoom Out (⌘-)")
+                    .accessibilityLabel("Zoom Out")
+
+                    Slider(value: $vm.normalizedZoom, in: 0.0...1.0)
+                        .frame(width: 70)
+                        .controlSize(.mini)
+                        .disabled(vm.snapshot.clips.isEmpty)
+                        .accessibilityLabel("Timeline Zoom")
+
+                    Button {
+                        vm.zoomIn()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                            .frame(width: 18, height: 18)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(vm.snapshot.clips.isEmpty)
+                    .help("Zoom In (⌘=)")
+                    .accessibilityLabel("Zoom In")
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(.quaternary.opacity(0.45), in: Capsule())
+
                 Button {
-                    vm.showExportSheet = true
+                    vm.zoomToFitTimeline()
                 } label: {
-                    Label("Export...", systemImage: "square.and.arrow.up")
+                    toolbarButtonLabel("Fit", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
                 .buttonStyle(.bordered)
-                .disabled(vm.snapshot.clips.isEmpty || vm.progress.isSyncing || vm.progress.isExporting)
-                .help("Export Synced Timeline (⌘E)")
-                .accessibilityLabel("Export Synced Timeline")
-            }
-        }
-
-        // Trailing: Compact Read-Only Navigation (Zoom, Fit, Track Height, Clip Inspector)
-        ToolbarItemGroup(placement: .primaryAction) {
-            HStack(spacing: 4) {
-                Button {
-                    vm.zoomOut()
-                } label: {
-                    Image(systemName: "minus.magnifyingglass")
-                }
-                .buttonStyle(.borderless)
+                .controlSize(.regular)
                 .disabled(vm.snapshot.clips.isEmpty)
-                .help("Zoom Out (⌘-)")
-                .accessibilityLabel("Zoom Out")
+                .help("Fit Timeline to Window (Shift+Z)")
+                .accessibilityLabel("Fit Timeline to Window")
 
-                Slider(value: $vm.normalizedZoom, in: 0.0...1.0)
-                    .frame(width: 72)
-                    .controlSize(.mini)
-                    .disabled(vm.snapshot.clips.isEmpty)
-                    .accessibilityLabel("Timeline Zoom")
-
-                Button {
-                    vm.zoomIn()
-                } label: {
-                    Image(systemName: "plus.magnifyingglass")
-                }
-                .buttonStyle(.borderless)
-                .disabled(vm.snapshot.clips.isEmpty)
-                .help("Zoom In (⌘=)")
-                .accessibilityLabel("Zoom In")
-            }
-
-            Button("Fit") {
-                vm.zoomToFitTimeline()
-            }
-            .disabled(vm.snapshot.clips.isEmpty)
-            .help("Fit Timeline to Window (Shift+Z)")
-            .accessibilityLabel("Fit Timeline to Window")
-
-            Menu {
-                ForEach(TrackHeightPreset.allCases, id: \.rawValue) { preset in
-                    Button(preset.rawValue) {
-                        vm.applyHeightPreset(preset)
+                Menu {
+                    ForEach(TrackHeightPreset.allCases, id: \.rawValue) { preset in
+                        Button(preset.rawValue) {
+                            vm.applyHeightPreset(preset)
+                        }
                     }
+                } label: {
+                    Image(systemName: "rectangle.expand.vertical")
                 }
-            } label: {
-                Label("Track Height", systemImage: "rectangle.expand.vertical")
-            }
-            .disabled(vm.snapshot.clips.isEmpty)
-            .help("Track Height")
-            .accessibilityLabel("Track Height")
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(vm.snapshot.clips.isEmpty)
+                .help("Track Height")
+                .accessibilityLabel("Track Height")
 
-            Button {
-                vm.showInspector.toggle()
-            } label: {
-                Label("Clip Inspector", systemImage: "sidebar.right")
+                Button {
+                    vm.showInspector.toggle()
+                } label: {
+                    toolbarButtonLabel(
+                        "Inspector",
+                        systemImage: "sidebar.right",
+                        weight: vm.showInspector ? .semibold : .medium
+                    )
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .tint(vm.showInspector ? DesignTokens.Colors.syncAccent : nil)
+                .disabled(vm.snapshot.clips.isEmpty)
+                .help("Toggle Clip Inspector (⌥⌘I)")
+                .accessibilityLabel("Toggle Clip Inspector")
             }
-            .disabled(vm.snapshot.clips.isEmpty)
-            .help("Toggle Clip Inspector (⌥⌘I)")
-            .accessibilityLabel("Toggle Clip Inspector")
         }
+    }
+
+    private func toolbarButtonLabel(
+        _ title: String,
+        systemImage: String,
+        weight: Font.Weight = .medium
+    ) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: weight))
+            Text(title)
+                .font(.system(size: 12.5, weight: weight))
+        }
+        .padding(.horizontal, 4)
     }
 
     // MARK: - Dismissible Status Banner
@@ -271,7 +437,7 @@ struct SyncWorkspaceView: View {
         }
         .padding(.horizontal, DesignTokens.Space.md)
         .padding(.vertical, 6)
-        .background(Color.accentColor.opacity(0.14))
+        .background(DesignTokens.Colors.syncAccent.opacity(0.14))
         .overlay(alignment: .bottom) {
             Divider()
         }

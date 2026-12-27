@@ -405,6 +405,30 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    /// Smoothly scrolls the timeline to the start of a Sync Group (Island).
+    public func jumpToIsland(_ island: FfiSyncIsland) {
+        scrollToRequest = (id: UUID(), seconds: max(0.0, island.startSeconds))
+    }
+
+    /// Cycles to the next clip in `derived.issueClips` (drift, low confidence, offline, unmatched),
+    /// scrolling directly to it and opening the Clip Inspector.
+    public func jumpToNextIssue() {
+        let issues = derived.issueClips
+        guard !issues.isEmpty else { return }
+        if let cur = selectedClipId,
+           let idx = issues.firstIndex(where: { $0.id == cur })
+        {
+            let next = issues[(idx + 1) % issues.count]
+            jumpToClip(next, openInspector: true)
+        } else {
+            jumpToClip(issues[0], openInspector: true)
+        }
+    }
+
+    public func trackKind(for clip: FfiClip) -> FfiTrackKind {
+        snapshot.tracks.first(where: { $0.id == clip.trackId })?.kind ?? .externalAudio
+    }
+
     public func revealClipInFinder(_ clip: FfiClip) {
         let url = URL(fileURLWithPath: clip.media.path)
         if FileManager.default.fileExists(atPath: url.path) {

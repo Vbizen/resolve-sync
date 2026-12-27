@@ -127,7 +127,7 @@ public final class MetalWaveformRenderer {
             let bucketCount = min(level.mins.count, level.maxs.count)
             guard bucketCount > 0 else { continue }
 
-            let headerInset: Double = row.height >= 48 ? 19.0 : 14.0
+            let headerInset: Double = row.height >= 48 ? 21.0 : 15.0
             let waveHeight = max(6.0, Double(row.height) - headerInset - 5.0)
             let laneTop = rowTop + headerInset - visibleMinY
             let midY = Float(laneTop + waveHeight * 0.5)

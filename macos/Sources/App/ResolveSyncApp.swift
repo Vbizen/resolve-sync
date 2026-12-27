@@ -9,7 +9,7 @@ struct ResolveSyncApp: App {
     var body: some Scene {
         WindowGroup {
             SyncWorkspaceView(vm: vm, updater: updater)
-                .frame(minWidth: 760, minHeight: 520)
+                .frame(minWidth: 820, minHeight: 540)
                 .preferredColorScheme(vm.appearance.colorScheme)
                 .onOpenURL { url in
                     vm.handleOpenedURL(url)
@@ -17,7 +17,7 @@ struct ResolveSyncApp: App {
         }
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
-        .defaultSize(width: 1220, height: 760)
+        .defaultSize(width: 1280, height: 780)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates...") {

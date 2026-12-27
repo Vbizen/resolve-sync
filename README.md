@@ -14,7 +14,7 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.8.1)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.9.0)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-highlights">Highlights</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -88,7 +88,7 @@ Confirm the pre-filled output path (`<Timeline>_synced.<ext>`), pick **DaVinci R
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
-1. Download **`ResolveSync-0.8.1-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download **`ResolveSync-0.9.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
    ```bash

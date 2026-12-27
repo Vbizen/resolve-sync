@@ -695,6 +695,11 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         .paragraphStyle: truncatingParagraph,
     ]
 
+    private static let driftBadgeAttrs: [NSAttributedString.Key: Any] = [
+        .font: DesignTokens.Typography.canvasDriftBadgeFont,
+        .foregroundColor: NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.34, alpha: 1.0),
+    ]
+
     private static let islandPaletteAttrs: [[NSAttributedString.Key: Any]] = (0..<8).map { idx in
         let grpColor = DesignTokens.Colors.islandNSColor(islandId: UInt32(idx))
         let fg = grpColor.blended(withFraction: 0.45, of: .white) ?? grpColor
@@ -878,8 +883,8 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         let bodyColor = DesignTokens.Colors.clipBodyNSColor(for: clip, kind: row.track.kind)
         let statusStripe = DesignTokens.Colors.statusNSColor(for: clip, isOffline: isOffline)
 
-        let bodyAlpha: CGFloat = isSelected ? 0.52 : (clip.status == .unmatched ? 0.24 : 0.36)
-        let borderAlpha: CGFloat = isSelected ? 1.0 : 0.80
+        let bodyAlpha: CGFloat = isSelected ? 0.50 : (clip.status == .unmatched ? 0.24 : 0.34)
+        let borderAlpha: CGFloat = isSelected ? 1.0 : 0.78
 
         let path = CGPath(roundedRect: rect, cornerWidth: DesignTokens.Radius.clip, cornerHeight: DesignTokens.Radius.clip, transform: nil)
         ctx.saveGState()
@@ -891,15 +896,19 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         ctx.fill(rect)
 
         // Subtle dark header strip for crisp readability
-        let titleBarH: CGFloat = row.height >= 48 ? 17 : 13
+        let titleBarH: CGFloat = row.height >= 48 ? 19 : 14
         let titleStrip = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: titleBarH)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.05, alpha: 0.44).cgColor)
+        ctx.setFillColor(NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.08, alpha: 0.50).cgColor)
         ctx.fill(titleStrip)
 
         // Top 2.5 pt status stripe (Green locked / Orange drift / Yellow low-conf / Red offline or unmatched)
         let stripeRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 2.5)
-        ctx.setFillColor(statusStripe.withAlphaComponent(0.95).cgColor)
+        ctx.setFillColor(statusStripe.withAlphaComponent(0.96).cgColor)
         ctx.fill(stripeRect)
+
+        // Subtle top glass inner sheen line below status stripe
+        ctx.setFillColor(NSColor.white.withAlphaComponent(0.11).cgColor)
+        ctx.fill(CGRect(x: rect.minX, y: rect.minY + 2.5, width: rect.width, height: 0.75))
 
         if drawCpuWaveform, let mm = mipmaps[clip.id], !mm.levels.isEmpty {
             drawWaveformCpu(
@@ -909,7 +918,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
                 clipRect: rect,
                 titleBarHeight: titleBarH,
                 dirtyRect: dirtyRect,
-                color: bodyColor.blended(withFraction: 0.45, of: .white) ?? bodyColor
+                color: bodyColor.blended(withFraction: 0.52, of: .white) ?? bodyColor
             )
         }
 
@@ -921,14 +930,39 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             } else if clip.media.isVfr {
                 label = "VFR • " + label
             }
-            if let dw = clip.driftWarning {
+
+            // Right-aligned amber drift pill badge when clip is wide enough
+            var reservedRight: CGFloat = 6
+            if let dw = clip.driftWarning, rect.width >= 104, row.height >= 44 {
+                let badgeText = String(format: "⚠ %+.0f ppm", dw.ppm) as NSString
+                let textSize = badgeText.size(withAttributes: Self.driftBadgeAttrs)
+                let pillW = ceil(textSize.width) + 10
+                let pillH: CGFloat = 13
+                let pillX = rect.maxX - pillW - 5
+                let pillY = rect.minY + 4
+                let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+                let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
+                ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.62, blue: 0.18, alpha: 0.22).cgColor)
+                ctx.addPath(pillPath)
+                ctx.fillPath()
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.98, green: 0.62, blue: 0.18, alpha: 0.55).cgColor)
+                ctx.setLineWidth(0.75)
+                ctx.addPath(pillPath)
+                ctx.strokePath()
+                badgeText.draw(
+                    at: CGPoint(x: pillX + 5, y: pillY + 0.5),
+                    withAttributes: Self.driftBadgeAttrs
+                )
+                reservedRight = pillW + 10
+            } else if let dw = clip.driftWarning {
                 label += String(format: "  ⚡ %+.1f ppm", dw.ppm)
             }
+
             let textRect = CGRect(
-                x: rect.minX + 5,
-                y: rect.minY + 2.5,
-                width: max(0, rect.width - 10),
-                height: titleBarH - 2
+                x: rect.minX + 6,
+                y: rect.minY + 3.5,
+                width: max(0, rect.width - 6 - reservedRight),
+                height: titleBarH - 3
             )
             (label as NSString).draw(in: textRect, withAttributes: titleAttrs)
         }
@@ -940,7 +974,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             ? NSColor.white
             : bodyColor.withAlphaComponent(borderAlpha)
         ctx.setStrokeColor(strokeColor.cgColor)
-        ctx.setLineWidth(isSelected ? 1.8 : 0.9)
+        ctx.setLineWidth(isSelected ? 1.8 : 1.0)
         ctx.strokePath()
     }
 

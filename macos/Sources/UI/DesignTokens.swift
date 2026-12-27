@@ -57,7 +57,7 @@ public enum DesignTokens {
     }
 
     public enum Radius {
-        public static let clip: CGFloat = 4
+        public static let clip: CGFloat = 6
         public static let badge: CGFloat = 5
         public static let card: CGFloat = 8
         public static let panel: CGFloat = 12
@@ -78,8 +78,9 @@ public enum DesignTokens {
         // AppKit timeline canvas & track header fonts
         @MainActor public static let canvasRulerFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
         @MainActor public static let canvasIslandFont = NSFont.systemFont(ofSize: 9.0, weight: .semibold)
-        @MainActor public static let canvasClipTitleLarge = NSFont.systemFont(ofSize: 10.0, weight: .medium)
-        @MainActor public static let canvasClipTitleSmall = NSFont.systemFont(ofSize: 9.0, weight: .medium)
+        @MainActor public static let canvasClipTitleLarge = NSFont.systemFont(ofSize: 10.5, weight: .medium)
+        @MainActor public static let canvasClipTitleSmall = NSFont.systemFont(ofSize: 9.5, weight: .medium)
+        @MainActor public static let canvasDriftBadgeFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .semibold)
         @MainActor public static let trackHeaderSectionFont = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
         @MainActor public static let trackHeaderBadgeFont = NSFont.monospacedSystemFont(ofSize: 10.0, weight: .bold)
         @MainActor public static let trackHeaderTitleFont = NSFont.systemFont(ofSize: 11.5, weight: .medium)
@@ -87,27 +88,30 @@ public enum DesignTokens {
     }
 
     public enum Colors {
-        // MARK: - Studio Dark Timeline Surfaces (AppKit / Metal)
+        // MARK: - Pro Studio Blue-Slate Surfaces (AppKit / Metal)
 
-        @MainActor public static let timelineCanvasNS = NSColor(calibratedWhite: 0.095, alpha: 1.0)
-        @MainActor public static let timelineCameraLaneNS = NSColor(calibratedWhite: 0.125, alpha: 1.0)
-        @MainActor public static let timelineAudioLaneNS = NSColor(calibratedRed: 0.105, green: 0.125, blue: 0.136, alpha: 1.0)
-        @MainActor public static let timelineRulerNS = NSColor(calibratedWhite: 0.145, alpha: 0.98)
-        @MainActor public static let timelineHeaderBgNS = NSColor(calibratedWhite: 0.115, alpha: 1.0)
-        @MainActor public static let timelineHeaderRowNS = NSColor(calibratedWhite: 0.125, alpha: 1.0)
-        @MainActor public static let timelineDividerBandNS = NSColor(calibratedWhite: 0.06, alpha: 1.0)
-        @MainActor public static let timelineDividerLineNS = NSColor(calibratedWhite: 0.25, alpha: 1.0)
-        @MainActor public static let timelineLaneSeparatorNS = NSColor(calibratedWhite: 0.17, alpha: 0.85)
-        @MainActor public static let timelineRulerBorderNS = NSColor(calibratedWhite: 0.24, alpha: 1.0)
-        @MainActor public static let timelineRulerTickNS = NSColor(calibratedWhite: 0.34, alpha: 1.0)
-        @MainActor public static let timelineRulerLabelNS = NSColor(calibratedWhite: 0.68, alpha: 1.0)
+        @MainActor public static let timelineCanvasNS = NSColor(calibratedRed: 0.071, green: 0.082, blue: 0.106, alpha: 1.0)
+        @MainActor public static let timelineCameraLaneNS = NSColor(calibratedRed: 0.086, green: 0.102, blue: 0.133, alpha: 1.0)
+        @MainActor public static let timelineAudioLaneNS = NSColor(calibratedRed: 0.075, green: 0.094, blue: 0.125, alpha: 1.0)
+        @MainActor public static let timelineRulerNS = NSColor(calibratedRed: 0.098, green: 0.114, blue: 0.149, alpha: 0.98)
+        @MainActor public static let timelineHeaderBgNS = NSColor(calibratedRed: 0.082, green: 0.098, blue: 0.129, alpha: 1.0)
+        @MainActor public static let timelineHeaderRowNS = NSColor(calibratedRed: 0.090, green: 0.106, blue: 0.141, alpha: 1.0)
+        @MainActor public static let timelineDividerBandNS = NSColor(calibratedRed: 0.043, green: 0.051, blue: 0.071, alpha: 1.0)
+        @MainActor public static let timelineDividerLineNS = NSColor(calibratedRed: 0.176, green: 0.208, blue: 0.271, alpha: 1.0)
+        @MainActor public static let timelineLaneSeparatorNS = NSColor(calibratedRed: 0.137, green: 0.161, blue: 0.212, alpha: 0.85)
+        @MainActor public static let timelineRulerBorderNS = NSColor(calibratedRed: 0.161, green: 0.188, blue: 0.243, alpha: 1.0)
+        @MainActor public static let timelineRulerTickNS = NSColor(calibratedRed: 0.239, green: 0.275, blue: 0.349, alpha: 1.0)
+        @MainActor public static let timelineRulerLabelNS = NSColor(calibratedRed: 0.561, green: 0.612, blue: 0.702, alpha: 1.0)
 
-        public static let timelineCanvasSwiftUI = Color(white: 0.095)
+        public static let timelineCanvasSwiftUI = Color(red: 0.071, green: 0.082, blue: 0.106)
+        public static let studioHeaderSurface = Color(red: 0.094, green: 0.110, blue: 0.145)
+        public static let syncAccent = Color(red: 0.16, green: 0.52, blue: 0.98)
+        public static let exportReadyAccent = Color(red: 0.16, green: 0.72, blue: 0.50)
 
         // MARK: - Track Badges
 
-        @MainActor public static let cameraBadgeNS = NSColor(calibratedRed: 0.24, green: 0.56, blue: 0.88, alpha: 1.0)
-        @MainActor public static let audioBadgeNS = NSColor(calibratedRed: 0.18, green: 0.68, blue: 0.54, alpha: 1.0)
+        @MainActor public static let cameraBadgeNS = NSColor(calibratedRed: 0.20, green: 0.55, blue: 0.94, alpha: 1.0)
+        @MainActor public static let audioBadgeNS = NSColor(calibratedRed: 0.14, green: 0.68, blue: 0.56, alpha: 1.0)
 
         @MainActor public static func trackBadgeNSColor(kind: FfiTrackKind) -> NSColor {
             kind == .camera ? cameraBadgeNS : audioBadgeNS
@@ -115,26 +119,26 @@ public enum DesignTokens {
 
         public static func trackBadgeColor(kind: FfiTrackKind) -> Color {
             kind == .camera
-                ? Color(red: 0.24, green: 0.56, blue: 0.88)
-                : Color(red: 0.18, green: 0.68, blue: 0.54)
+                ? Color(red: 0.20, green: 0.55, blue: 0.94)
+                : Color(red: 0.14, green: 0.68, blue: 0.56)
         }
 
         // MARK: - Sync Group (Island) Palette
 
         private static let syncGroupPalette: [(r: CGFloat, g: CGFloat, b: CGFloat)] = [
-            (0.16, 0.72, 0.84), // Vivid Cyan
-            (0.20, 0.74, 0.52), // Emerald
-            (0.56, 0.44, 0.92), // Electric Violet
-            (0.92, 0.44, 0.36), // Coral
-            (0.28, 0.56, 0.94), // Cobalt Sky
-            (0.86, 0.62, 0.22), // Warm Gold
-            (0.82, 0.36, 0.66), // Magenta Rose
-            (0.46, 0.76, 0.28), // Fresh Lime
+            (0.13, 0.76, 0.88), // Vivid Cyan-Teal
+            (0.18, 0.78, 0.54), // Studio Emerald
+            (0.58, 0.44, 0.96), // Electric Violet
+            (0.95, 0.45, 0.38), // Warm Coral
+            (0.24, 0.58, 0.98), // Sapphire Sky
+            (0.94, 0.68, 0.22), // Amber Gold
+            (0.88, 0.38, 0.70), // Orchid Rose
+            (0.48, 0.80, 0.30), // Spring Lime
         ]
 
-        private static let preSyncCameraRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.30, 0.44, 0.64)
-        private static let preSyncAudioRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.22, 0.48, 0.44)
-        private static let unmatchedBodyRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.68, 0.28, 0.24)
+        private static let preSyncCameraRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.28, 0.46, 0.70)
+        private static let preSyncAudioRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.20, 0.52, 0.48)
+        private static let unmatchedBodyRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.76, 0.28, 0.26)
 
         public static func islandRGB(islandId: UInt32) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
             syncGroupPalette[Int(islandId) % syncGroupPalette.count]
@@ -166,25 +170,25 @@ public enum DesignTokens {
             return NSColor(calibratedRed: c.r, green: c.g, blue: c.b, alpha: 1.0)
         }
 
-        /// Subtle high-contrast waveform color rendered inside each color-coded Sync Group clip bar.
+        /// Luminous high-contrast waveform color rendered inside each color-coded Sync Group clip bar.
         public static func clipWaveformSIMD(for clip: FfiClip, kind: FfiTrackKind) -> SIMD4<Float> {
             let c = clipBodyRGB(for: clip, kind: kind)
-            let r = Float(min(1.0, c.r * 0.55 + 0.45))
-            let g = Float(min(1.0, c.g * 0.55 + 0.45))
-            let b = Float(min(1.0, c.b * 0.55 + 0.45))
-            let alpha: Float = clip.status == .unmatched ? 0.42 : 0.62
+            let r = Float(min(1.0, c.r * 0.48 + 0.52))
+            let g = Float(min(1.0, c.g * 0.48 + 0.52))
+            let b = Float(min(1.0, c.b * 0.48 + 0.52))
+            let alpha: Float = clip.status == .unmatched ? 0.46 : 0.72
             return SIMD4<Float>(r, g, b, alpha)
         }
 
         // MARK: - Unified Semantic Status Colors (Timeline Stripe, Inspector, Sync Log)
 
-        private static let syncedHighRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.24, 0.86, 0.52)
+        private static let syncedHighRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.24, 0.88, 0.54)
         private static let syncedMediumRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.34, 0.68, 0.98)
-        private static let syncedLowRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.98, 0.80, 0.22)
+        private static let syncedLowRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.98, 0.80, 0.24)
         private static let lockedRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.72, 0.44, 0.98)
-        private static let warningDriftRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.98, 0.60, 0.16)
-        private static let errorOfflineRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.96, 0.32, 0.30)
-        private static let pendingRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.55, 0.55, 0.55)
+        private static let warningDriftRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.98, 0.62, 0.18)
+        private static let errorOfflineRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.96, 0.34, 0.32)
+        private static let pendingRGB: (r: CGFloat, g: CGFloat, b: CGFloat) = (0.55, 0.60, 0.68)
 
         public static let syncedGreen = Color(red: syncedHighRGB.r, green: syncedHighRGB.g, blue: syncedHighRGB.b)
         public static let warningOrange = Color(red: warningDriftRGB.r, green: warningDriftRGB.g, blue: warningDriftRGB.b)

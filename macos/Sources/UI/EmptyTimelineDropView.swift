@@ -11,7 +11,7 @@ struct EmptyTimelineDropView: View {
             VStack(spacing: DesignTokens.Space.md) {
                 Image(systemName: "timeline.selection")
                     .font(.system(size: 40, weight: .light))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(DesignTokens.Colors.syncAccent)
                     .accessibilityHidden(true)
 
                 Text("Drop a Timeline to Synchronize")
@@ -40,6 +40,7 @@ struct EmptyTimelineDropView: View {
                             .padding(.horizontal, DesignTokens.Space.xs)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(DesignTokens.Colors.syncAccent)
                     .controlSize(.large)
                     .accessibilityLabel("Import Timeline")
                     .accessibilityHint("Choose a timeline file in OTIO, FCPXML, XML, AAF, or ResolveSync project format")
