@@ -194,7 +194,7 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
         "OTIO_SCHEMA": "Timeline.1",
         "metadata": {
             "ResolveSync": {
-                "version": "0.7.0"
+                "version": "0.8.0"
             }
         },
         "name": project.name,

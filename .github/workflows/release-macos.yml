@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.7.0)"
+        description: "Release version (e.g. 0.8.0)"
         required: true
-        default: "0.7.0"
+        default: "0.8.0"
 
 permissions:
   contents: write
@@ -70,11 +70,12 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }} (Pure Roundtrip Edition)
-            - **Ultra-Clean 3-Button Timeline Roundtrip Workflow (`Import` → `Synchronize` → `Export`)** — Zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open. Supports full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
-            - **5-Layer Pure-Audio Sync Engine (Built for No-Timecode / Wrong-Camera-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), and earlier 60s clock drift detection.
-            - **Smart Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes** — Wrong-clock-safe **Chronological Unsynced Placement**, **Remove Common Gaps**, **Cut Lone Recorder Audio** (`±2s` handles), and two opt-in **Zero-Compound-Clip** drift fixes inside the Export popup: **Auto-Split Long Audio at Silence** (RMS valley scan within `±15s`) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`).
-            - **Read-Only Color-Coded Metal Timeline Map + Sync Log** — Vivid per-Sync-Group clip colors with subtle GPU Metal waveforms inside, clickable **Clip Inspector** (`⌥⌘I`), and a **Sync Log & Issues** popover showing every clip's exact sync method or unmatched reason.
+            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }}
+            - **120 Hz ProMotion Metal Timeline & Synchronized Track Headers** — Triple-buffered Metal GPU waveforms inside a unified AppKit timeline container (`CoordinatedTimelineContainerNSView`) with synchronous Track Header scrolling, zero SwiftUI re-renders per scroll frame, and full track-header scroll wheel support.
+            - **Zero Main-Thread Freezes & Deadlock-Free Large Timelines** — Moved all 4-format exports (including `Auto-Split Long Audio at Silence` & `Auto-Bake Drift-Free WAVs`), `.syncproj` open/save, media relinking, mipmap cache loading, and file size calculation off the main thread; replaced blocking modal dialogs with window-attached macOS sheets; fixed 64 KB pipe deadlocks on huge `.aaf` and Resolve Studio timelines.
+            - **Dramatically Lower Memory on Long Multi-Channel Shoots + 2 GB Cache Cap** — Streaming 30-second multi-channel speech probe in both Rust (WAV/MXF) and AVFoundation drops unused channels immediately, releases the acoustic landmark index right after matching, and caps disk cache automatically at 2 GB with a manual **Clear Cache** control.
+            - **Native macOS Design System, Unified Toolbar & Settings (`⌘,`)** — Upgraded to a native macOS unified toolbar preserving the strict 3-button **`Import` → `Synchronize` → `Export...`** roundtrip workflow, native macOS **Clip Inspector** (`⌥⌘I`), native **Settings (`⌘,`)** window with **Studio Dark / Match System** appearance, consistent status colors across timeline/inspector/log, 50+ VoiceOver accessibility labels, and macOS 14+ `UTImportedTypeDeclarations` for `.otio`, `.fcpxml`, `.fcpxmld`, `.xml`, and `.aaf`.
+            - **5-Layer Pure-Audio Sync Engine & Zero-Compound-Clip Roundtrip** — Full roundtrip across **`.otio`**, **`.fcpxml`/`.fcpxmld` (`v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 `.xml`**, and **Linked-Media `.aaf`**, with Anti-Phase protection, 4-band log-energy FFT rescue, and zero Compound Clips by default.
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.

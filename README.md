@@ -14,7 +14,7 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.7.0)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.8.0)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-highlights">Highlights</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -37,10 +37,10 @@
 
 ## ✨ Highlights
 
-- **Ultra-Clean 3-Button Timeline Roundtrip (`Import` → `Synchronize` → `Export`)** — Zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open. Supports full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
-- **5-Layer Pure-Audio Sync Engine (Built for No-Timecode & Wrong-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), and earlier 60s clock drift detection.
+- **Ultra-Clean 3-Button Timeline Roundtrip (`Import` → `Synchronize` → `Export`)** — Native macOS unified toolbar, zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open, and non-blocking background exports. Full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
+- **5-Layer Pure-Audio Sync Engine (Built for No-Timecode & Wrong-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), streaming multi-channel decode, and earlier 60s clock drift detection.
 - **Smart Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes** — Wrong-clock-safe **Chronological Unsynced Placement**, **Remove Common Gaps**, **Cut Lone Recorder Audio** (`±2s` handles), and two opt-in **Zero-Compound-Clip** drift fixes right inside the Export popup: **Auto-Split Long Audio at Silence** (RMS pause detection within `±15s`) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`).
-- **Read-Only Color-Coded Metal Timeline Map + Sync Log** — Vivid distinct color per Sync Group (Island) with subtle GPU Metal waveforms inside every clip bar, clickable **Clip Inspector** (`⌥⌘I`), and a **Sync Log & Issues** popover listing every clip's exact sync method, drift ppm, VFR badge, or unmatched reason.
+- **120 Hz Color-Coded Metal Timeline Map + Native Inspector & Settings (`⌘,`)** — Triple-buffered Metal GPU waveforms inside vivid per-Sync-Group clip bars, synchronized 120 Hz AppKit Track Headers, native macOS **Clip Inspector** (`⌥⌘I`), **Sync Log & Issues** (`⌥⌘L`), **Studio Dark / Match System** appearance, and automatic **2 GB disk cache management**.
 - **Maximum Multi-Brand Camera & Audio Coverage** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + **QuickTime `tmcd`/`tc64`** + **16/24/32-bit float poly-WAV `bext`** + **BRAW / CRM / NEV / R3D** + non-destructive **SMPTE 12M Audio LTC** decoding + **VFR** detection badge.
 
 ---
@@ -88,7 +88,7 @@ Confirm the pre-filled output path (`<Timeline>_synced.<ext>`), pick **DaVinci R
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
-1. Download **`ResolveSync-0.7.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download **`ResolveSync-0.8.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
    ```bash
