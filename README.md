@@ -14,7 +14,7 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.9.0)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (Latest)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-highlights">Highlights</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -24,7 +24,7 @@
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-benchmarks">Benchmarks</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-build-from-source">Build</a>
+  <a href="#-architecture--build-from-source">Build</a>
 </p>
 
 <br/>
@@ -88,7 +88,7 @@ Confirm the pre-filled output path (`<Timeline>_synced.<ext>`), pick **DaVinci R
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
-1. Download **`ResolveSync-0.9.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
    ```bash
@@ -145,8 +145,8 @@ Stress-tested via `cargo run --release -p sync-bench` on a full-day noisy weddin
 | `crates/sync-cli` | Cross-platform CLI (`sync`, `roundtrip`, `conform-drift`, `inspect`). |
 | `crates/sync-bench` | Full-day noisy wedding multicam stress-test harness. |
 | `native/aaf-shim` | C++17 C ABI shim for AMWA AAF SDK linked-media `.aaf` generation & CTest suite. |
-| `scripts/` | Bundled pure-Python `pyaaf2` binary `.aaf` writer (`aaf_exporter.py`) + DaVinci Resolve Studio Scripting API bridge (`resolve_bridge.py`). |
-| `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder` with Sony `NonRealTimeMeta`, QuickTime `tmcd`, BWF `bext`, native MXF, VFR detection, & multi-channel LTC rejection; `NleExportSheet`; `MultiTrackAudioEngine`; `MetalWaveformRenderer`; `WaveformTimelineView`; `AafExportService`; Sparkle 2 `UpdaterController`; XcodeGen `project.yml`; DMG packager). |
+| `scripts/` | Bundled pure-Python `pyaaf2` binary `.aaf` reader/writer (`aaf_importer.py`, `aaf_exporter.py`) + DaVinci Resolve Studio Scripting API bridge (`resolve_bridge.py`). |
+| `macos/` | Native Swift 6 / SwiftUI / Metal app (`AVFoundationMediaDecoder` with Sony `NonRealTimeMeta`, QuickTime `tmcd`, BWF `bext`, native MXF, VFR detection, & multi-channel LTC rejection; `ExportTimelineSheet`; `MetalWaveformRenderer`; `WaveformTimelineView`; `AafExportService`; Sparkle 2 `UpdaterController`; XcodeGen `project.yml`; DMG packager). |
 
 </details>
 
@@ -160,7 +160,7 @@ Stress-tested via `cargo run --release -p sync-bench` on a full-day noisy weddin
 cargo test --workspace
 cargo run --release -p sync-bench
 cmake -S native/aaf-shim -B native/aaf-shim/build && cmake --build native/aaf-shim/build && ctest --test-dir native/aaf-shim/build --output-on-failure
-python3 -m unittest scripts/test_resolve_bridge.py -v
+python3 -m unittest discover -s scripts -p "test_*.py" -v
 
 # 2. Build Universal macOS App & DMG (macOS 14+ · Xcode 16+ · XcodeGen)
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
