@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.8.0)"
+        description: "Release version (e.g. 0.8.1)"
         required: true
-        default: "0.8.0"
+        default: "0.8.1"
 
 permissions:
   contents: write
@@ -71,6 +71,7 @@ jobs:
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
             ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }}
+            - **Fixed Immediate Crash on Timeline Import & Drag-and-Drop (Swift 6 Isolation Fix)** — Fixed a Swift 6 runtime actor-isolation crash in `MetalWaveformRenderer` (`MTLCommandBuffer.addCompletedHandler`) and drag-and-drop (`NSItemProvider.loadItem`) where Objective-C background callbacks inherited `@MainActor` isolation, plus guarded sheet-over-sheet `Choose Folder...` presentation in the Export dialog.
             - **120 Hz ProMotion Metal Timeline & Synchronized Track Headers** — Triple-buffered Metal GPU waveforms inside a unified AppKit timeline container (`CoordinatedTimelineContainerNSView`) with synchronous Track Header scrolling, zero SwiftUI re-renders per scroll frame, and full track-header scroll wheel support.
             - **Zero Main-Thread Freezes & Deadlock-Free Large Timelines** — Moved all 4-format exports (including `Auto-Split Long Audio at Silence` & `Auto-Bake Drift-Free WAVs`), `.syncproj` open/save, media relinking, mipmap cache loading, and file size calculation off the main thread; replaced blocking modal dialogs with window-attached macOS sheets; fixed 64 KB pipe deadlocks on huge `.aaf` and Resolve Studio timelines.
             - **Dramatically Lower Memory on Long Multi-Channel Shoots + 2 GB Cache Cap** — Streaming 30-second multi-channel speech probe in both Rust (WAV/MXF) and AVFoundation drops unused channels immediately, releases the acoustic landmark index right after matching, and caps disk cache automatically at 2 GB with a manual **Clear Cache** control.

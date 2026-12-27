@@ -201,12 +201,21 @@ public final class MetalWaveformRenderer {
         }
 
         encoder.endEncoding()
-        let semaphore = inFlightSemaphore
-        cmdBuf.addCompletedHandler { _ in
-            semaphore.signal()
-        }
+        Self.attachCompletionSignal(to: cmdBuf, semaphore: inFlightSemaphore)
         cmdBuf.present(drawable)
         cmdBuf.commit()
+    }
+
+    /// Attaches the GPU completion semaphore signal from a `nonisolated` context so Swift 6
+    /// does not infer `@MainActor` isolation on the Objective-C `MTLCommandBufferHandler` block
+    /// (which Metal invokes on a background completion thread).
+    private nonisolated static func attachCompletionSignal(
+        to commandBuffer: MTLCommandBuffer,
+        semaphore: DispatchSemaphore
+    ) {
+        commandBuffer.addCompletedHandler { _ in
+            semaphore.signal()
+        }
     }
 
     private func ensureBufferCapacity(_ needed: Int, slot: Int) {

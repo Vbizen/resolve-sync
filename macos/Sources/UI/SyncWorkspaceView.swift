@@ -285,24 +285,35 @@ struct SyncWorkspaceView: View {
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 matched = true
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let resolvedURL: URL?
-                    if let data = item as? Data {
-                        resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
-                    } else if let url = item as? URL {
-                        resolvedURL = url
-                    } else {
-                        resolvedURL = nil
-                    }
-                    if let url = resolvedURL {
-                        Task { @MainActor in
-                            viewModel.importTimelineURLs([url])
-                        }
-                    }
+                Self.loadDroppedFileURL(from: provider) { url in
+                    viewModel.importTimelineURLs([url])
                 }
                 break
             }
         }
         return matched
+    }
+
+    /// Loads a dropped file URL from a `nonisolated` context so Swift 6 does not infer `@MainActor`
+    /// isolation on `NSItemProvider.loadItem`'s background XPC completion block.
+    private nonisolated static func loadDroppedFileURL(
+        from provider: NSItemProvider,
+        onURL: @escaping @MainActor @Sendable (URL) -> Void
+    ) {
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let resolvedURL: URL?
+            if let data = item as? Data {
+                resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let url = item as? URL {
+                resolvedURL = url
+            } else {
+                resolvedURL = nil
+            }
+            if let url = resolvedURL {
+                Task { @MainActor in
+                    onURL(url)
+                }
+            }
+        }
     }
 }

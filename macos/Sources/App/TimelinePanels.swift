@@ -19,7 +19,7 @@ public enum TimelinePanels {
     }()
 
     private static func presentPanel(_ panel: NSSavePanel) async -> URL? {
-        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
             let response = await panel.beginSheetModal(for: window)
             return response == .OK ? panel.url : nil
         }
