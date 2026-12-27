@@ -456,8 +456,7 @@ impl Project {
     }
 
     /// Lay out every track's clips side-by-side in chronological order (creation timestamp,
-    /// then clip name) with a small visual gap — ideal for PluralEyes-style folder drops and
-    /// pre-sync inspection so clips never pile up on top of each other at 00:00:00.
+    /// then clip name) with a small visual gap so pre-sync clips never pile up at 00:00:00.
     pub fn layout_tracks_chronologically(&mut self, gap_seconds: f64) {
         let gap = gap_seconds.max(0.0);
         let mut by_track: std::collections::HashMap<TrackId, Vec<usize>> =
@@ -510,7 +509,7 @@ impl Project {
         )
     }
 
-    /// Full Syncaila-grade + Zero-Compound-Clip export preparation pipeline:
+    /// Full Zero-Compound-Clip export preparation pipeline:
     /// 1. Unmatched clip placement (`KeepOnTrack`, `ChronologicalInPlace`, `SeparateBRollTrack`, `Exclude`).
     /// 2. Optional `Cut Lone Recorder Audio` (trims dead External Audio outside camera coverage ±2s).
     /// 3. Optional `AutoSplitAtSilence` drift fix (splits drifted clips at quiet pauses via `quiet_split_fn`).
@@ -975,7 +974,7 @@ mod tests {
 
     #[test]
     fn layout_and_reset_sync_restore_chronological_pending_state() {
-        let mut p = Project::new("PluralEyes Drop", FrameRate::Fps25);
+        let mut p = Project::new("Chronological Track Layout", FrameRate::Fps25);
         let cam_a = p.add_track("Cam A", TrackKind::Camera);
         let mk_meta = |name: &str, dur: f64, ts: i64| MediaMetadata {
             path: PathBuf::from(name),

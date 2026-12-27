@@ -1027,7 +1027,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_resolve_syncaila_style_fcp7_xmeml_and_dedups_linked_and_stereo_audio() {
+    fn parses_resolve_fcp7_xmeml_and_dedups_linked_and_stereo_audio() {
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE xmeml>
 <xmeml version="5">

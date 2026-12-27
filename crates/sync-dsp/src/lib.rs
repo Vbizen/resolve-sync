@@ -22,4 +22,4 @@ pub use multiband::{
     align_multiband_envelope, extract_coarse_multiband_envelope, find_multiband_offsets,
     CoarseMultiBandEnvelope, MultiBandResult,
 };
-pub use resample::{mixdown_and_resample, resample_mono};
+pub use resample::{mixdown_and_resample, resample_mono, StreamingMonoResampler};

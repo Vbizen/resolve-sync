@@ -311,6 +311,12 @@ impl SyncEngine {
             project.config.max_candidates_per_clip,
             Some(cancel),
         );
+        // Free inverted postings table and per-clip landmark vectors immediately:
+        // Stage 2 (GCC-PHAT) and Pass 2 Rescue only use `pcms` and compact `onset_envelope`.
+        drop(index);
+        for fp in &mut fingerprints {
+            fp.landmarks = Vec::new();
+        }
         let index_ms = t1.elapsed().as_millis();
 
         if cancel.load(Ordering::Relaxed) {
@@ -1021,7 +1027,7 @@ fn build_timecode_sync_edges(
     out
 }
 
-/// Prepare a synced project for export using all configured Syncaila-style timeline cleanups
+/// Prepare a synced project for export using all configured timeline cleanups
 /// and Zero-Compound-Clip drift fixes:
 /// - `unmatched_mode`: `KeepOnTrack`, `ChronologicalInPlace`, `SeparateBRollTrack`, `Exclude`.
 /// - `cut_lone_recorder_audio`: trims silent/lone external recorder regions outside camera coverage (±2s).
@@ -1038,22 +1044,31 @@ pub fn prepare_project_for_export(
     cleanup: ExportCleanupOptions,
     export_dir: Option<&Path>,
 ) -> Project {
+    use std::cell::RefCell;
+
     let sr = project.config.analysis_sample_rate;
+    let pcm_memo: RefCell<HashMap<String, Option<Vec<f32>>>> = RefCell::new(HashMap::new());
     let mut prepared = project.prepared_for_export_with_cleanup(cleanup, |clip, ideal_sec| {
         if let Some(c) = cache {
-            if let Ok(Some(pcm)) = c.get_pcm(&clip.content_hash, sr) {
+            let mut memo = pcm_memo.borrow_mut();
+            let entry = memo
+                .entry(clip.content_hash.clone())
+                .or_insert_with(|| c.get_pcm(&clip.content_hash, sr).ok().flatten());
+            if let Some(pcm) = entry.as_deref() {
                 if !pcm.is_empty() {
-                    return find_quietest_split_time(&pcm, sr, ideal_sec, 15.0);
+                    return find_quietest_split_time(pcm, sr, ideal_sec, 15.0);
                 }
             }
         }
         ideal_sec
     });
+    drop(pcm_memo);
 
     if cleanup.drift_export_mode == DriftExportMode::AutoBakeWav {
         if let Some(base_dir) = export_dir {
             let conformed_dir = base_dir.join("_ConformedAudio");
             let mut baked_map: HashMap<(PathBuf, i64), PathBuf> = HashMap::new();
+            let mut used_out_names: HashSet<String> = HashSet::new();
             for clip in &mut prepared.clips {
                 let Some(dw) = clip.drift_warning else {
                     continue;
@@ -1083,7 +1098,21 @@ pub fn prepare_project_for_export(
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .unwrap_or("audio");
-                    let out_wav = conformed_dir.join(format!("{stem}_conformed.wav"));
+                    let base_name = format!("{stem}_conformed.wav");
+                    let out_name = if used_out_names.insert(base_name.to_ascii_lowercase()) {
+                        base_name
+                    } else {
+                        let short_hash: String = clip.content_hash.chars().take(6).collect();
+                        let suffix = if short_hash.is_empty() {
+                            format!("{}", clip.id.0)
+                        } else {
+                            short_hash
+                        };
+                        let alt = format!("{stem}_{suffix}_conformed.wav");
+                        used_out_names.insert(alt.to_ascii_lowercase());
+                        alt
+                    };
+                    let out_wav = conformed_dir.join(out_name);
                     match conform_drifted_wav(&clip.media.path, &out_wav, dw.ppm) {
                         Ok(()) => {
                             baked_map.insert(key, out_wav.clone());

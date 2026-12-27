@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::path::Path;
-use sync_dsp::{analyze_multichannel_audio, resample_mono};
+use sync_dsp::analyze_multichannel_audio;
 use sync_model::{FrameRate, MediaMetadata, RationalTime};
 
 /// Universal Label (UL) prefix for all SMPTE ST 377-1 / ST 336 KLV packets.
@@ -205,15 +205,19 @@ pub fn decode_mxf_mono_pcm(
         });
     }
 
-    // Decode raw bytes into per-channel f32 vectors (up to 8 channels).
-    let mut channels_pcm: Vec<Vec<f32>> = Vec::new();
+    // Step 1: Unpack at most the first 30s per channel for LTC + anti-phase + speech analysis
+    // so multi-track Sony FX6/FX9/Canon MXF clips never allocate full-length f32 buffers for unused channels.
+    let probe_max_frames = (sample_rate as usize) * 30;
     let num_sound_keys = track_buffers.len();
+    let mut track_entries: Vec<(u32, usize, Vec<u8>)> = Vec::with_capacity(num_sound_keys);
+    let mut probe_channels: Vec<Vec<f32>> = Vec::new();
+    let mut channel_origin: Vec<(usize /*track_entry_idx*/, usize /*local_ch*/)> = Vec::new();
 
     for (idx, (key, raw)) in track_buffers.into_iter().enumerate() {
-        if channels_pcm.len() >= 8 {
+        if probe_channels.len() >= 8 {
             break;
         }
-        let is_aes3 = *track_is_aes3_331m.get(&key).unwrap_or(&false);
+        let _is_aes3 = *track_is_aes3_331m.get(&key).unwrap_or(&false);
         let desc_ch = info
             .audio_descriptor_channels
             .get(idx)
@@ -227,51 +231,118 @@ pub fn decode_mxf_mono_pcm(
             })
             .clamp(1, 8) as usize;
 
-        if is_aes3 && raw.len() >= 8 {
-            // SMPTE 331M AES3 packet payload: 4-byte header (FVUCP flag + 2-byte sample count + channel valid mask)
-            // followed by 32-bit AES3 subframes. Because multiple packets were concatenated into `raw`,
-            // decode plain LE PCM if 331M framing isn't evident, or unpack 24-bit from bits [4..28].
-            let unpacked = decode_packed_pcm_le(&raw, bytes_per_sample, desc_ch);
-            for ch_vec in unpacked {
-                if channels_pcm.len() < 8 && !ch_vec.is_empty() {
-                    channels_pcm.push(ch_vec);
-                }
-            }
-        } else {
-            let unpacked = decode_packed_pcm_le(&raw, bytes_per_sample, desc_ch);
-            for ch_vec in unpacked {
-                if channels_pcm.len() < 8 && !ch_vec.is_empty() {
-                    channels_pcm.push(ch_vec);
-                }
+        let frame_bytes = bytes_per_sample * desc_ch;
+        let probe_byte_limit = (probe_max_frames.saturating_mul(frame_bytes)).min(raw.len());
+        let unpacked_probe = decode_packed_pcm_le(&raw[..probe_byte_limit], bytes_per_sample, desc_ch);
+        let entry_idx = track_entries.len();
+        track_entries.push((key, desc_ch, raw));
+
+        for (local_ch, ch_vec) in unpacked_probe.into_iter().enumerate() {
+            if probe_channels.len() < 8 && !ch_vec.is_empty() {
+                probe_channels.push(ch_vec);
+                channel_origin.push((entry_idx, local_ch));
             }
         }
     }
 
-    if channels_pcm.is_empty() || channels_pcm.iter().all(|c| c.is_empty()) {
+    if probe_channels.is_empty() || probe_channels.iter().all(|c| c.is_empty()) {
         return Err(DecodeError::Unsupported {
             path: path.to_path_buf(),
             reason: "MXF sound essence decoded 0 audio samples".to_string(),
         });
     }
 
-    let (selected_mono, detected_ltc) = if channels_pcm.len() == 1 {
-        let ltc = sync_dsp::decode_ltc_channel(&channels_pcm[0], sample_rate)
+    let (winner_flat_idx, detected_ltc) = if probe_channels.len() == 1 {
+        let ltc = sync_dsp::decode_ltc_channel(&probe_channels[0], sample_rate)
             .map(|r| r.start_seconds);
-        (std::mem::take(&mut channels_pcm[0]), ltc)
+        (0usize, ltc)
     } else {
-        let analysis = analyze_multichannel_audio(&channels_pcm, sample_rate);
+        let analysis = analyze_multichannel_audio(&probe_channels, sample_rate);
         let ltc = analysis.ltc.map(|r| r.start_seconds);
-        let idx = analysis.best_speech_channel.min(channels_pcm.len() - 1);
-        (std::mem::take(&mut channels_pcm[idx]), ltc)
+        let idx = analysis.best_speech_channel.min(probe_channels.len() - 1);
+        (idx, ltc)
     };
+    drop(probe_channels);
 
-    let resampled = if sample_rate == target_sample_rate {
-        selected_mono
-    } else {
-        resample_mono(&selected_mono, sample_rate, target_sample_rate)
-    };
+    // Step 2: Retain ONLY the winning track buffer and unpack+stream-resample ONLY the winning channel.
+    let (win_entry_idx, win_local_ch) = channel_origin[winner_flat_idx];
+    let (_, win_desc_ch, win_raw) = track_entries.swap_remove(win_entry_idx);
+    drop(track_entries);
 
-    Ok((resampled, detected_ltc))
+    let frame_bytes = bytes_per_sample * win_desc_ch;
+    if frame_bytes == 0 || win_raw.len() < frame_bytes {
+        return Err(DecodeError::Unsupported {
+            path: path.to_path_buf(),
+            reason: "MXF winning sound essence empty".to_string(),
+        });
+    }
+    let total_frames = win_raw.len() / frame_bytes;
+    let est_out = ((total_frames as f64) * (target_sample_rate as f64) / (sample_rate as f64))
+        .ceil() as usize;
+    let mut streamer = sync_dsp::StreamingMonoResampler::new(sample_rate, target_sample_rate, est_out);
+    let chunk_frames = 16_384usize;
+    let mut mono_chunk = Vec::with_capacity(chunk_frames);
+    let mut frame_idx = 0usize;
+    while frame_idx < total_frames {
+        let end_frame = (frame_idx + chunk_frames).min(total_frames);
+        mono_chunk.clear();
+        decode_single_channel_le(
+            &win_raw[frame_idx * frame_bytes..end_frame * frame_bytes],
+            bytes_per_sample,
+            win_desc_ch,
+            win_local_ch,
+            &mut mono_chunk,
+        );
+        streamer.push(&mono_chunk);
+        frame_idx = end_frame;
+    }
+
+    Ok((streamer.finish(), detected_ltc))
+}
+
+fn decode_single_channel_le(
+    raw: &[u8],
+    bytes_per_sample: usize,
+    channels: usize,
+    target_ch: usize,
+    out: &mut Vec<f32>,
+) {
+    let ch = channels.max(1);
+    let target = target_ch.min(ch - 1);
+    let frame_bytes = bytes_per_sample * ch;
+    if frame_bytes == 0 || raw.len() < frame_bytes {
+        return;
+    }
+    let frames = raw.len() / frame_bytes;
+    match bytes_per_sample {
+        2 => {
+            let inv = 1.0 / 32768.0f32;
+            for f in 0..frames {
+                let off = f * frame_bytes + target * 2;
+                let s = i16::from_le_bytes([raw[off], raw[off + 1]]);
+                out.push(s as f32 * inv);
+            }
+        }
+        3 => {
+            let inv = 1.0 / 8_388_608.0f32;
+            for f in 0..frames {
+                let off = f * frame_bytes + target * 3;
+                let b0 = raw[off] as i32;
+                let b1 = (raw[off + 1] as i32) << 8;
+                let b2 = (raw[off + 2] as i8 as i32) << 16;
+                out.push((b0 | b1 | b2) as f32 * inv);
+            }
+        }
+        4 => {
+            let inv = 1.0 / 2_147_483_648.0f32;
+            for f in 0..frames {
+                let off = f * frame_bytes + target * 4;
+                let s = i32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]);
+                out.push(s as f32 * inv);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn decode_packed_pcm_le(raw: &[u8], bytes_per_sample: usize, channels: usize) -> Vec<Vec<f32>> {
