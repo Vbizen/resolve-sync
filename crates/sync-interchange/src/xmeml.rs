@@ -502,9 +502,9 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
     Ok(project)
 }
 
-/// Export a synced `Project` into a DaVinci Resolve / Syncaila-compatible Final Cut Pro 7 XML
-/// (`<xmeml version="5">`) with one video layer per camera (`V1`, `V2`, ...) and dedicated audio
-/// tracks for camera audio and external recorders.
+/// Export a synced `Project` into a DaVinci Resolve & Premiere Pro compatible Final Cut Pro 7 XML
+/// (`<xmeml version="5">`) with one video layer per camera (`V1`, `V2`, ...) and dedicated stereo-safe
+/// audio tracks for camera audio and external recorders.
 pub fn export_xmeml(
     project: &Project,
     opts: &XmemlExportOptions,
@@ -610,7 +610,10 @@ pub fn export_xmeml(
             linked_pairs.insert(clip_idx, (v_id.clone(), a_id.clone()));
 
             let start_f = (clip.timeline_offset_seconds * fps_f64).round() as i64;
-            let dur_f = (clip.media.duration_seconds * fps_f64).round().max(1.0) as i64;
+            let dur_f = (clip.active_duration_seconds() * fps_f64).round().max(1.0) as i64;
+            let full_dur_f = (clip.media.duration_seconds * fps_f64).round().max(dur_f as f64) as i64;
+            let in_f = (clip.source_in_seconds.max(0.0) * fps_f64).round() as i64;
+            let out_f = in_f + dur_f;
             let end_f = start_f + dur_f;
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
@@ -620,12 +623,12 @@ pub fn export_xmeml(
             writer.write_event(Event::Start(ci))?;
             write_text_el(&mut writer, "name", &clip.name)?;
             write_text_el(&mut writer, "enabled", "TRUE")?;
-            write_text_el(&mut writer, "duration", &dur_f.to_string())?;
+            write_text_el(&mut writer, "duration", &full_dur_f.to_string())?;
             write_rate(&mut writer, timebase, is_ntsc)?;
             write_text_el(&mut writer, "start", &start_f.to_string())?;
             write_text_el(&mut writer, "end", &end_f.to_string())?;
-            write_text_el(&mut writer, "in", "0")?;
-            write_text_el(&mut writer, "out", &dur_f.to_string())?;
+            write_text_el(&mut writer, "in", &in_f.to_string())?;
+            write_text_el(&mut writer, "out", &out_f.to_string())?;
 
             write_xmeml_file_ref(
                 &mut writer,
@@ -634,7 +637,7 @@ pub fn export_xmeml(
                 true,
                 timebase,
                 is_ntsc,
-                dur_f,
+                full_dur_f,
                 &mut defined_files,
             )?;
 
@@ -695,7 +698,10 @@ pub fn export_xmeml(
         for (clip_idx, clip) in clips {
             let (v_id, a_id) = &linked_pairs[&clip_idx];
             let start_f = (clip.timeline_offset_seconds * fps_f64).round() as i64;
-            let dur_f = (clip.media.duration_seconds * fps_f64).round().max(1.0) as i64;
+            let dur_f = (clip.active_duration_seconds() * fps_f64).round().max(1.0) as i64;
+            let full_dur_f = (clip.media.duration_seconds * fps_f64).round().max(dur_f as f64) as i64;
+            let in_f = (clip.source_in_seconds.max(0.0) * fps_f64).round() as i64;
+            let out_f = in_f + dur_f;
             let end_f = start_f + dur_f;
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
@@ -718,12 +724,12 @@ pub fn export_xmeml(
                     "TRUE"
                 },
             )?;
-            write_text_el(&mut writer, "duration", &dur_f.to_string())?;
+            write_text_el(&mut writer, "duration", &full_dur_f.to_string())?;
             write_rate(&mut writer, timebase, is_ntsc)?;
             write_text_el(&mut writer, "start", &start_f.to_string())?;
             write_text_el(&mut writer, "end", &end_f.to_string())?;
-            write_text_el(&mut writer, "in", "0")?;
-            write_text_el(&mut writer, "out", &dur_f.to_string())?;
+            write_text_el(&mut writer, "in", &in_f.to_string())?;
+            write_text_el(&mut writer, "out", &out_f.to_string())?;
             write_xmeml_file_ref(
                 &mut writer,
                 fid,
@@ -731,7 +737,7 @@ pub fn export_xmeml(
                 true,
                 timebase,
                 is_ntsc,
-                dur_f,
+                full_dur_f,
                 &mut defined_files,
             )?;
             write_sourcetrack(&mut writer, "audio", 1)?;
@@ -776,7 +782,10 @@ pub fn export_xmeml(
             let a_id = format!("clipitem-{clipitem_counter}");
             clipitem_counter += 1;
             let start_f = (clip.timeline_offset_seconds * fps_f64).round() as i64;
-            let dur_f = (clip.media.duration_seconds * fps_f64).round().max(1.0) as i64;
+            let dur_f = (clip.active_duration_seconds() * fps_f64).round().max(1.0) as i64;
+            let full_dur_f = (clip.media.duration_seconds * fps_f64).round().max(dur_f as f64) as i64;
+            let in_f = (clip.source_in_seconds.max(0.0) * fps_f64).round() as i64;
+            let out_f = in_f + dur_f;
             let end_f = start_f + dur_f;
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
@@ -791,12 +800,12 @@ pub fn export_xmeml(
             writer.write_event(Event::Start(ci))?;
             write_text_el(&mut writer, "name", &clip.name)?;
             write_text_el(&mut writer, "enabled", "TRUE")?;
-            write_text_el(&mut writer, "duration", &dur_f.to_string())?;
+            write_text_el(&mut writer, "duration", &full_dur_f.to_string())?;
             write_rate(&mut writer, timebase, is_ntsc)?;
             write_text_el(&mut writer, "start", &start_f.to_string())?;
             write_text_el(&mut writer, "end", &end_f.to_string())?;
-            write_text_el(&mut writer, "in", "0")?;
-            write_text_el(&mut writer, "out", &dur_f.to_string())?;
+            write_text_el(&mut writer, "in", &in_f.to_string())?;
+            write_text_el(&mut writer, "out", &out_f.to_string())?;
             write_xmeml_file_ref(
                 &mut writer,
                 fid,
@@ -804,7 +813,7 @@ pub fn export_xmeml(
                 false,
                 timebase,
                 is_ntsc,
-                dur_f,
+                full_dur_f,
                 &mut defined_files,
             )?;
             write_sourcetrack(&mut writer, "audio", 1)?;

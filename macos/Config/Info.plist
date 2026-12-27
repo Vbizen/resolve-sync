@@ -51,7 +51,20 @@
         <dict>
             <key>CFBundleTypeExtensions</key>
             <array>
+                <string>otio</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>OpenTimelineIO Timeline</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
                 <string>fcpxml</string>
+                <string>fcpxmld</string>
             </array>
             <key>CFBundleTypeName</key>
             <string>Final Cut Pro XML</string>
@@ -67,6 +80,18 @@
             </array>
             <key>CFBundleTypeName</key>
             <string>Final Cut Pro 7 XML</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+        </dict>
+        <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>aaf</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>Advanced Authoring Format</string>
             <key>CFBundleTypeRole</key>
             <string>Viewer</string>
             <key>LSHandlerRank</key>

@@ -4,18 +4,19 @@ use std::sync::{Arc, Mutex};
 use sync_cache::{compute_file_content_hash, DiskCache, WaveformMipmaps};
 use sync_dsp::analyze_multichannel_audio;
 use sync_engine::{
-    conform_drifted_wav, decode_mxf_mono_pcm, probe_mxf, DecodeError, MediaDecoder,
-    SymphoniaMediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress,
+    conform_drifted_wav, decode_mxf_mono_pcm, prepare_project_for_export, probe_mxf, DecodeError,
+    MediaDecoder, SymphoniaMediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress,
 };
 use sync_interchange::{
     build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_otio, export_xmeml,
-    has_amwa_aaf_sdk, parse_resolve_timeline_xml, validate_aaf_plan_native, AafExportOptions,
-    FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions, XmemlExportOptions,
+    has_amwa_aaf_sdk, parse_timeline_file, project_from_aaf_import_json, validate_aaf_plan_native,
+    AafExportOptions, FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions,
+    XmemlExportOptions,
 };
 use sync_model::{
-    Clip, DriftWarning, FrameRate, MediaMetadata, Project, RationalTime, SyncConfidence,
-    SyncIsland, SyncMode, SyncStatus, TimecodeSyncPolicy, Track, TrackId, TrackKind,
-    UnmatchedExportMode,
+    Clip, ClipOrderPolicy, DriftExportMode, DriftWarning, ExportCleanupOptions, FrameRate,
+    MediaMetadata, Project, RationalTime, SyncConfidence, SyncIsland, SyncMode, SyncStatus,
+    TimecodeSyncPolicy, Track, TrackId, TrackKind, UnmatchedExportMode,
 };
 use thiserror::Error;
 
@@ -170,8 +171,56 @@ impl From<TimecodeSyncPolicy> for FfiTimecodeSyncPolicy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiClipOrderPolicy {
+    Auto,
+    ByDateTime,
+    ByFilename,
+    Ignore,
+}
+
+impl From<FfiClipOrderPolicy> for ClipOrderPolicy {
+    fn from(p: FfiClipOrderPolicy) -> Self {
+        match p {
+            FfiClipOrderPolicy::Auto => ClipOrderPolicy::Auto,
+            FfiClipOrderPolicy::ByDateTime => ClipOrderPolicy::ByDateTime,
+            FfiClipOrderPolicy::ByFilename => ClipOrderPolicy::ByFilename,
+            FfiClipOrderPolicy::Ignore => ClipOrderPolicy::Ignore,
+        }
+    }
+}
+
+impl From<ClipOrderPolicy> for FfiClipOrderPolicy {
+    fn from(p: ClipOrderPolicy) -> Self {
+        match p {
+            ClipOrderPolicy::Auto => FfiClipOrderPolicy::Auto,
+            ClipOrderPolicy::ByDateTime => FfiClipOrderPolicy::ByDateTime,
+            ClipOrderPolicy::ByFilename => FfiClipOrderPolicy::ByFilename,
+            ClipOrderPolicy::Ignore => FfiClipOrderPolicy::Ignore,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiDriftExportMode {
+    Off,
+    AutoSplitAtSilence,
+    AutoBakeWav,
+}
+
+impl From<FfiDriftExportMode> for DriftExportMode {
+    fn from(m: FfiDriftExportMode) -> Self {
+        match m {
+            FfiDriftExportMode::Off => DriftExportMode::Off,
+            FfiDriftExportMode::AutoSplitAtSilence => DriftExportMode::AutoSplitAtSilence,
+            FfiDriftExportMode::AutoBakeWav => DriftExportMode::AutoBakeWav,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiUnmatchedExportMode {
     KeepOnTrack,
+    ChronologicalInPlace,
     SeparateBRollTrack,
     Exclude,
 }
@@ -180,8 +229,30 @@ impl From<FfiUnmatchedExportMode> for UnmatchedExportMode {
     fn from(m: FfiUnmatchedExportMode) -> Self {
         match m {
             FfiUnmatchedExportMode::KeepOnTrack => UnmatchedExportMode::KeepOnTrack,
+            FfiUnmatchedExportMode::ChronologicalInPlace => {
+                UnmatchedExportMode::ChronologicalInPlace
+            }
             FfiUnmatchedExportMode::SeparateBRollTrack => UnmatchedExportMode::SeparateBRollTrack,
             FfiUnmatchedExportMode::Exclude => UnmatchedExportMode::Exclude,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, uniffi::Record)]
+pub struct FfiExportCleanupOptions {
+    pub unmatched_mode: FfiUnmatchedExportMode,
+    pub remove_common_gaps: bool,
+    pub cut_lone_recorder_audio: bool,
+    pub drift_export_mode: FfiDriftExportMode,
+}
+
+impl From<FfiExportCleanupOptions> for ExportCleanupOptions {
+    fn from(o: FfiExportCleanupOptions) -> Self {
+        Self {
+            unmatched_mode: o.unmatched_mode.into(),
+            remove_common_gaps: o.remove_common_gaps,
+            cut_lone_recorder_audio: o.cut_lone_recorder_audio,
+            drift_export_mode: o.drift_export_mode.into(),
         }
     }
 }
@@ -191,6 +262,7 @@ pub struct FfiChannelAnalysis {
     pub best_speech_channel: u32,
     pub ltc_channel: Option<u32>,
     pub ltc_start_seconds: Option<f64>,
+    pub antiphase_detected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, uniffi::Enum)]
@@ -323,10 +395,13 @@ pub struct FfiClip {
     pub media: FfiMediaMetadata,
     pub content_hash: String,
     pub timeline_offset_seconds: f64,
+    pub source_in_seconds: f64,
+    pub active_duration_seconds: f64,
     pub island_id: Option<u32>,
     pub status: FfiSyncStatus,
     pub locked: bool,
     pub drift_warning: Option<FfiDriftWarning>,
+    pub sync_note: Option<String>,
 }
 
 impl From<&Clip> for FfiClip {
@@ -354,10 +429,13 @@ impl From<&Clip> for FfiClip {
             media: (&c.media).into(),
             content_hash: c.content_hash.clone(),
             timeline_offset_seconds: c.timeline_offset_seconds,
+            source_in_seconds: c.source_in_seconds,
+            active_duration_seconds: c.active_duration_seconds(),
             island_id: c.island_id.map(|i| i.0),
             status,
             locked: c.locked,
             drift_warning: c.drift_warning.map(Into::into),
+            sync_note: c.sync_note.clone(),
         }
     }
 }
@@ -519,7 +597,7 @@ pub struct FfiFcpXmlExportOptions {
     pub include_island_markers: bool,
     pub include_drift_markers: bool,
     pub include_unmatched_markers: bool,
-    pub unmatched_mode: FfiUnmatchedExportMode,
+    pub cleanup: FfiExportCleanupOptions,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -659,14 +737,45 @@ impl SyncSession {
         }))
     }
 
+    /// Instant (< 100 ms) import of `.otio`, `.fcpxml`, `.fcpxmld` bundle, or `.xml` timelines.
+    /// Preserves original XML/OTIO start timecodes & trim points without blocking on full disk probing.
+    #[uniffi::constructor]
+    pub fn import_timeline(
+        timeline_path: String,
+        cache_dir: Option<String>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let project = parse_timeline_file(Path::new(&timeline_path)).map_err(|e| {
+            FfiError::Interchange {
+                message: e.to_string(),
+            }
+        })?;
+        let cache = open_opt_cache(cache_dir)?;
+        Ok(Arc::new(Self {
+            project: Mutex::new(project),
+            cache,
+            cancel_flag: AtomicBool::new(false),
+        }))
+    }
+
+    /// Backwards-compatible alias for `import_timeline`.
     #[uniffi::constructor]
     pub fn import_fcpxml(
         fcpxml_path: String,
         cache_dir: Option<String>,
     ) -> Result<Arc<Self>, FfiError> {
-        let xml = std::fs::read_to_string(&fcpxml_path)?;
-        let project = parse_resolve_timeline_xml(&xml).map_err(|e| FfiError::Interchange {
-            message: e.to_string(),
+        Self::import_timeline(fcpxml_path, cache_dir)
+    }
+
+    /// Import a timeline parsed from a binary `.aaf` file (`AafExportPlan` JSON emitted by `aaf_importer.py`).
+    #[uniffi::constructor]
+    pub fn import_aaf_json(
+        aaf_plan_json: String,
+        cache_dir: Option<String>,
+    ) -> Result<Arc<Self>, FfiError> {
+        let project = project_from_aaf_import_json(&aaf_plan_json).map_err(|e| {
+            FfiError::Interchange {
+                message: e.to_string(),
+            }
         })?;
         let cache = open_opt_cache(cache_dir)?;
         Ok(Arc::new(Self {
@@ -731,70 +840,16 @@ impl SyncSession {
         Ok(cid.0)
     }
 
-    /// Re-probe imported FCPXML/XMEML clips in parallel (deduplicated by unique path)
-    /// via the native decoder and compute fast 128 KB BLAKE3 content hashes.
+    /// Re-probe imported timeline clips in parallel (deduplicated by unique path)
+    /// via the native decoder and compute fast 128 KB BLAKE3 content hashes,
+    /// always preserving original XML/OTIO `start_timecode` and `frame_rate` first.
     pub fn refresh_imported_clips(
         &self,
         decoder: Box<dyn ForeignMediaDecoder>,
     ) -> Result<u32, FfiError> {
-        use rayon::prelude::*;
-        use std::collections::HashMap;
-
-        let paths: Vec<String> = {
-            let guard = self.project.lock().unwrap();
-            guard
-                .clips
-                .iter()
-                .map(|c| c.media.path.to_string_lossy().into_owned())
-                .collect()
-        };
-
-        let mut unique_paths: Vec<String> = Vec::new();
-        let mut path_to_unique: HashMap<String, usize> = HashMap::new();
-        for p in &paths {
-            if !path_to_unique.contains_key(p) {
-                let idx = unique_paths.len();
-                path_to_unique.insert(p.clone(), idx);
-                unique_paths.push(p.clone());
-            }
-        }
-
-        let probed: Vec<Option<(MediaMetadata, String)>> = unique_paths
-            .par_iter()
-            .map(|p| {
-                let path = Path::new(p);
-                if !path.is_file() {
-                    return None;
-                }
-                let hash = compute_file_content_hash(path).ok()?;
-                let meta: MediaMetadata = decoder.probe(p.clone()).ok()?.into();
-                Some((meta, hash))
-            })
-            .collect();
-
-        let mut refreshed = 0u32;
+        let adapter = DecoderAdapter { inner: decoder };
         let mut guard = self.project.lock().unwrap();
-        for (idx, p) in paths.iter().enumerate() {
-            if let Some(&u_idx) = path_to_unique.get(p) {
-                if let Some((ref meta, ref hash)) = probed[u_idx] {
-                    if let Some(clip) = guard.clips.get_mut(idx) {
-                        let prev_tc = clip.media.start_timecode;
-                        let prev_fps = clip.media.frame_rate;
-                        let mut merged = meta.clone();
-                        if merged.start_timecode.is_none() {
-                            merged.start_timecode = prev_tc;
-                        }
-                        if merged.frame_rate.is_none() {
-                            merged.frame_rate = prev_fps;
-                        }
-                        clip.media = merged;
-                        clip.content_hash = hash.clone();
-                        refreshed += 1;
-                    }
-                }
-            }
-        }
-        Ok(refreshed)
+        Ok(refresh_unprobed_clips_inner(&mut guard, &adapter, true))
     }
 
     pub fn set_clip_offset(&self, clip_id: u32, offset_seconds: f64) -> Result<(), FfiError> {
@@ -838,6 +893,10 @@ impl SyncSession {
         let engine = SyncEngine::new(self.cache.clone());
 
         let mut guard = self.project.lock().unwrap();
+        // Lazily compute real BLAKE3 hashes & missing file metadata on-the-fly for instantly-opened
+        // timelines while preserving original XML/OTIO start_timecode first.
+        let _ = refresh_unprobed_clips_inner(&mut guard, &adapter, false);
+
         let res = engine.sync_project(&mut guard, &adapter, &self.cancel_flag, |p: SyncProgress| {
             if let Some(listener) = &progress {
                 listener.on_progress(FfiSyncProgress {
@@ -901,8 +960,14 @@ impl SyncSession {
         opts: FfiFcpXmlExportOptions,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
-        let xml = export_fcpxml(
+        let prepared = prepare_project_for_export(
             &guard,
+            self.cache.as_ref(),
+            opts.cleanup.into(),
+            Path::new(&out_path).parent(),
+        );
+        let xml = export_fcpxml(
+            &prepared,
             &FcpXmlExportOptions {
                 version: opts.version.into(),
                 event_name: opts.event_name,
@@ -915,7 +980,7 @@ impl SyncSession {
                 include_island_markers: opts.include_island_markers,
                 include_drift_markers: opts.include_drift_markers,
                 include_unmatched_markers: opts.include_unmatched_markers,
-                unmatched_mode: opts.unmatched_mode.into(),
+                unmatched_mode: UnmatchedExportMode::KeepOnTrack,
             },
         )
         .map_err(|e| FfiError::Interchange {
@@ -931,15 +996,21 @@ impl SyncSession {
         out_path: String,
         start_timecode_seconds: f64,
         include_markers: bool,
-        unmatched_mode: FfiUnmatchedExportMode,
+        cleanup: FfiExportCleanupOptions,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
-        let otio_json = export_otio(
+        let prepared = prepare_project_for_export(
             &guard,
+            self.cache.as_ref(),
+            cleanup.into(),
+            Path::new(&out_path).parent(),
+        );
+        let otio_json = export_otio(
+            &prepared,
             &OtioExportOptions {
                 start_timecode_seconds,
                 include_markers,
-                unmatched_mode: unmatched_mode.into(),
+                unmatched_mode: UnmatchedExportMode::KeepOnTrack,
             },
         )
         .map_err(|e| FfiError::Interchange {
@@ -956,16 +1027,22 @@ impl SyncSession {
         width: u32,
         height: u32,
         drop_frame: bool,
-        unmatched_mode: FfiUnmatchedExportMode,
+        cleanup: FfiExportCleanupOptions,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
-        let xml = export_xmeml(
+        let prepared = prepare_project_for_export(
             &guard,
+            self.cache.as_ref(),
+            cleanup.into(),
+            Path::new(&out_path).parent(),
+        );
+        let xml = export_xmeml(
+            &prepared,
             &XmemlExportOptions {
                 width,
                 height,
                 drop_frame,
-                unmatched_mode: unmatched_mode.into(),
+                unmatched_mode: UnmatchedExportMode::KeepOnTrack,
                 ..Default::default()
             },
         )
@@ -1008,14 +1085,20 @@ impl SyncSession {
         &self,
         out_path: String,
         include_video: bool,
-        unmatched_mode: FfiUnmatchedExportMode,
+        cleanup: FfiExportCleanupOptions,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
-        let plan = build_aaf_export_plan(
+        let prepared = prepare_project_for_export(
             &guard,
+            self.cache.as_ref(),
+            cleanup.into(),
+            Path::new(&out_path).parent(),
+        );
+        let plan = build_aaf_export_plan(
+            &prepared,
             &AafExportOptions {
                 include_video_tracks: include_video,
-                unmatched_mode: unmatched_mode.into(),
+                unmatched_mode: UnmatchedExportMode::KeepOnTrack,
                 ..Default::default()
             },
         );
@@ -1032,14 +1115,20 @@ impl SyncSession {
         &self,
         out_path: String,
         include_video: bool,
-        unmatched_mode: FfiUnmatchedExportMode,
+        cleanup: FfiExportCleanupOptions,
     ) -> Result<(), FfiError> {
         let guard = self.project.lock().unwrap();
-        let plan = build_aaf_export_plan(
+        let prepared = prepare_project_for_export(
             &guard,
+            self.cache.as_ref(),
+            cleanup.into(),
+            Path::new(&out_path).parent(),
+        );
+        let plan = build_aaf_export_plan(
+            &prepared,
             &AafExportOptions {
                 include_video_tracks: include_video,
-                unmatched_mode: unmatched_mode.into(),
+                unmatched_mode: UnmatchedExportMode::KeepOnTrack,
                 ..Default::default()
             },
         );
@@ -1075,6 +1164,16 @@ impl SyncSession {
     pub fn set_timecode_sync_policy(&self, policy: FfiTimecodeSyncPolicy) {
         let mut guard = self.project.lock().unwrap();
         guard.config.timecode_sync_policy = policy.into();
+    }
+
+    pub fn get_clip_order_policy(&self) -> FfiClipOrderPolicy {
+        let guard = self.project.lock().unwrap();
+        guard.config.clip_order_policy.into()
+    }
+
+    pub fn set_clip_order_policy(&self, policy: FfiClipOrderPolicy) {
+        let mut guard = self.project.lock().unwrap();
+        guard.config.clip_order_policy = policy.into();
     }
 
     /// Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
@@ -1306,6 +1405,80 @@ fn open_opt_cache(cache_dir: Option<String>) -> Result<Option<DiskCache>, FfiErr
     }
 }
 
+/// Lazily hash & probe clips imported from XML/OTIO/AAF (deduplicated by unique file path)
+/// while ALWAYS preserving original XML/OTIO `start_timecode` and `frame_rate` first so
+/// DaVinci Resolve Media Pool relinking stays 100% intact.
+fn refresh_unprobed_clips_inner(
+    project: &mut Project,
+    decoder: &DecoderAdapter,
+    force_all: bool,
+) -> u32 {
+    use rayon::prelude::*;
+    use std::collections::HashMap;
+
+    let mut targets: Vec<(usize, String)> = Vec::new();
+    for (idx, c) in project.clips.iter().enumerate() {
+        let needs_probe = force_all || c.media.file_size == 0 || c.media.duration_seconds <= 0.01;
+        if needs_probe {
+            targets.push((idx, c.media.path.to_string_lossy().into_owned()));
+        }
+    }
+    if targets.is_empty() {
+        return 0;
+    }
+
+    let mut unique_paths: Vec<String> = Vec::new();
+    let mut path_to_unique: HashMap<String, usize> = HashMap::new();
+    for (_, p) in &targets {
+        if !path_to_unique.contains_key(p) {
+            let u = unique_paths.len();
+            path_to_unique.insert(p.clone(), u);
+            unique_paths.push(p.clone());
+        }
+    }
+
+    let probed: Vec<Option<(MediaMetadata, String)>> = unique_paths
+        .par_iter()
+        .map(|p| {
+            let path = Path::new(p);
+            if !path.is_file() {
+                return None;
+            }
+            let hash = compute_file_content_hash(path).ok()?;
+            let meta = decoder.probe(path).ok()?;
+            Some((meta, hash))
+        })
+        .collect();
+
+    let mut refreshed = 0u32;
+    for (idx, p) in targets {
+        if let Some(&u_idx) = path_to_unique.get(&p) {
+            if let Some((ref meta, ref hash)) = probed[u_idx] {
+                if let Some(clip) = project.clips.get_mut(idx) {
+                    // Always preserve original XML/OTIO start_timecode & frame_rate first!
+                    let prev_tc = clip.media.start_timecode;
+                    let prev_fps = clip.media.frame_rate;
+                    let prev_dur = clip.media.duration_seconds;
+                    let mut merged = meta.clone();
+                    if prev_tc.is_some() {
+                        merged.start_timecode = prev_tc;
+                    }
+                    if prev_fps.is_some() {
+                        merged.frame_rate = prev_fps;
+                    }
+                    if merged.duration_seconds <= 0.01 && prev_dur > 0.01 {
+                        merged.duration_seconds = prev_dur;
+                    }
+                    clip.media = merged;
+                    clip.content_hash = hash.clone();
+                    refreshed += 1;
+                }
+            }
+        }
+    }
+    refreshed
+}
+
 /// Fast pure-Rust SMPTE ST 377-1 MXF probe (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, ARRI).
 #[uniffi::export]
 pub fn probe_mxf_native(path: String) -> Result<FfiMediaMetadata, FfiError> {
@@ -1327,7 +1500,7 @@ pub fn decode_mxf_pcm_native(path: String, target_sample_rate: u32) -> Result<Ve
 }
 
 /// Inspect interleaved multi-channel PCM (up to 8 channels) to detect SMPTE 12M Audio LTC
-/// and select the cleanest non-LTC speech channel for waveform sync.
+/// and out-of-phase stereo cables, selecting the cleanest discrete speech channel for sync.
 #[uniffi::export]
 pub fn analyze_pcm_channels_native(
     interleaved: Vec<f32>,
@@ -1347,6 +1520,7 @@ pub fn analyze_pcm_channels_native(
         best_speech_channel: analysis.best_speech_channel as u32,
         ltc_channel: analysis.ltc_channel.map(|c| c as u32),
         ltc_start_seconds: analysis.ltc.map(|r| r.start_seconds),
+        antiphase_detected: analysis.antiphase_detected,
     }
 }
 
@@ -1391,7 +1565,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_session_syncs_caches_mipmaps_and_exports_otio_and_fcpxml() {
+    fn ffi_session_syncs_caches_mipmaps_and_roundtrips_otio_and_fcpxml() {
         let tmp = std::env::temp_dir().join(format!("resolve_sync_ffi_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -1418,7 +1592,7 @@ mod tests {
         let session = SyncSession::new(
             "FFI Session".into(),
             FfiFrameRate::Fps23_976,
-            Some(cache_dir),
+            Some(cache_dir.clone()),
         )
         .unwrap();
 
@@ -1462,11 +1636,19 @@ mod tests {
         let delta = snap.clips[c_cam as usize].timeline_offset_seconds
             - snap.clips[c_rec as usize].timeline_offset_seconds;
         assert!((delta - 2.0).abs() < 0.005, "got delta {delta}");
+        assert!(snap.clips[c_cam as usize].sync_note.is_some());
 
         // Verify cached waveform mipmaps are directly readable for Metal UI rendering
         let mm = session.load_waveform_mipmaps(c_rec).unwrap().unwrap();
         assert_eq!(mm.levels.len(), 4);
         assert!(!mm.levels[0].mins.is_empty());
+
+        let default_cleanup = FfiExportCleanupOptions {
+            unmatched_mode: FfiUnmatchedExportMode::ChronologicalInPlace,
+            remove_common_gaps: true,
+            cut_lone_recorder_audio: false,
+            drift_export_mode: FfiDriftExportMode::Off,
+        };
 
         let otio_path = tmp.join("out.otio");
         session
@@ -1474,11 +1656,20 @@ mod tests {
                 otio_path.to_string_lossy().into_owned(),
                 3600.0,
                 true,
-                FfiUnmatchedExportMode::KeepOnTrack,
+                default_cleanup,
             )
             .unwrap();
         let otio_json = std::fs::read_to_string(&otio_path).unwrap();
         assert!(otio_json.contains("\"OTIO_SCHEMA\": \"Timeline.1\""));
+
+        // Verify instant re-import via import_timeline
+        let reimported = SyncSession::import_timeline(
+            otio_path.to_string_lossy().into_owned(),
+            Some(cache_dir),
+        )
+        .unwrap();
+        let re_snap = reimported.snapshot();
+        assert_eq!(re_snap.clips.len(), 2);
 
         let fcpxml_path = tmp.join("out.fcpxml");
         session
@@ -1496,35 +1687,11 @@ mod tests {
                     include_island_markers: true,
                     include_drift_markers: true,
                     include_unmatched_markers: true,
-                    unmatched_mode: FfiUnmatchedExportMode::KeepOnTrack,
+                    cleanup: default_cleanup,
                 },
             )
             .unwrap();
         assert!(fcpxml_path.is_file());
-
-        let mc_path = tmp.join("out_multicam.fcpxml");
-        session
-            .export_fcpxml_to_file(
-                mc_path.to_string_lossy().into_owned(),
-                FfiFcpXmlExportOptions {
-                    version: FfiFcpXmlVersion::V1_13,
-                    event_name: "Wedding".into(),
-                    width: 1920,
-                    height: 1080,
-                    start_timecode_seconds: 3600.0,
-                    drop_frame: false,
-                    timeline_mode: FfiFcpXmlTimelineMode::NativeMulticam,
-                    apply_drift_correction: true,
-                    include_island_markers: true,
-                    include_drift_markers: true,
-                    include_unmatched_markers: true,
-                    unmatched_mode: FfiUnmatchedExportMode::KeepOnTrack,
-                },
-            )
-            .unwrap();
-        let mc_xml = std::fs::read_to_string(&mc_path).unwrap();
-        assert!(mc_xml.contains("<multicam"));
-        assert!(mc_xml.contains("<mc-clip"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

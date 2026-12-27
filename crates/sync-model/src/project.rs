@@ -99,16 +99,35 @@ pub struct Clip {
     pub content_hash: String,
     /// Placed timeline start offset in seconds.
     pub timeline_offset_seconds: f64,
+    /// Trim start inside source media (seconds from start of media file, default 0.0).
+    /// Preserves pre-trimmed XML/OTIO/AAF clips and powers Cut Lone Audio & Zero-Compound-Clip drift splits.
+    #[serde(default)]
+    pub source_in_seconds: f64,
+    /// Optional trimmed active duration in seconds (`None` = full `media.duration_seconds - source_in_seconds`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_duration_seconds: Option<f64>,
     pub island_id: Option<IslandId>,
     pub status: SyncStatus,
     /// When locked, re-sync treats this clip's timeline offset as a fixed anchor.
     pub locked: bool,
     pub drift_warning: Option<DriftWarning>,
+    /// Human-readable Sync Log diagnostic note (e.g. "GCC-PHAT lock", "4-Band Reverb Rescue", "No audio track").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_note: Option<String>,
 }
 
 impl Clip {
+    /// Active timeline duration in seconds (respects trimmed `source_duration_seconds` while
+    /// keeping `media.duration_seconds` intact as the full source asset length for NLE conform).
+    pub fn active_duration_seconds(&self) -> f64 {
+        match self.source_duration_seconds {
+            Some(d) if d.is_finite() && d > 0.0 => d,
+            _ => (self.media.duration_seconds - self.source_in_seconds).max(0.01),
+        }
+    }
+
     pub fn timeline_end_seconds(&self) -> f64 {
-        self.timeline_offset_seconds + self.media.duration_seconds
+        self.timeline_offset_seconds + self.active_duration_seconds()
     }
 
     pub fn export_start_time(&self, timeline_fps: FrameRate, is_video_track: bool) -> RationalTime {
@@ -141,7 +160,7 @@ pub enum SyncMode {
     #[default]
     Normal,
     /// Deeper bad-audio rescue: wider speech-active window search, soft-AGC leveling,
-    /// 4-band zero-phase energy envelope fallback, and relaxed verification thresholds.
+    /// full-length 4-band zero-phase energy envelope rescue, and relaxed verification thresholds.
     DeepBadAudio,
 }
 
@@ -159,16 +178,57 @@ pub enum TimecodeSyncPolicy {
     ForceTcLtc,
 }
 
+/// Chronological clip ordering protection for disambiguating repeating music / DJ beats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ClipOrderPolicy {
+    /// Wrong-clock-safe automatic tie-breaking using same-track order & valid timestamps when consistent.
+    #[default]
+    Auto,
+    /// Prefer file creation / recording timestamp ordering.
+    ByDateTime,
+    /// Prefer filename alphabetical/numeric ordering (`C0001 -> C0002 -> C0003`).
+    ByFilename,
+    /// Ignore clip ordering heuristics completely (pure audio correlation score only).
+    Ignore,
+}
+
 /// How unmatched / silent B-roll clips are placed when exporting timelines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum UnmatchedExportMode {
     /// Keep unmatched clips on their original camera/audio tracks at the end of the timeline.
     #[default]
     KeepOnTrack,
+    /// Interleave unmatched clips chronologically between synced neighbors on their own track
+    /// (wrong-clock-safe: uses same-track sequence order so silent B-roll lands in context).
+    ChronologicalInPlace,
     /// Group all unmatched clips onto a dedicated trailing `B-Roll / Unmatched` track.
     SeparateBRollTrack,
     /// Omit unmatched clips from the exported timeline.
     Exclude,
+}
+
+/// Zero-Compound-Clip clock drift handling during export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DriftExportMode {
+    /// Default: leave clips untouched and attach drift warning markers only (0 Compound Clips).
+    #[default]
+    Off,
+    /// Split drifted long clips at quiet silence valleys and realign each piece (0 Compound Clips, 0 re-encode).
+    AutoSplitAtSilence,
+    /// Bake windowed-sinc resampled drift-free WAVs into `_ConformedAudio/` beside export (0 Compound Clips).
+    AutoBakeWav,
+}
+
+/// Bundled timeline cleanup & drift options applied during export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExportCleanupOptions {
+    pub unmatched_mode: UnmatchedExportMode,
+    /// Compact empty gaps (> 2s) common to all tracks down to 1s.
+    pub remove_common_gaps: bool,
+    /// Trim dead portions of External Audio recordings where no camera was rolling (±2s handles).
+    pub cut_lone_recorder_audio: bool,
+    /// Zero-Compound-Clip drift fix applied on export.
+    pub drift_export_mode: DriftExportMode,
 }
 
 /// Configurable parameters for the audio sync pipeline.
@@ -202,6 +262,9 @@ pub struct SyncConfig {
     /// Hybrid timecode / audio LTC policy (`Auto` by default).
     #[serde(default)]
     pub timecode_sync_policy: TimecodeSyncPolicy,
+    /// Chronological clip ordering protection (`Auto` by default).
+    #[serde(default)]
+    pub clip_order_policy: ClipOrderPolicy,
 }
 
 impl SyncConfig {
@@ -228,7 +291,7 @@ impl Default for SyncConfig {
             analysis_sample_rate: 8_000,
             min_gcc_zscore: 9.0,
             min_gcc_psr: 1.55,
-            min_drift_overlap_seconds: 120.0,
+            min_drift_overlap_seconds: 60.0,
             drift_warning_ppm: 15.0,
             drift_warning_frames: 0.5,
             max_cycle_residual_seconds: 0.035,
@@ -238,6 +301,7 @@ impl Default for SyncConfig {
             track_overlap_tolerance_seconds: 0.15,
             sync_mode: SyncMode::Normal,
             timecode_sync_policy: TimecodeSyncPolicy::Auto,
+            clip_order_policy: ClipOrderPolicy::Auto,
         }
     }
 }
@@ -297,10 +361,13 @@ impl Project {
             media,
             content_hash,
             timeline_offset_seconds: 0.0,
+            source_in_seconds: 0.0,
+            source_duration_seconds: None,
             island_id: None,
             status: SyncStatus::Pending,
             locked: false,
             drift_warning: None,
+            sync_note: None,
         });
         id
     }
@@ -426,6 +493,7 @@ impl Project {
             clip.island_id = None;
             clip.locked = false;
             clip.drift_warning = None;
+            clip.sync_note = None;
         }
         self.layout_tracks_chronologically(0.5);
     }
@@ -433,61 +501,368 @@ impl Project {
     /// Return a cloned `Project` transformed according to `UnmatchedExportMode` so
     /// OTIO, FCPXML, FCP7 XML, and AAF exporters all share identical unmatched B-roll handling.
     pub fn prepared_for_export(&self, mode: UnmatchedExportMode) -> Project {
-        match mode {
-            UnmatchedExportMode::KeepOnTrack => self.clone(),
+        self.prepared_for_export_with_cleanup(
+            ExportCleanupOptions {
+                unmatched_mode: mode,
+                ..Default::default()
+            },
+            |_clip, ideal_sec| ideal_sec,
+        )
+    }
+
+    /// Full Syncaila-grade + Zero-Compound-Clip export preparation pipeline:
+    /// 1. Unmatched clip placement (`KeepOnTrack`, `ChronologicalInPlace`, `SeparateBRollTrack`, `Exclude`).
+    /// 2. Optional `Cut Lone Recorder Audio` (trims dead External Audio outside camera coverage ±2s).
+    /// 3. Optional `AutoSplitAtSilence` drift fix (splits drifted clips at quiet pauses via `quiet_split_fn`).
+    /// 4. Optional `Remove Common Gaps` (compacts multi-track dead gaps > 2s down to 1s).
+    pub fn prepared_for_export_with_cleanup<F>(
+        &self,
+        cleanup: ExportCleanupOptions,
+        quiet_split_fn: F,
+    ) -> Project
+    where
+        F: Fn(&Clip, f64) -> f64,
+    {
+        let mut out = self.clone();
+
+        // 1. Unmatched clip handling
+        match cleanup.unmatched_mode {
+            UnmatchedExportMode::KeepOnTrack => {}
             UnmatchedExportMode::Exclude => {
-                let mut out = self.clone();
                 out.clips
                     .retain(|c| !matches!(c.status, SyncStatus::Unmatched));
-                for (i, c) in out.clips.iter_mut().enumerate() {
-                    c.id = ClipId(i as u32);
-                }
-                out
             }
             UnmatchedExportMode::SeparateBRollTrack => {
-                let mut out = self.clone();
                 let has_unmatched = out
                     .clips
                     .iter()
                     .any(|c| matches!(c.status, SyncStatus::Unmatched));
-                if !has_unmatched {
-                    return out;
-                }
-                let synced_end = out
-                    .clips
-                    .iter()
-                    .filter(|c| !matches!(c.status, SyncStatus::Unmatched))
-                    .map(|c| c.timeline_end_seconds())
-                    .fold(0.0f64, f64::max);
-                let broll_cam = out.add_track("B-Roll / Unmatched", TrackKind::Camera);
-                let mut cursor = if synced_end > 0.0 {
-                    synced_end + out.config.island_gap_seconds.max(2.0)
-                } else {
-                    0.0
-                };
-                let mut unmatched_indices: Vec<usize> = out
-                    .clips
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| matches!(c.status, SyncStatus::Unmatched))
-                    .map(|(i, _)| i)
-                    .collect();
-                unmatched_indices.sort_by(|&a, &b| {
-                    let ta = out.clips[a].media.creation_timestamp_unix;
-                    let tb = out.clips[b].media.creation_timestamp_unix;
-                    match (ta, tb) {
-                        (Some(x), Some(y)) => x.cmp(&y),
-                        _ => out.clips[a].name.cmp(&out.clips[b].name),
+                if has_unmatched {
+                    let synced_end = out
+                        .clips
+                        .iter()
+                        .filter(|c| !matches!(c.status, SyncStatus::Unmatched))
+                        .map(|c| c.timeline_end_seconds())
+                        .fold(0.0f64, f64::max);
+                    let broll_cam = out.add_track("Unmatched B-Roll", TrackKind::Camera);
+                    let mut cursor = if synced_end > 0.0 {
+                        synced_end + out.config.island_gap_seconds.max(2.0)
+                    } else {
+                        0.0
+                    };
+                    let mut unmatched_indices: Vec<usize> = out
+                        .clips
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| matches!(c.status, SyncStatus::Unmatched))
+                        .map(|(i, _)| i)
+                        .collect();
+                    unmatched_indices.sort_by(|&a, &b| {
+                        out.clips[a]
+                            .name
+                            .cmp(&out.clips[b].name)
+                            .then_with(|| out.clips[a].id.cmp(&out.clips[b].id))
+                    });
+                    for idx in unmatched_indices {
+                        out.clips[idx].track_id = broll_cam;
+                        out.clips[idx].timeline_offset_seconds = cursor;
+                        cursor += out.clips[idx].active_duration_seconds().max(0.04) + 1.0;
                     }
-                });
-                for idx in unmatched_indices {
-                    out.clips[idx].track_id = broll_cam;
-                    out.clips[idx].timeline_offset_seconds = cursor;
-                    cursor += out.clips[idx].media.duration_seconds.max(0.04) + 1.0;
                 }
-                out
+            }
+            UnmatchedExportMode::ChronologicalInPlace => {
+                // Wrong-clock-safe chronological placement:
+                // For each track independently, order clips by same-track sequence (`name` / `id`),
+                // then place each unmatched clip cleanly right after its previous synced neighbor
+                // without overlapping the next synced neighbor (falling back to tail only if no gap fits).
+                let track_ids: Vec<TrackId> = out.tracks.iter().map(|t| t.id).collect();
+                for tid in track_ids {
+                    let mut indices: Vec<usize> = out
+                        .clips
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.track_id == tid)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if !indices
+                        .iter()
+                        .any(|&i| matches!(out.clips[i].status, SyncStatus::Unmatched))
+                    {
+                        continue;
+                    }
+                    // Sort by track sequence (filename natural/lex order, then original clip ID)
+                    indices.sort_by(|&a, &b| {
+                        out.clips[a]
+                            .name
+                            .cmp(&out.clips[b].name)
+                            .then_with(|| out.clips[a].id.cmp(&out.clips[b].id))
+                    });
+
+                    // Collect occupied intervals of synced/locked clips on this track
+                    let mut occupied: Vec<(f64, f64)> = indices
+                        .iter()
+                        .copied()
+                        .filter(|&i| !matches!(out.clips[i].status, SyncStatus::Unmatched))
+                        .map(|i| {
+                            (
+                                out.clips[i].timeline_offset_seconds,
+                                out.clips[i].timeline_end_seconds(),
+                            )
+                        })
+                        .collect();
+                    occupied.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+                    let track_tail_base = occupied
+                        .iter()
+                        .map(|(_, e)| *e)
+                        .fold(0.0f64, f64::max);
+                    let mut tail_cursor = if track_tail_base > 0.0 {
+                        track_tail_base + 2.0
+                    } else {
+                        0.0
+                    };
+
+                    for pos in 0..indices.len() {
+                        let idx = indices[pos];
+                        if !matches!(out.clips[idx].status, SyncStatus::Unmatched) {
+                            continue;
+                        }
+                        let dur = out.clips[idx].active_duration_seconds();
+                        // Find nearest previous synced neighbor's end
+                        let prev_end = indices[..pos]
+                            .iter()
+                            .rev()
+                            .copied()
+                            .find(|&p| !matches!(out.clips[p].status, SyncStatus::Unmatched))
+                            .map(|p| out.clips[p].timeline_end_seconds());
+                        // Find nearest next synced neighbor's start
+                        let next_start = indices[pos + 1..]
+                            .iter()
+                            .copied()
+                            .find(|&n| !matches!(out.clips[n].status, SyncStatus::Unmatched))
+                            .map(|n| out.clips[n].timeline_offset_seconds);
+
+                        let candidate = match (prev_end, next_start) {
+                            (Some(pe), Some(ns)) if ns - pe >= dur + 0.5 => Some(pe + 0.25),
+                            (Some(pe), None) => Some(pe + 0.5),
+                            (None, Some(ns)) if ns >= dur + 0.5 => Some((ns - dur - 0.25).max(0.0)),
+                            _ => None,
+                        };
+
+                        let chosen = if let Some(cand) = candidate {
+                            let overlaps = occupied
+                                .iter()
+                                .any(|&(s, e)| cand < e - 0.02 && cand + dur > s + 0.02);
+                            if !overlaps {
+                                cand
+                            } else {
+                                let t = tail_cursor;
+                                tail_cursor += dur + 1.0;
+                                t
+                            }
+                        } else {
+                            let t = tail_cursor;
+                            tail_cursor += dur + 1.0;
+                            t
+                        };
+
+                        out.clips[idx].timeline_offset_seconds = chosen;
+                        occupied.push((chosen, chosen + dur));
+                    }
+                }
             }
         }
+
+        // 2. Cut Lone Recorder Audio (trims dead External Audio outside camera coverage ±2s handles)
+        if cleanup.cut_lone_recorder_audio {
+            let mut cam_intervals: Vec<(f64, f64)> = out
+                .clips
+                .iter()
+                .filter(|c| {
+                    out.tracks
+                        .get(c.track_id.0 as usize)
+                        .map(|t| t.kind == TrackKind::Camera)
+                        .unwrap_or(false)
+                        && !matches!(c.status, SyncStatus::Unmatched)
+                })
+                .map(|c| {
+                    (
+                        (c.timeline_offset_seconds - 2.0).max(0.0),
+                        c.timeline_end_seconds() + 2.0,
+                    )
+                })
+                .collect();
+
+            if !cam_intervals.is_empty() {
+                cam_intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut merged: Vec<(f64, f64)> = Vec::new();
+                for (s, e) in cam_intervals {
+                    if let Some(last) = merged.last_mut() {
+                        if s <= last.1 + 0.5 {
+                            last.1 = last.1.max(e);
+                            continue;
+                        }
+                    }
+                    merged.push((s, e));
+                }
+
+                let mut new_clips: Vec<Clip> = Vec::with_capacity(out.clips.len());
+                for clip in out.clips.drain(..) {
+                    let is_ext_audio = out
+                        .tracks
+                        .get(clip.track_id.0 as usize)
+                        .map(|t| t.kind == TrackKind::ExternalAudio)
+                        .unwrap_or(false);
+                    if !is_ext_audio || matches!(clip.status, SyncStatus::Unmatched) {
+                        new_clips.push(clip);
+                        continue;
+                    }
+                    let c_start = clip.timeline_offset_seconds;
+                    let c_end = clip.timeline_end_seconds();
+                    let mut pieces_added = 0usize;
+                    for &(ms, me) in &merged {
+                        let isect_s = c_start.max(ms);
+                        let isect_e = c_end.min(me);
+                        if isect_e - isect_s >= 0.5 {
+                            let mut piece = clip.clone();
+                            let delta_in = isect_s - c_start;
+                            piece.timeline_offset_seconds = isect_s;
+                            piece.source_in_seconds = clip.source_in_seconds + delta_in;
+                            piece.source_duration_seconds = Some(isect_e - isect_s);
+                            new_clips.push(piece);
+                            pieces_added += 1;
+                        }
+                    }
+                    // If no camera overlapped this external audio clip at all, keep original untouched
+                    if pieces_added == 0 {
+                        new_clips.push(clip);
+                    }
+                }
+                out.clips = new_clips;
+            }
+        }
+
+        // 3. Zero-Compound-Clip Auto-Split Drifted Audio at Quiet Silence Valleys
+        if cleanup.drift_export_mode == DriftExportMode::AutoSplitAtSilence {
+            let fps = out.timeline_fps.as_f64();
+            let mut new_clips: Vec<Clip> = Vec::with_capacity(out.clips.len());
+            for clip in out.clips.drain(..) {
+                let Some(dw) = clip.drift_warning else {
+                    new_clips.push(clip);
+                    continue;
+                };
+                let dur = clip.active_duration_seconds();
+                let total_slip_frames = (dw.ppm.abs() * 1e-6 * dur) * fps;
+                if total_slip_frames < 0.75 || dur < 30.0 {
+                    new_clips.push(clip);
+                    continue;
+                }
+                // Number of segments so residual drift per segment stays <= ~0.4 frames
+                let num_segs = ((total_slip_frames / 0.75).ceil() as usize).clamp(2, 64);
+                let step = dur / num_segs as f64;
+                let mut split_points: Vec<f64> = Vec::with_capacity(num_segs + 1);
+                split_points.push(clip.source_in_seconds);
+                for k in 1..num_segs {
+                    let ideal_src = clip.source_in_seconds + step * k as f64;
+                    let quiet_src = quiet_split_fn(&clip, ideal_src);
+                    let prev = *split_points.last().unwrap();
+                    let max_allowed = clip.source_in_seconds + dur - 2.0;
+                    let clamped = quiet_src.clamp(prev + 2.0, max_allowed.max(prev + 2.0));
+                    if clamped < clip.source_in_seconds + dur - 0.5 {
+                        split_points.push(clamped);
+                    }
+                }
+                split_points.push(clip.source_in_seconds + dur);
+
+                // Drift sign: `dw.ppm` is relative clock drift in ppm; compensate each piece's
+                // timeline start by `-dw.ppm * 1e-6 * elapsed_mid` so every segment stays dead-locked!
+                let ppm_factor = dw.ppm * 1e-6;
+                for w in split_points.windows(2) {
+                    let s_in = w[0];
+                    let s_out = w[1];
+                    let seg_dur = s_out - s_in;
+                    if seg_dur < 0.25 {
+                        continue;
+                    }
+                    let rel_start = s_in - clip.source_in_seconds;
+                    let rel_mid = rel_start + seg_dur * 0.5;
+                    let drift_comp_sec = -ppm_factor * rel_mid;
+                    let mut seg = clip.clone();
+                    seg.source_in_seconds = s_in;
+                    seg.source_duration_seconds = Some(seg_dur);
+                    seg.timeline_offset_seconds =
+                        (clip.timeline_offset_seconds + rel_start + drift_comp_sec).max(0.0);
+                    seg.drift_warning = None; // Drift resolved via zero-compound-clip silence splits
+                    seg.sync_note = Some(format!(
+                        "Drift auto-split at silence ({:+.1} ppm resolved)",
+                        dw.ppm
+                    ));
+                    new_clips.push(seg);
+                }
+            }
+            out.clips = new_clips;
+        }
+
+        // 4. Remove Common Gaps (compact multi-track dead intervals > 2.0s down to 1.0s)
+        if cleanup.remove_common_gaps && !out.clips.is_empty() {
+            let mut intervals: Vec<(f64, f64)> = out
+                .clips
+                .iter()
+                .map(|c| (c.timeline_offset_seconds, c.timeline_end_seconds()))
+                .collect();
+            intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+            let mut merged: Vec<(f64, f64)> = Vec::new();
+            for (s, e) in intervals {
+                if let Some(last) = merged.last_mut() {
+                    if s <= last.1 {
+                        last.1 = last.1.max(e);
+                        continue;
+                    }
+                }
+                merged.push((s, e));
+            }
+
+            // Build cumulative shift schedule for gaps > 2.0s (leaving a clean 1.0s breather)
+            let mut shifts: Vec<(f64 /*gap_end*/, f64 /*removed_sec*/)> = Vec::new();
+            if let Some(&(first_start, _)) = merged.first() {
+                if first_start > 0.5 {
+                    shifts.push((first_start, first_start));
+                }
+            }
+            for w in merged.windows(2) {
+                let gap = w[1].0 - w[0].1;
+                if gap > 2.0 {
+                    shifts.push((w[1].0, gap - 1.0));
+                }
+            }
+
+            if !shifts.is_empty() {
+                let shift_at = |t: f64| -> f64 {
+                    let mut total = 0.0;
+                    for &(threshold, removed) in &shifts {
+                        if t >= threshold - 1e-4 {
+                            total += removed;
+                        }
+                    }
+                    total
+                };
+                for clip in &mut out.clips {
+                    let delta = shift_at(clip.timeline_offset_seconds);
+                    clip.timeline_offset_seconds = (clip.timeline_offset_seconds - delta).max(0.0);
+                }
+                for isl in &mut out.islands {
+                    let delta = shift_at(isl.start_seconds);
+                    isl.start_seconds = (isl.start_seconds - delta).max(0.0);
+                }
+            }
+        }
+
+        // Renumber clip IDs deterministically
+        for (i, c) in out.clips.iter_mut().enumerate() {
+            c.id = ClipId(i as u32);
+        }
+        out
     }
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), ModelError> {

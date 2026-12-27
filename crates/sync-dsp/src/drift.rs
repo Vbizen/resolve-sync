@@ -207,6 +207,56 @@ fn correct_drift_scalar_fallback(samples: &[f32], scale: f64, out_len: usize) ->
     out
 }
 
+/// Scan a mono PCM buffer within `[ideal_seconds - search_radius_seconds, ideal_seconds + search_radius_seconds]`
+/// using 50 ms RMS windows (25 ms hop) and return the timestamp (in seconds) of the quietest
+/// breath/silence valley for click-free Zero-Compound-Clip drift splitting.
+pub fn find_quietest_split_time(
+    pcm: &[f32],
+    sample_rate: u32,
+    ideal_seconds: f64,
+    search_radius_seconds: f64,
+) -> f64 {
+    if pcm.is_empty() || sample_rate == 0 {
+        return ideal_seconds;
+    }
+    let sr = sample_rate as f64;
+    let dur = pcm.len() as f64 / sr;
+    let clamped_ideal = ideal_seconds.clamp(0.5, (dur - 0.5).max(0.5));
+    let win = ((sample_rate as usize) / 20).max(64); // 50 ms
+    let hop = (win / 2).max(32); // 25 ms
+
+    let start_sec = (clamped_ideal - search_radius_seconds.max(0.5)).max(0.25);
+    let end_sec = (clamped_ideal + search_radius_seconds.max(0.5)).min((dur - 0.25).max(start_sec));
+
+    let start_idx = (start_sec * sr).round() as usize;
+    let end_idx = ((end_sec * sr).round() as usize).min(pcm.len());
+    if end_idx <= start_idx + win {
+        return clamped_ideal;
+    }
+
+    let mut best_pos = clamped_ideal;
+    let mut best_score = f64::INFINITY;
+    let mut pos = start_idx;
+    while pos + win <= end_idx {
+        let mut sum_sq = 0.0f64;
+        for &s in &pcm[pos..pos + win] {
+            let v = s as f64;
+            sum_sq += v * v;
+        }
+        let rms = (sum_sq / win as f64).sqrt();
+        let center_sec = (pos as f64 + win as f64 * 0.5) / sr;
+        // Slight proximity preference so ties pick the pause closest to ideal_seconds
+        let dist_penalty = 1.0 + 0.02 * (center_sec - clamped_ideal).abs();
+        let score = (rms + 1e-6) * dist_penalty;
+        if score < best_score {
+            best_score = score;
+            best_pos = center_sec;
+        }
+        pos += hop;
+    }
+    best_pos
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

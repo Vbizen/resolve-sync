@@ -1,17 +1,21 @@
-use crate::decoder::{DecodeError, MediaDecoder};
+use crate::decoder::{conform_drifted_wav, DecodeError, MediaDecoder};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use sync_cache::{CacheError, DiskCache, WaveformMipmaps};
 use sync_dsp::{
-    align_multiband_envelope, extract_fingerprint, find_envelope_offsets,
-    fine_align_pair_with_options, measure_clock_drift, ClipFingerprint, FingerprintIndex,
-    PrecomputedEnvelope,
+    align_multiband_envelope, extract_coarse_multiband_envelope, extract_fingerprint,
+    find_envelope_offsets, find_multiband_offsets, find_quietest_split_time,
+    fine_align_pair_with_options, measure_clock_drift, ClipFingerprint, CoarseMultiBandEnvelope,
+    FingerprintIndex, PrecomputedEnvelope,
 };
-use sync_model::{Project, SyncMode, SyncStatus, TimecodeSyncPolicy};
+use sync_model::{
+    ClipOrderPolicy, DriftExportMode, ExportCleanupOptions, Project, SyncConfidence, SyncMode,
+    SyncStatus, TimecodeSyncPolicy,
+};
 use sync_solver::{solve_global_timeline, MatchEdge};
 use thiserror::Error;
 
@@ -137,88 +141,118 @@ impl SyncEngine {
         let first_decode_err: Mutex<Option<DecodeError>> = Mutex::new(None);
         let decoded_audio_count = AtomicUsize::new(0);
 
-        let unique_ingested: Result<Vec<(Arc<Vec<f32>>, ClipFingerprint, Option<f64>)>, SyncError> =
-            unique_sources
-                .par_iter()
-                .map(|src| {
-                    if cancel.load(Ordering::Relaxed) {
-                        return Err(SyncError::Cancelled);
-                    }
+        struct IngestedSource {
+            pcm: Arc<Vec<f32>>,
+            fp: ClipFingerprint,
+            detected_ltc: Option<f64>,
+            decode_issue: Option<String>,
+        }
 
-                    if let Some(cache) = &self.cache {
-                        if let (Ok(Some(pcm)), Ok(Some(fp_bytes))) = (
-                            cache.get_pcm(&src.content_hash, sr),
-                            cache.get_fingerprint_blob(&src.content_hash, sr),
-                        ) {
-                            if let Some(fp) = ClipFingerprint::from_bytes(&fp_bytes) {
-                                cache_hits.fetch_add(src.clip_count, Ordering::Relaxed);
-                                if !pcm.is_empty() {
-                                    decoded_audio_count.fetch_add(1, Ordering::Relaxed);
-                                }
-                                let done =
-                                    ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
-                                        + src.clip_count;
-                                on_progress(SyncProgress {
-                                    phase: SyncPhase::Ingesting,
-                                    completed: done,
-                                    total: n,
-                                });
-                                return Ok((Arc::new(pcm), fp, None));
+        let unique_ingested: Result<Vec<IngestedSource>, SyncError> = unique_sources
+            .par_iter()
+            .map(|src| {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(SyncError::Cancelled);
+                }
+
+                if let Some(cache) = &self.cache {
+                    if let (Ok(Some(pcm)), Ok(Some(fp_bytes))) = (
+                        cache.get_pcm(&src.content_hash, sr),
+                        cache.get_fingerprint_blob(&src.content_hash, sr),
+                    ) {
+                        if let Some(fp) = ClipFingerprint::from_bytes(&fp_bytes) {
+                            cache_hits.fetch_add(src.clip_count, Ordering::Relaxed);
+                            if !pcm.is_empty() {
+                                decoded_audio_count.fetch_add(1, Ordering::Relaxed);
                             }
-                        }
-                    }
-
-                    cache_misses.fetch_add(1, Ordering::Relaxed);
-                    if src.clip_count > 1 {
-                        cache_hits.fetch_add(src.clip_count - 1, Ordering::Relaxed);
-                    }
-
-                    let (pcm, detected_ltc) = match decoder.decode_mono_pcm_with_ltc(&src.path, sr) {
-                        Ok(res) => res,
-                        Err(err) => {
-                            // Keep going if a single clip has no audio track (e.g. drone, still,
-                            // graphic, or offline B-roll); it will safely land as Unmatched
-                            // (or snap via TC/LTC if timecode-jammed).
-                            let mut slot = first_decode_err.lock().unwrap();
-                            if slot.is_none() {
-                                *slot = Some(err);
-                            }
-                            let done = ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
-                                + src.clip_count;
+                            let done =
+                                ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
+                                    + src.clip_count;
                             on_progress(SyncProgress {
                                 phase: SyncPhase::Ingesting,
                                 completed: done,
                                 total: n,
                             });
-                            return Ok((Arc::new(Vec::new()), ClipFingerprint::empty(sr), None));
+                            return Ok(IngestedSource {
+                                pcm: Arc::new(pcm),
+                                fp,
+                                detected_ltc: None,
+                                decode_issue: None,
+                            });
                         }
-                    };
+                    }
+                }
 
+                cache_misses.fetch_add(1, Ordering::Relaxed);
+                if src.clip_count > 1 {
+                    cache_hits.fetch_add(src.clip_count - 1, Ordering::Relaxed);
+                }
+
+                let (pcm, detected_ltc) = match decoder.decode_mono_pcm_with_ltc(&src.path, sr) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        let issue = match &err {
+                            DecodeError::NotFound(_) => "Media offline (file not found)".to_string(),
+                            DecodeError::Unsupported { reason, .. } => {
+                                let lower = reason.to_lowercase();
+                                if lower.contains("no audio") || lower.contains("audio track") {
+                                    "No audio track".to_string()
+                                } else {
+                                    format!("Audio decode unavailable ({reason})")
+                                }
+                            }
+                            DecodeError::Io(e) => format!("Media unreadable ({e})"),
+                        };
+                        let mut slot = first_decode_err.lock().unwrap();
+                        if slot.is_none() {
+                            *slot = Some(err);
+                        }
+                        let done = ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
+                            + src.clip_count;
+                        on_progress(SyncProgress {
+                            phase: SyncPhase::Ingesting,
+                            completed: done,
+                            total: n,
+                        });
+                        return Ok(IngestedSource {
+                            pcm: Arc::new(Vec::new()),
+                            fp: ClipFingerprint::empty(sr),
+                            detected_ltc: None,
+                            decode_issue: Some(issue),
+                        });
+                    }
+                };
+
+                if !pcm.is_empty() {
+                    decoded_audio_count.fetch_add(1, Ordering::Relaxed);
+                }
+                let fp = extract_fingerprint(&pcm, sr);
+
+                if let Some(cache) = &self.cache {
                     if !pcm.is_empty() {
-                        decoded_audio_count.fetch_add(1, Ordering::Relaxed);
+                        let mipmaps = WaveformMipmaps::build(sr, &pcm);
+                        let _ = cache.put_pcm(&src.content_hash, sr, &pcm);
+                        let _ = cache.put_mipmaps(&src.content_hash, &mipmaps);
+                        let _ =
+                            cache.put_fingerprint_blob(&src.content_hash, sr, &fp.to_bytes());
                     }
-                    let fp = extract_fingerprint(&pcm, sr);
+                }
 
-                    if let Some(cache) = &self.cache {
-                        if !pcm.is_empty() {
-                            let mipmaps = WaveformMipmaps::build(sr, &pcm);
-                            let _ = cache.put_pcm(&src.content_hash, sr, &pcm);
-                            let _ = cache.put_mipmaps(&src.content_hash, &mipmaps);
-                            let _ =
-                                cache.put_fingerprint_blob(&src.content_hash, sr, &fp.to_bytes());
-                        }
-                    }
-
-                    let done =
-                        ingest_done.fetch_add(src.clip_count, Ordering::Relaxed) + src.clip_count;
-                    on_progress(SyncProgress {
-                        phase: SyncPhase::Ingesting,
-                        completed: done,
-                        total: n,
-                    });
-                    Ok((Arc::new(pcm), fp, detected_ltc))
+                let done =
+                    ingest_done.fetch_add(src.clip_count, Ordering::Relaxed) + src.clip_count;
+                on_progress(SyncProgress {
+                    phase: SyncPhase::Ingesting,
+                    completed: done,
+                    total: n,
+                });
+                Ok(IngestedSource {
+                    pcm: Arc::new(pcm),
+                    fp,
+                    detected_ltc,
+                    decode_issue: None,
                 })
-                .collect();
+            })
+            .collect();
 
         let unique_ingested = unique_ingested?;
         let ingest_ms = t0.elapsed().as_millis();
@@ -229,12 +263,14 @@ impl SyncEngine {
 
         let mut pcms: Vec<Arc<Vec<f32>>> = Vec::with_capacity(n);
         let mut fingerprints: Vec<ClipFingerprint> = Vec::with_capacity(n);
+        let mut decode_issues: Vec<Option<String>> = Vec::with_capacity(n);
         for (clip_idx, &u_idx) in clip_to_unique.iter().enumerate() {
-            pcms.push(Arc::clone(&unique_ingested[u_idx].0));
-            fingerprints.push(unique_ingested[u_idx].1.clone());
-            // Non-destructively attach detected Audio LTC without ever modifying `start_timecode`!
+            pcms.push(Arc::clone(&unique_ingested[u_idx].pcm));
+            fingerprints.push(unique_ingested[u_idx].fp.clone());
+            decode_issues.push(unique_ingested[u_idx].decode_issue.clone());
+            // Non-destructive Audio LTC attach without ever mutating `start_timecode`.
             if project.clips[clip_idx].media.audio_ltc_seconds.is_none() {
-                if let Some(ltc_sec) = unique_ingested[u_idx].2 {
+                if let Some(ltc_sec) = unique_ingested[u_idx].detected_ltc {
                     project.clips[clip_idx].media.audio_ltc_seconds = Some(ltc_sec);
                 }
             }
@@ -299,42 +335,60 @@ impl SyncEngine {
 
         let cfg = &project.config;
         let is_deep = cfg.sync_mode == SyncMode::DeepBadAudio;
-        let fine_results: Result<Vec<Option<MatchEdge>>, SyncError> = candidates
-            .par_iter()
-            .map(|cand| {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(SyncError::Cancelled);
-                }
-                let mut edge = verify_pair_gcc(
-                    &pcms,
-                    cand.clip_a,
-                    cand.clip_b,
-                    cand.coarse_offset_seconds,
-                    sr,
-                    cfg,
-                    is_deep,
-                );
-                if edge.is_none() && is_deep {
-                    edge = verify_pair_multiband(
+        let fine_results: Result<Vec<Option<(MatchEdge, bool /*is_multiband*/)>>, SyncError> =
+            candidates
+                .par_iter()
+                .map(|cand| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(SyncError::Cancelled);
+                    }
+                    let mut is_mb = false;
+                    let mut edge = verify_pair_gcc(
                         &pcms,
                         cand.clip_a,
                         cand.clip_b,
                         cand.coarse_offset_seconds,
                         sr,
                         cfg,
+                        is_deep,
                     );
-                }
-                let done = align_done.fetch_add(1, Ordering::Relaxed) + 1;
-                on_progress(SyncProgress {
-                    phase: SyncPhase::FineAligning,
-                    completed: done,
-                    total: total_cands,
-                });
-                Ok(edge)
-            })
-            .collect();
+                    if edge.is_none() && is_deep {
+                        edge = verify_pair_multiband(
+                            &pcms,
+                            cand.clip_a,
+                            cand.clip_b,
+                            cand.coarse_offset_seconds,
+                            sr,
+                            cfg,
+                        );
+                        if edge.is_some() {
+                            is_mb = true;
+                        }
+                    }
+                    let done = align_done.fetch_add(1, Ordering::Relaxed) + 1;
+                    on_progress(SyncProgress {
+                        phase: SyncPhase::FineAligning,
+                        completed: done,
+                        total: total_cands,
+                    });
+                    Ok(edge.map(|e| (e, is_mb)))
+                })
+                .collect();
 
-        let mut verified_edges: Vec<MatchEdge> = fine_results?.into_iter().flatten().collect();
+        let mut verified_edges: Vec<MatchEdge> = Vec::new();
+        let mut multiband_clips: HashSet<usize> = HashSet::new();
+        let mut tc_clips: HashSet<usize> = HashSet::new();
+        let mut gcc_clips: HashSet<usize> = HashSet::new();
+        for (e, is_mb) in fine_results?.into_iter().flatten() {
+            if is_mb {
+                multiband_clips.insert(e.a);
+                multiband_clips.insert(e.b);
+            } else {
+                gcc_clips.insert(e.a);
+                gcc_clips.insert(e.b);
+            }
+            verified_edges.push(e);
+        }
         let fine_align_ms = t2.elapsed().as_millis();
 
         // Hybrid Timecode / Audio LTC edge injection (Pass 1)
@@ -344,6 +398,10 @@ impl SyncEngine {
             project.config.timecode_sync_policy,
         );
         if !tc_edges_p1.is_empty() {
+            for e in &tc_edges_p1 {
+                tc_clips.insert(e.a);
+                tc_clips.insert(e.b);
+            }
             verified_edges.extend(tc_edges_p1);
         }
 
@@ -357,7 +415,7 @@ impl SyncEngine {
         );
         let mut solve_ms = t_solve1.elapsed().as_millis();
 
-        // Pass 2: Spectral-Flux Onset-Envelope + Soft-AGC Rescue (+ 4-Band Zero-Phase in DeepBadAudio)
+        // Pass 2: All-Track Spectral-Flux Onset-Envelope + Full-Length 4-Band Log-Energy FFT Rescue
         // for unmatched clips, small detached islands, and zero-island bad-audio shoots.
         let t_rescue = Instant::now();
         let mut rescued_edges = 0usize;
@@ -376,7 +434,7 @@ impl SyncEngine {
                 .collect();
 
             if !solved.islands.is_empty() {
-                // Select up to 2 longest non-silent anchor clips per island (prioritize largest islands)
+                // Select up to 2 longest clips per DISTINCT track inside each island (all-track coverage!)
                 let mut island_order: Vec<usize> = (0..solved.islands.len()).collect();
                 island_order.sort_by(|&a, &b| {
                     solved.islands[b]
@@ -386,29 +444,48 @@ impl SyncEngine {
                 });
                 island_order.truncate(if is_deep { 12 } else { 8 });
 
+                let per_island_cap = if is_deep { 16 } else { 8 };
                 let mut island_anchors: Vec<(usize /*island_idx*/, Vec<usize> /*clip_indices*/)> =
                     Vec::new();
                 for isl_idx in island_order {
                     let isl = &solved.islands[isl_idx];
-                    let mut members: Vec<usize> = isl
-                        .clip_ids
-                        .iter()
-                        .map(|c| c.0 as usize)
-                        .filter(|&i| !fingerprints[i].onset_envelope.is_empty())
-                        .collect();
+                    let mut by_track: HashMap<u32, Vec<usize>> = HashMap::new();
+                    for cid in &isl.clip_ids {
+                        let i = cid.0 as usize;
+                        if !fingerprints[i].onset_envelope.is_empty() {
+                            by_track
+                                .entry(project.clips[i].track_id.0)
+                                .or_default()
+                                .push(i);
+                        }
+                    }
+                    let mut members: Vec<usize> = Vec::new();
+                    let mut tids: Vec<u32> = by_track.keys().copied().collect();
+                    tids.sort_unstable();
+                    for tid in tids {
+                        if let Some(list) = by_track.get_mut(&tid) {
+                            list.sort_by(|&a, &b| {
+                                project.clips[b]
+                                    .media
+                                    .duration_seconds
+                                    .total_cmp(&project.clips[a].media.duration_seconds)
+                            });
+                            members.extend(list.iter().take(if is_deep { 2 } else { 1 }).copied());
+                        }
+                    }
                     members.sort_by(|&a, &b| {
                         project.clips[b]
                             .media
                             .duration_seconds
                             .total_cmp(&project.clips[a].media.duration_seconds)
                     });
-                    members.truncate(if is_deep { 3 } else { 2 });
+                    members.truncate(per_island_cap);
                     if !members.is_empty() {
                         island_anchors.push((isl_idx, members));
                     }
                 }
 
-                // 1) All currently Unmatched clips (that actually have decoded audio) vs top island anchors
+                // 1) All currently Unmatched clips (that actually have decoded audio) vs all-track island anchors
                 for p in &solved.placements {
                     if matches!(p.status, SyncStatus::Unmatched) {
                         let q = p.clip_index;
@@ -515,10 +592,12 @@ impl SyncEngine {
                     total: total_rescue,
                 });
 
-                // Precompute forward FFT once per (anchor, fft_len) bucket so long 1-hour
-                // master recorders are not FFT'd over and over for every unmatched clip.
+                // Precompute forward FFT once per (anchor, fft_len) bucket for 1-band spectral-flux
                 let mut needed_anchor_ffts: HashSet<(usize, usize)> = HashSet::new();
+                let mut rescue_clip_set: HashSet<usize> = HashSet::new();
                 for &(ref_idx, q_idx) in &rescue_jobs {
+                    rescue_clip_set.insert(ref_idx);
+                    rescue_clip_set.insert(q_idx);
                     let n_ref = fingerprints[ref_idx].onset_envelope.len();
                     let n_q = fingerprints[q_idx].onset_envelope.len();
                     if n_ref > 0 && n_q > 0 {
@@ -538,9 +617,35 @@ impl SyncEngine {
                     })
                     .collect();
 
+                // Precompute 4-band log-energy coarse envelopes in parallel when DeepBadAudio is enabled
+                // (or on small shoots where unmatched clips remain), enabling global phase-invariant
+                // church-reverb / distant-mic / wind rescue across the entire clip length!
+                let enable_global_4band = is_deep || rescue_jobs.len() <= 96;
+                let multiband_envelopes: HashMap<usize, CoarseMultiBandEnvelope> =
+                    if enable_global_4band {
+                        let clip_vec: Vec<usize> = rescue_clip_set.into_iter().collect();
+                        clip_vec
+                            .par_iter()
+                            .filter_map(|&idx| {
+                                if cancel.load(Ordering::Relaxed) || pcms[idx].is_empty() {
+                                    return None;
+                                }
+                                let env = extract_coarse_multiband_envelope(&pcms[idx], sr);
+                                if env.bands[0].is_empty() {
+                                    None
+                                } else {
+                                    Some((idx, env))
+                                }
+                            })
+                            .collect()
+                    } else {
+                        HashMap::new()
+                    };
+
                 let top_k = if is_deep { 5 } else { 2 };
                 let clips_ref = &project.clips;
-                let rescue_results: Result<Vec<Option<MatchEdge>>, SyncError> = rescue_jobs
+                let order_policy = cfg.clip_order_policy;
+                let rescue_results: Result<Vec<Option<(MatchEdge, bool)>>, SyncError> = rescue_jobs
                     .par_iter()
                     .map(|&(ref_idx, q_idx)| {
                         if cancel.load(Ordering::Relaxed) {
@@ -550,24 +655,46 @@ impl SyncEngine {
                         let env_q = &fingerprints[q_idx].onset_envelope;
                         let fr = fingerprints[ref_idx].frame_rate_hz();
                         let fft_len = (env_ref.len() + env_q.len()).next_power_of_two();
-                        let coarse_hits =
+                        let mut coarse_offsets: Vec<f64> =
                             if let Some(pre) = precomputed_map.get(&(ref_idx, fft_len)) {
                                 pre.find_offsets(env_q, fr, top_k)
+                                    .into_iter()
+                                    .map(|h| h.coarse_offset_seconds)
+                                    .collect()
                             } else {
                                 find_envelope_offsets(env_ref, env_q, fr, top_k)
+                                    .into_iter()
+                                    .map(|h| h.coarse_offset_seconds)
+                                    .collect()
                             };
+
+                        // Also collect full-length 4-band log-energy FFT coarse candidates if available
+                        if let (Some(mb_ref), Some(mb_q)) = (
+                            multiband_envelopes.get(&ref_idx),
+                            multiband_envelopes.get(&q_idx),
+                        ) {
+                            let mb_hits = find_multiband_offsets(mb_ref, mb_q, if is_deep { 4 } else { 2 });
+                            for h in mb_hits {
+                                if !coarse_offsets
+                                    .iter()
+                                    .any(|&prev| (prev - h.coarse_offset_seconds).abs() < 0.75)
+                                {
+                                    coarse_offsets.push(h.coarse_offset_seconds);
+                                }
+                            }
+                        }
 
                         let ts_ref = clips_ref[ref_idx].media.creation_timestamp_unix;
                         let ts_q = clips_ref[q_idx].media.creation_timestamp_unix;
 
-                        let mut best_edge: Option<(f64, MatchEdge)> = None;
-                        for hit in coarse_hits {
-                            // hit.coarse_offset_seconds = T_q - T_ref
+                        let mut best_edge: Option<(f64, MatchEdge, bool)> = None;
+                        for coarse_sec in coarse_offsets {
+                            let mut is_mb = false;
                             let mut candidate_edge = verify_pair_gcc(
                                 &pcms,
                                 ref_idx,
                                 q_idx,
-                                hit.coarse_offset_seconds,
+                                coarse_sec,
                                 sr,
                                 cfg,
                                 true,
@@ -577,27 +704,35 @@ impl SyncEngine {
                                     &pcms,
                                     ref_idx,
                                     q_idx,
-                                    hit.coarse_offset_seconds,
+                                    coarse_sec,
                                     sr,
                                     cfg,
                                 );
+                                if candidate_edge.is_some() {
+                                    is_mb = true;
+                                }
                             }
 
                             if let Some(edge) = candidate_edge {
-                                let score =
-                                    score_edge_with_timestamp(&edge, ts_ref, ts_q);
+                                let score = score_edge_with_policy(
+                                    &edge,
+                                    ts_ref,
+                                    ts_q,
+                                    order_policy,
+                                );
                                 let replace = match best_edge {
                                     None => true,
-                                    Some((prev_score, _)) => score > prev_score,
+                                    Some((prev_score, _, _)) => score > prev_score,
                                 };
                                 if replace {
-                                    best_edge = Some((score, edge));
+                                    best_edge = Some((score, edge, is_mb));
                                 }
-                                // Early exit if we already have an unmistakable GCC-PHAT lock
-                                // AND there is no creation-timestamp tie to disambiguate.
-                                if edge.z_score >= 22.0
+                                if !is_mb
+                                    && edge.z_score >= 22.0
                                     && edge.psr >= 2.4
-                                    && (ts_ref.is_none() || ts_q.is_none())
+                                    && (order_policy == ClipOrderPolicy::Ignore
+                                        || ts_ref.is_none()
+                                        || ts_q.is_none())
                                 {
                                     break;
                                 }
@@ -609,21 +744,35 @@ impl SyncEngine {
                             completed: done,
                             total: total_rescue,
                         });
-                        Ok(best_edge.map(|(_, e)| e))
+                        Ok(best_edge.map(|(_, e, is_mb)| (e, is_mb)))
                     })
                     .collect();
 
-                let new_edges: Vec<MatchEdge> = rescue_results?.into_iter().flatten().collect();
+                let new_pairs: Vec<(MatchEdge, bool)> =
+                    rescue_results?.into_iter().flatten().collect();
 
-                rescued_edges = new_edges.len();
-                if !new_edges.is_empty() {
-                    verified_edges.extend(new_edges);
+                rescued_edges = new_pairs.len();
+                if !new_pairs.is_empty() {
+                    for (e, is_mb) in new_pairs {
+                        if is_mb {
+                            multiband_clips.insert(e.a);
+                            multiband_clips.insert(e.b);
+                        } else {
+                            gcc_clips.insert(e.a);
+                            gcc_clips.insert(e.b);
+                        }
+                        verified_edges.push(e);
+                    }
                     let tc_edges_p2 = build_timecode_sync_edges(
                         &project.clips,
                         &verified_edges,
                         project.config.timecode_sync_policy,
                     );
                     if !tc_edges_p2.is_empty() {
+                        for e in &tc_edges_p2 {
+                            tc_clips.insert(e.a);
+                            tc_clips.insert(e.b);
+                        }
                         verified_edges.extend(tc_edges_p2);
                     }
                     let t_solve2 = Instant::now();
@@ -644,18 +793,68 @@ impl SyncEngine {
         }
         let rescue_ms = t_rescue.elapsed().as_millis();
 
-        // Commit placements back onto project
+        // Commit placements + transparent per-clip sync_note diagnostics back onto project
         let mut synced_clips = 0usize;
         let mut locked_clips = 0usize;
         let mut unmatched_clips = 0usize;
         let mut drift_warnings = 0usize;
 
         for placement in solved.placements {
-            let clip = &mut project.clips[placement.clip_index];
+            let idx = placement.clip_index;
+            let clip = &mut project.clips[idx];
             clip.timeline_offset_seconds = placement.timeline_offset_seconds;
             clip.island_id = placement.island_id;
             clip.status = placement.status;
             clip.drift_warning = placement.drift_warning;
+
+            let pcm_slice = &pcms[idx];
+            let pcm_peak = pcm_slice
+                .iter()
+                .step_by(16)
+                .fold(0.0f32, |acc, &s| acc.max(s.abs()));
+
+            clip.sync_note = Some(match placement.status {
+                SyncStatus::Locked => "Locked by user".to_string(),
+                SyncStatus::Pending => "Pending sync".to_string(),
+                SyncStatus::Synced { confidence, .. } => {
+                    if let Some(dw) = clip.drift_warning {
+                        format!(
+                            "Audio lock (clock drift {:+.1} ppm / {:.1} frames)",
+                            dw.ppm, dw.estimated_slip_frames
+                        )
+                    } else if multiband_clips.contains(&idx)
+                        && !gcc_clips.contains(&idx)
+                        && confidence == SyncConfidence::Low
+                    {
+                        "4-Band Reverb Rescue (spot-check)".to_string()
+                    } else if tc_clips.contains(&idx) && !gcc_clips.contains(&idx) {
+                        if clip.media.audio_ltc_seconds.is_some() {
+                            "Audio LTC timecode sync".to_string()
+                        } else {
+                            "Hybrid embedded TC sync".to_string()
+                        }
+                    } else {
+                        match confidence {
+                            SyncConfidence::High => "Audio GCC-PHAT lock".to_string(),
+                            SyncConfidence::Medium => "Audio lock (medium)".to_string(),
+                            SyncConfidence::Low => "Audio lock (low — spot-check)".to_string(),
+                        }
+                    }
+                }
+                SyncStatus::Unmatched => {
+                    if let Some(ref issue) = decode_issues[idx] {
+                        issue.clone()
+                    } else if pcm_slice.is_empty() {
+                        "No audio track".to_string()
+                    } else if pcm_peak < 1e-5 {
+                        "Digital silence".to_string()
+                    } else if clip.active_duration_seconds() < 1.5 {
+                        "Clip too short (< 1.5s)".to_string()
+                    } else {
+                        "No confident audio match".to_string()
+                    }
+                }
+            });
 
             if clip.drift_warning.is_some() {
                 drift_warnings += 1;
@@ -822,25 +1021,126 @@ fn build_timecode_sync_edges(
     out
 }
 
-/// Score a candidate verified edge, applying a chronological creation-timestamp tie-breaker
-/// when both clips carry valid wall-clock timestamps (helps disambiguate repeating DJ beats
-/// or chorus loops without ever hard-rejecting cameras with drifted/unset clocks).
-fn score_edge_with_timestamp(
+/// Prepare a synced project for export using all configured Syncaila-style timeline cleanups
+/// and Zero-Compound-Clip drift fixes:
+/// - `unmatched_mode`: `KeepOnTrack`, `ChronologicalInPlace`, `SeparateBRollTrack`, `Exclude`.
+/// - `cut_lone_recorder_audio`: trims silent/lone external recorder regions outside camera coverage (±2s).
+/// - `remove_common_gaps`: compacts multi-track dead gaps > 2s down to 1s.
+/// - `drift_export_mode`:
+///   - `Off`: markers/warnings only (0 edits, 0 Compound Clips).
+///   - `AutoSplitAtSilence`: uses cached mono PCM (`DiskCache`) + `find_quietest_split_time` (±15s)
+///     to cut drifted audio clips cleanly at quiet pauses and realign segments (0 Compound Clips).
+///   - `AutoBakeWav`: bakes windowed-sinc drift-free WAVs into `<export_dir>/_ConformedAudio/`
+///     and relinks exported audio clips directly to them (0 Compound Clips).
+pub fn prepare_project_for_export(
+    project: &Project,
+    cache: Option<&DiskCache>,
+    cleanup: ExportCleanupOptions,
+    export_dir: Option<&Path>,
+) -> Project {
+    let sr = project.config.analysis_sample_rate;
+    let mut prepared = project.prepared_for_export_with_cleanup(cleanup, |clip, ideal_sec| {
+        if let Some(c) = cache {
+            if let Ok(Some(pcm)) = c.get_pcm(&clip.content_hash, sr) {
+                if !pcm.is_empty() {
+                    return find_quietest_split_time(&pcm, sr, ideal_sec, 15.0);
+                }
+            }
+        }
+        ideal_sec
+    });
+
+    if cleanup.drift_export_mode == DriftExportMode::AutoBakeWav {
+        if let Some(base_dir) = export_dir {
+            let conformed_dir = base_dir.join("_ConformedAudio");
+            let mut baked_map: HashMap<(PathBuf, i64), PathBuf> = HashMap::new();
+            for clip in &mut prepared.clips {
+                let Some(dw) = clip.drift_warning else {
+                    continue;
+                };
+                if dw.ppm.abs() < 5.0 {
+                    continue;
+                }
+                let is_wav = clip
+                    .media
+                    .path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("wav"))
+                    .unwrap_or(false);
+                if !is_wav || !clip.media.path.exists() {
+                    continue;
+                }
+                let ppm_key = (dw.ppm * 100.0).round() as i64;
+                let key = (clip.media.path.clone(), ppm_key);
+                let conformed_path = if let Some(existing) = baked_map.get(&key) {
+                    Some(existing.clone())
+                } else {
+                    let _ = std::fs::create_dir_all(&conformed_dir);
+                    let stem = clip
+                        .media
+                        .path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("audio");
+                    let out_wav = conformed_dir.join(format!("{stem}_conformed.wav"));
+                    match conform_drifted_wav(&clip.media.path, &out_wav, dw.ppm) {
+                        Ok(()) => {
+                            baked_map.insert(key, out_wav.clone());
+                            Some(out_wav)
+                        }
+                        Err(_) => None,
+                    }
+                };
+                if let Some(new_path) = conformed_path {
+                    clip.media.path = new_path;
+                    clip.drift_warning = None;
+                    clip.sync_note = Some(format!(
+                        "Auto-baked drift-free WAV ({:+.1} ppm)",
+                        dw.ppm
+                    ));
+                }
+            }
+        }
+    }
+
+    prepared
+}
+
+/// Score a candidate verified edge, respecting `ClipOrderPolicy`.
+/// Never hard-rejects cameras with wrong/unset clocks — in `Auto`, only applies a gentle
+/// tie-breaker bonus when both timestamps look plausibly within 48 hours of each other.
+fn score_edge_with_policy(
     edge: &MatchEdge,
     ts_a: Option<i64>,
     ts_b: Option<i64>,
+    policy: ClipOrderPolicy,
 ) -> f64 {
     let base = (edge.z_score as f64) * (edge.psr as f64).clamp(1.0, 4.0);
-    if let (Some(ta), Some(tb)) = (ts_a, ts_b) {
-        let expected_offset = (tb - ta) as f64;
-        let err = (edge.offset_seconds - expected_offset).abs();
-        // Smooth proximity boost up to +35% for matching wall-clock timestamps:
-        // favors the closer timestamp on repeating loops/choruses while never hard-rejecting
-        // cameras whose clocks are drifted or in a different timezone.
-        let bonus = 0.35 / (1.0 + err / 15.0);
-        return base * (1.0 + bonus);
+    match policy {
+        ClipOrderPolicy::Ignore | ClipOrderPolicy::ByFilename => base,
+        ClipOrderPolicy::ByDateTime => {
+            if let (Some(ta), Some(tb)) = (ts_a, ts_b) {
+                let expected_offset = (tb - ta) as f64;
+                let err = (edge.offset_seconds - expected_offset).abs();
+                let bonus = 0.45 / (1.0 + err / 15.0);
+                return base * (1.0 + bonus);
+            }
+            base
+        }
+        ClipOrderPolicy::Auto => {
+            if let (Some(ta), Some(tb)) = (ts_a, ts_b) {
+                // Wrong-clock guard: ignore timestamps that are clearly years/days apart
+                if ta > 0 && tb > 0 && (tb - ta).abs() <= 48 * 3600 {
+                    let expected_offset = (tb - ta) as f64;
+                    let err = (edge.offset_seconds - expected_offset).abs();
+                    let bonus = 0.30 / (1.0 + err / 15.0);
+                    return base * (1.0 + bonus);
+                }
+            }
+            base
+        }
     }
-    base
 }
 
 fn verify_pair_gcc(
@@ -1222,5 +1522,142 @@ mod tests {
         // Auto mode MUST NOT falsely snap unrelated clips that merely share default 01:00:00:00 TC!
         assert_eq!(metrics.synced_clips, 0);
         assert_eq!(metrics.unmatched_clips, 2);
+        assert_eq!(
+            project.clips[0].sync_note.as_deref(),
+            Some("Digital silence")
+        );
+    }
+
+    #[test]
+    fn export_cleanup_handles_chronological_lone_audio_quiet_split_and_bake_wav() {
+        let tmp = std::env::temp_dir().join(format!("resolve_sync_cleanup_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let sr = 8_000u32;
+        // 600s drifted audio with a crisp silent valley around 304.0s
+        let dur_sec = 600usize;
+        let mut pcm = vec![0.4f32; sr as usize * dur_sec];
+        for s in &mut pcm[(303 * sr as usize)..(305 * sr as usize)] {
+            *s = 0.0001;
+        }
+        let cache = DiskCache::open(tmp.join("cache")).unwrap();
+        cache.put_pcm("hash_rec", sr, &pcm).unwrap();
+
+        let wav_path = tmp.join("zoom_long.wav");
+        write_test_wav(&wav_path, sr, &pcm[..sr as usize * 4]);
+
+        let mut project = Project::new("Cleanup Test", FrameRate::Fps24);
+        let t_cam = project.add_track("Cam A", TrackKind::Camera);
+        let t_rec = project.add_track("Zoom H6", TrackKind::ExternalAudio);
+
+        let make_meta = |path: PathBuf, dur: f64| sync_model::MediaMetadata {
+            path,
+            file_size: 1000,
+            sample_rate: sr,
+            channels: 1,
+            duration_seconds: dur,
+            frame_rate: Some(FrameRate::Fps24),
+            start_timecode: None,
+            creation_timestamp_unix: None,
+            audio_ltc_seconds: None,
+            is_vfr: false,
+        };
+
+        // Cam A: C001 synced at 10..40, C002 unmatched (should land chronologically right after C001!), C003 synced at 100..130
+        let c1 = project.add_clip(t_cam, "C001.MP4", make_meta(tmp.join("C001.MP4"), 30.0), "h1".into());
+        let c2 = project.add_clip(t_cam, "C002.MP4", make_meta(tmp.join("C002.MP4"), 15.0), "h2".into());
+        let c3 = project.add_clip(t_cam, "C003.MP4", make_meta(tmp.join("C003.MP4"), 30.0), "h3".into());
+        let r1 = project.add_clip(t_rec, "zoom_long.wav", make_meta(wav_path.clone(), 600.0), "hash_rec".into());
+
+        project.clips[c1.0 as usize].timeline_offset_seconds = 10.0;
+        project.clips[c1.0 as usize].status = SyncStatus::Synced {
+            confidence: SyncConfidence::High,
+            z_score: 25.0,
+        };
+        project.clips[c2.0 as usize].timeline_offset_seconds = 999.0;
+        project.clips[c2.0 as usize].status = SyncStatus::Unmatched;
+        project.clips[c3.0 as usize].timeline_offset_seconds = 100.0;
+        project.clips[c3.0 as usize].status = SyncStatus::Synced {
+            confidence: SyncConfidence::High,
+            z_score: 25.0,
+        };
+        project.clips[r1.0 as usize].timeline_offset_seconds = 0.0;
+        project.clips[r1.0 as usize].status = SyncStatus::Synced {
+            confidence: SyncConfidence::High,
+            z_score: 28.0,
+        };
+        project.clips[r1.0 as usize].drift_warning = Some(sync_model::DriftWarning {
+            ppm: 100.0, // 0.06s over 600s (~1.44 frames at 24fps => 1 split near ~312s, snapped into 304s silence!)
+            estimated_slip_ms: 60.0,
+            estimated_slip_frames: 1.44,
+            reference_clip_id: c1,
+        });
+
+        // 1) Test ChronologicalInPlace + AutoSplitAtSilence + Remove Common Gaps
+        let cleaned = prepare_project_for_export(
+            &project,
+            Some(&cache),
+            ExportCleanupOptions {
+                unmatched_mode: sync_model::UnmatchedExportMode::ChronologicalInPlace,
+                remove_common_gaps: true,
+                cut_lone_recorder_audio: false,
+                drift_export_mode: DriftExportMode::AutoSplitAtSilence,
+            },
+            Some(&tmp),
+        );
+        let c2_out = cleaned.clips.iter().find(|c| c.name == "C002.MP4").unwrap();
+        let c1_out = cleaned.clips.iter().find(|c| c.name == "C001.MP4").unwrap();
+        let c3_out = cleaned.clips.iter().find(|c| c.name == "C003.MP4").unwrap();
+        assert!(
+            c2_out.timeline_offset_seconds >= c1_out.timeline_end_seconds()
+                && c2_out.timeline_end_seconds() <= c3_out.timeline_offset_seconds,
+            "C002 should sit chronologically between C001 and C003"
+        );
+        let rec_segs: Vec<_> = cleaned.clips.iter().filter(|c| c.track_id == t_rec).collect();
+        assert!(
+            rec_segs.len() >= 2,
+            "drifted 600s recorder should split cleanly at silence without Compound Clips"
+        );
+        assert!(
+            (rec_segs[1].source_in_seconds - 304.0).abs() <= 2.5,
+            "split should snap into the 303-305s quiet valley, got {:.2}s",
+            rec_segs[1].source_in_seconds
+        );
+
+        // 2) Test Cut Lone Recorder Audio
+        let trimmed = prepare_project_for_export(
+            &project,
+            Some(&cache),
+            ExportCleanupOptions {
+                unmatched_mode: sync_model::UnmatchedExportMode::Exclude,
+                remove_common_gaps: false,
+                cut_lone_recorder_audio: true,
+                drift_export_mode: DriftExportMode::Off,
+            },
+            Some(&tmp),
+        );
+        let rec_trimmed: Vec<_> = trimmed.clips.iter().filter(|c| c.track_id == t_rec).collect();
+        assert_eq!(rec_trimmed.len(), 2, "lone audio outside two camera windows should split into 2 kept windows");
+        assert!(rec_trimmed[0].active_duration_seconds() < 40.0);
+
+        // 3) Test AutoBakeWav
+        let baked = prepare_project_for_export(
+            &project,
+            Some(&cache),
+            ExportCleanupOptions {
+                unmatched_mode: sync_model::UnmatchedExportMode::KeepOnTrack,
+                remove_common_gaps: false,
+                cut_lone_recorder_audio: false,
+                drift_export_mode: DriftExportMode::AutoBakeWav,
+            },
+            Some(&tmp),
+        );
+        let rec_baked = baked.clips.iter().find(|c| c.track_id == t_rec).unwrap();
+        assert!(rec_baked.media.path.ends_with("_ConformedAudio/zoom_long_conformed.wav"));
+        assert!(rec_baked.media.path.exists());
+        assert!(rec_baked.drift_warning.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

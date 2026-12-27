@@ -190,8 +190,9 @@ fn build_track_segments(
 
     for idx in sorted {
         let clip = &project.clips[idx];
+        let active_dur_sec = clip.active_duration_seconds();
         let start_units = (clip.timeline_offset_seconds * ups).round() as i64;
-        let len_units = (clip.media.duration_seconds * ups).round().max(1.0) as i64;
+        let len_units = (active_dur_sec * ups).round().max(1.0) as i64;
 
         let effective_start = start_units.max(cursor_units);
         if effective_start > cursor_units {
@@ -200,11 +201,12 @@ fn build_track_segments(
             });
         }
 
-        let src_start_units = clip
+        let base_tc_units = clip
             .media
             .start_timecode
             .map(|rt| (rt.to_seconds() * ups).round() as i64)
             .unwrap_or(0);
+        let src_start_units = base_tc_units + (clip.source_in_seconds.max(0.0) * ups).round() as i64;
 
         segments.push(AafSegment::Clip {
             length_units: len_units,
@@ -220,6 +222,159 @@ fn build_track_segments(
     }
 
     segments
+}
+
+/// Convert an `AafExportPlan` JSON (produced by `scripts/aaf_importer.py` when reading
+/// an NLE-exported binary `.aaf` file) into a `Project`, automatically deduplicating
+/// camera-linked scratch audio slots.
+pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, InterchangeError> {
+    let plan: AafExportPlan = serde_json::from_str(json_str)
+        .map_err(|e| InterchangeError::Aaf(format!("Invalid AAF import JSON: {e}")))?;
+
+    let tl_fps = FrameRate::from_approx_fps(plan.edit_rate.units_per_second())
+        .unwrap_or(FrameRate::Fps23_976);
+    let mut project = Project::new(
+        if plan.timeline_name.is_empty() {
+            "Imported AAF Timeline".to_string()
+        } else {
+            plan.timeline_name.clone()
+        },
+        tl_fps,
+    );
+
+    let mut video_clip_keys: Vec<(std::path::PathBuf, f64)> = Vec::new();
+
+    // Video slots first, then Audio slots (so camera scratch audio deduplicates cleanly)
+    for pass in 0..2 {
+        let want_video = pass == 0;
+        let mut ordinal = 0usize;
+        for tr in &plan.tracks {
+            if tr.is_video != want_video {
+                continue;
+            }
+            ordinal += 1;
+            let ups = tr.edit_rate.units_per_second().max(1.0);
+            let mut cursor_sec = 0.0f64;
+
+            struct PendingAafClip {
+                name: String,
+                path: std::path::PathBuf,
+                offset_sec: f64,
+                dur_sec: f64,
+                src_start_sec: f64,
+                sample_rate: u32,
+                channels: u16,
+            }
+            let mut clips_on_track: Vec<PendingAafClip> = Vec::new();
+
+            for seg in &tr.segments {
+                match seg {
+                    AafSegment::Filler { length_units } => {
+                        cursor_sec += (*length_units as f64 / ups).max(0.0);
+                    }
+                    AafSegment::Clip {
+                        length_units,
+                        source_start_units,
+                        clip_name,
+                        media_uri,
+                        sample_rate,
+                        channels,
+                        ..
+                    } => {
+                        let dur_sec = (*length_units as f64 / ups).max(0.0);
+                        let offset_sec = cursor_sec;
+                        cursor_sec += dur_sec;
+
+                        if media_uri.is_empty() {
+                            continue;
+                        }
+                        let path = crate::uri::file_uri_to_path(media_uri);
+                        if !want_video
+                            && video_clip_keys
+                                .iter()
+                                .any(|(vp, vo)| vp == &path && (*vo - offset_sec).abs() < 0.25)
+                        {
+                            continue;
+                        }
+                        let src_start_sec = (*source_start_units as f64 / ups).max(0.0);
+                        let name = if !clip_name.is_empty() {
+                            clip_name.clone()
+                        } else {
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| "AAF Clip".to_string())
+                        };
+                        clips_on_track.push(PendingAafClip {
+                            name,
+                            path,
+                            offset_sec,
+                            dur_sec,
+                            src_start_sec,
+                            sample_rate: (*sample_rate).max(48_000),
+                            channels: (*channels).max(1),
+                        });
+                    }
+                }
+            }
+
+            if clips_on_track.is_empty() {
+                continue;
+            }
+
+            let track_name = if !tr.name.is_empty() {
+                tr.name.clone()
+            } else if want_video {
+                format!("Camera V{ordinal}")
+            } else {
+                format!("Audio A{ordinal}")
+            };
+            let tid = project.add_track(
+                track_name,
+                if want_video {
+                    TrackKind::Camera
+                } else {
+                    TrackKind::ExternalAudio
+                },
+            );
+
+            for pc in clips_on_track {
+                if want_video {
+                    video_clip_keys.push((pc.path.clone(), pc.offset_sec));
+                }
+                let hash = blake3::hash(pc.path.to_string_lossy().as_bytes())
+                    .to_hex()
+                    .to_string();
+                let start_tc = if pc.src_start_sec > 0.001 {
+                    if want_video {
+                        Some(sync_model::RationalTime::snap_to_frame(pc.src_start_sec, tl_fps))
+                    } else {
+                        Some(sync_model::RationalTime::from_seconds_quantized(
+                            pc.src_start_sec,
+                            pc.sample_rate as i64,
+                        ))
+                    }
+                } else {
+                    None
+                };
+                let meta = sync_model::MediaMetadata {
+                    path: pc.path,
+                    file_size: 0,
+                    sample_rate: pc.sample_rate,
+                    channels: pc.channels,
+                    duration_seconds: pc.dur_sec,
+                    frame_rate: if want_video { Some(tl_fps) } else { None },
+                    start_timecode: start_tc,
+                    creation_timestamp_unix: None,
+                    audio_ltc_seconds: None,
+                    is_vfr: false,
+                };
+                let cid = project.add_clip(tid, pc.name, meta, hash);
+                project.clips[cid.0 as usize].timeline_offset_seconds = pc.offset_sec;
+            }
+        }
+    }
+
+    Ok(project)
 }
 
 /// Generate a deterministic 32-byte SMPTE ST 330M Basic UMID (64 uppercase hex chars).

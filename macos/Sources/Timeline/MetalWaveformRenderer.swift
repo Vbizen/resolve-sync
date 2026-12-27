@@ -37,8 +37,8 @@ public struct MetalWaveformBarInstance {
     }
 }
 
-/// Hardware-accelerated Metal renderer drawing thousands of mipmapped waveform bars
-/// in a single instanced draw call for 120 fps scrubbing on 500+ clip wedding timelines.
+/// Hardware-accelerated Metal renderer drawing subtle mipmapped waveforms inside
+/// every color-coded Sync Group clip bar in a single instanced GPU draw call.
 public final class MetalWaveformRenderer {
     public let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -76,12 +76,11 @@ public final class MetalWaveformRenderer {
     }
 
     /// Collect visible mipmapped waveform bars across all clips inside `[visibleMinX, visibleMaxX]`
-    /// using variable per-track `TimelineTrackRow` geometry and dimmed state for disabled tracks.
+    /// using Sync Group color coding and `sourceInSeconds` / `activeDurationSeconds`.
     public static func buildVisibleBars(
         snapshot: FfiProjectSnapshot,
         rows: [TimelineTrackRow],
         mipmaps: [UInt32: FfiWaveformMipmaps],
-        dimmedTrackIds: Set<UInt32>,
         pixelsPerSecond: Double,
         leftPadding: Double,
         visibleMinX: Double,
@@ -111,7 +110,7 @@ public final class MetalWaveformRenderer {
             }
 
             let clipMinX = leftPadding + clip.timelineOffsetSeconds * pixelsPerSecond
-            let clipMaxX = clipMinX + clip.media.durationSeconds * pixelsPerSecond
+            let clipMaxX = clipMinX + clip.activeDurationSeconds * pixelsPerSecond
             if clipMaxX < visibleMinX || clipMinX > visibleMaxX {
                 continue
             }
@@ -126,27 +125,16 @@ public final class MetalWaveformRenderer {
             let waveHeight = max(6.0, Double(row.height) - headerInset - 5.0)
             let laneTop = rowTop + headerInset - visibleMinY
             let midY = Float(laneTop + waveHeight * 0.5)
-            let halfH = Float(waveHeight * 0.46)
+            let halfH = Float(waveHeight * 0.44)
 
-            let isDimmed = dimmedTrackIds.contains(clip.trackId)
-            let color: SIMD4<Float>
-            if clip.status == .unmatched {
-                color = SIMD4<Float>(0.95, 0.35, 0.35, isDimmed ? 0.30 : 0.82)
-            } else {
-                color = TimelineLayout.trackWaveformSIMD(
-                    kind: row.track.kind,
-                    colorIndex: row.colorIndex,
-                    dimmed: isDimmed
-                )
-            }
-
+            let color = TimelineLayout.clipWaveformSIMD(for: clip, kind: row.track.kind)
             let bucketSec = Double(level.samplesPerBucket) / Double(mm.sampleRate)
             let startX = floor(max(clipMinX, visibleMinX))
             let endX = ceil(min(clipMaxX, visibleMaxX))
 
             var x = startX
             while x <= endX {
-                let localSec = (x - clipMinX) / pixelsPerSecond
+                let localSec = clip.sourceInSeconds + (x - clipMinX) / pixelsPerSecond
                 let bIdx = Int(localSec / bucketSec)
                 if bIdx >= 0 && bIdx < bucketCount {
                     bars.append(

@@ -677,21 +677,23 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     func deleteTrack(trackId: UInt32) throws 
     
-    func exportAafPlanToFile(outPath: String, includeVideo: Bool, unmatchedMode: FfiUnmatchedExportMode) throws 
+    func exportAafPlanToFile(outPath: String, includeVideo: Bool, cleanup: FfiExportCleanupOptions) throws 
     
     func exportFcpxmlToFile(outPath: String, opts: FfiFcpXmlExportOptions) throws 
     
-    func exportLinkedAafToFile(outPath: String, includeVideo: Bool, unmatchedMode: FfiUnmatchedExportMode) throws 
+    func exportLinkedAafToFile(outPath: String, includeVideo: Bool, cleanup: FfiExportCleanupOptions) throws 
     
     /**
      * Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline for DaVinci Resolve Free & Studio.
      */
-    func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includeMarkers: Bool, unmatchedMode: FfiUnmatchedExportMode) throws 
+    func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includeMarkers: Bool, cleanup: FfiExportCleanupOptions) throws 
     
     /**
      * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`, stereo-fixed) for Premiere Pro & DaVinci Resolve.
      */
-    func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool, unmatchedMode: FfiUnmatchedExportMode) throws 
+    func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool, cleanup: FfiExportCleanupOptions) throws 
+    
+    func getClipOrderPolicy()  -> FfiClipOrderPolicy
     
     func getSyncMode()  -> FfiSyncMode
     
@@ -716,8 +718,9 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func pruneCache(maxBytes: UInt64) throws  -> UInt64
     
     /**
-     * Re-probe imported FCPXML/XMEML clips in parallel (deduplicated by unique path)
-     * via the native decoder and compute fast 128 KB BLAKE3 content hashes.
+     * Re-probe imported timeline clips in parallel (deduplicated by unique path)
+     * via the native decoder and compute fast 128 KB BLAKE3 content hashes,
+     * always preserving original XML/OTIO `start_timecode` and `frame_rate` first.
      */
     func refreshImportedClips(decoder: ForeignMediaDecoder) throws  -> UInt32
     
@@ -746,6 +749,8 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func setClipLocked(clipId: UInt32, locked: Bool) throws 
     
     func setClipOffset(clipId: UInt32, offsetSeconds: Double) throws 
+    
+    func setClipOrderPolicy(policy: FfiClipOrderPolicy) 
     
     func setProjectName(name: String) 
     
@@ -831,11 +836,41 @@ public convenience init(name: String, fps: FfiFrameRate, cacheDir: String?)throw
     }
 
     
+    /**
+     * Import a timeline parsed from a binary `.aaf` file (`AafExportPlan` JSON emitted by `aaf_importer.py`).
+     */
+public static func importAafJson(aafPlanJson: String, cacheDir: String?)throws  -> SyncSession  {
+    return try  FfiConverterTypeSyncSession_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_constructor_syncsession_import_aaf_json(
+        FfiConverterString.lower(aafPlanJson),
+        FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Backwards-compatible alias for `import_timeline`.
+     */
 public static func importFcpxml(fcpxmlPath: String, cacheDir: String?)throws  -> SyncSession  {
     return try  FfiConverterTypeSyncSession_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_constructor_syncsession_import_fcpxml(
         FfiConverterString.lower(fcpxmlPath),
+        FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Instant (< 100 ms) import of `.otio`, `.fcpxml`, `.fcpxmld` bundle, or `.xml` timelines.
+     * Preserves original XML/OTIO start timecodes & trim points without blocking on full disk probing.
+     */
+public static func importTimeline(timelinePath: String, cacheDir: String?)throws  -> SyncSession  {
+    return try  FfiConverterTypeSyncSession_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_constructor_syncsession_import_timeline(
+        FfiConverterString.lower(timelinePath),
         FfiConverterOptionString.lower(cacheDir),uniffiCallStatus
     )
 })
@@ -906,13 +941,13 @@ open func deleteTrack(trackId: UInt32)throws   {try rustCallWithError(FfiConvert
 }
 }
     
-open func exportAafPlanToFile(outPath: String, includeVideo: Bool, unmatchedMode: FfiUnmatchedExportMode)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+open func exportAafPlanToFile(outPath: String, includeVideo: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_export_aaf_plan_to_file(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(outPath),
         FfiConverterBool.lower(includeVideo),
-        FfiConverterTypeFfiUnmatchedExportMode_lower(unmatchedMode),uniffiCallStatus
+        FfiConverterTypeFfiExportCleanupOptions_lower(cleanup),uniffiCallStatus
     )
 }
 }
@@ -927,13 +962,13 @@ open func exportFcpxmlToFile(outPath: String, opts: FfiFcpXmlExportOptions)throw
 }
 }
     
-open func exportLinkedAafToFile(outPath: String, includeVideo: Bool, unmatchedMode: FfiUnmatchedExportMode)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+open func exportLinkedAafToFile(outPath: String, includeVideo: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_export_linked_aaf_to_file(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(outPath),
         FfiConverterBool.lower(includeVideo),
-        FfiConverterTypeFfiUnmatchedExportMode_lower(unmatchedMode),uniffiCallStatus
+        FfiConverterTypeFfiExportCleanupOptions_lower(cleanup),uniffiCallStatus
     )
 }
 }
@@ -941,14 +976,14 @@ open func exportLinkedAafToFile(outPath: String, includeVideo: Bool, unmatchedMo
     /**
      * Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline for DaVinci Resolve Free & Studio.
      */
-open func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includeMarkers: Bool, unmatchedMode: FfiUnmatchedExportMode)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+open func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includeMarkers: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_export_otio_to_file(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(outPath),
         FfiConverterDouble.lower(startTimecodeSeconds),
         FfiConverterBool.lower(includeMarkers),
-        FfiConverterTypeFfiUnmatchedExportMode_lower(unmatchedMode),uniffiCallStatus
+        FfiConverterTypeFfiExportCleanupOptions_lower(cleanup),uniffiCallStatus
     )
 }
 }
@@ -956,7 +991,7 @@ open func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includ
     /**
      * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`, stereo-fixed) for Premiere Pro & DaVinci Resolve.
      */
-open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool, unmatchedMode: FfiUnmatchedExportMode)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_export_xmeml_to_file(
             self.uniffiCloneHandle(),
@@ -964,9 +999,18 @@ open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, drop
         FfiConverterUInt32.lower(width),
         FfiConverterUInt32.lower(height),
         FfiConverterBool.lower(dropFrame),
-        FfiConverterTypeFfiUnmatchedExportMode_lower(unmatchedMode),uniffiCallStatus
+        FfiConverterTypeFfiExportCleanupOptions_lower(cleanup),uniffiCallStatus
     )
 }
+}
+    
+open func getClipOrderPolicy() -> FfiClipOrderPolicy  {
+    return try!  FfiConverterTypeFfiClipOrderPolicy_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_get_clip_order_policy(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
 }
     
 open func getSyncMode() -> FfiSyncMode  {
@@ -1051,8 +1095,9 @@ open func pruneCache(maxBytes: UInt64)throws  -> UInt64  {
 }
     
     /**
-     * Re-probe imported FCPXML/XMEML clips in parallel (deduplicated by unique path)
-     * via the native decoder and compute fast 128 KB BLAKE3 content hashes.
+     * Re-probe imported timeline clips in parallel (deduplicated by unique path)
+     * via the native decoder and compute fast 128 KB BLAKE3 content hashes,
+     * always preserving original XML/OTIO `start_timecode` and `frame_rate` first.
      */
 open func refreshImportedClips(decoder: ForeignMediaDecoder)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
@@ -1161,6 +1206,15 @@ open func setClipOffset(clipId: UInt32, offsetSeconds: Double)throws   {try rust
             self.uniffiCloneHandle(),
         FfiConverterUInt32.lower(clipId),
         FfiConverterDouble.lower(offsetSeconds),uniffiCallStatus
+    )
+}
+}
+    
+open func setClipOrderPolicy(policy: FfiClipOrderPolicy)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_clip_order_policy(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeFfiClipOrderPolicy_lower(policy),uniffiCallStatus
     )
 }
 }
@@ -1356,13 +1410,15 @@ public struct FfiChannelAnalysis: Equatable, Hashable {
     public var bestSpeechChannel: UInt32
     public var ltcChannel: UInt32?
     public var ltcStartSeconds: Double?
+    public var antiphaseDetected: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(bestSpeechChannel: UInt32, ltcChannel: UInt32?, ltcStartSeconds: Double?) {
+    public init(bestSpeechChannel: UInt32, ltcChannel: UInt32?, ltcStartSeconds: Double?, antiphaseDetected: Bool) {
         self.bestSpeechChannel = bestSpeechChannel
         self.ltcChannel = ltcChannel
         self.ltcStartSeconds = ltcStartSeconds
+        self.antiphaseDetected = antiphaseDetected
     }
 
     
@@ -1383,7 +1439,8 @@ public struct FfiConverterTypeFfiChannelAnalysis: FfiConverterRustBuffer {
             try FfiChannelAnalysis(
                 bestSpeechChannel: FfiConverterUInt32.read(from: &buf), 
                 ltcChannel: FfiConverterOptionUInt32.read(from: &buf), 
-                ltcStartSeconds: FfiConverterOptionDouble.read(from: &buf)
+                ltcStartSeconds: FfiConverterOptionDouble.read(from: &buf), 
+                antiphaseDetected: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -1391,6 +1448,7 @@ public struct FfiConverterTypeFfiChannelAnalysis: FfiConverterRustBuffer {
         FfiConverterUInt32.write(value.bestSpeechChannel, into: &buf)
         FfiConverterOptionUInt32.write(value.ltcChannel, into: &buf)
         FfiConverterOptionDouble.write(value.ltcStartSeconds, into: &buf)
+        FfiConverterBool.write(value.antiphaseDetected, into: &buf)
     }
 }
 
@@ -1417,24 +1475,30 @@ public struct FfiClip: Equatable, Hashable {
     public var media: FfiMediaMetadata
     public var contentHash: String
     public var timelineOffsetSeconds: Double
+    public var sourceInSeconds: Double
+    public var activeDurationSeconds: Double
     public var islandId: UInt32?
     public var status: FfiSyncStatus
     public var locked: Bool
     public var driftWarning: FfiDriftWarning?
+    public var syncNote: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: UInt32, trackId: UInt32, name: String, media: FfiMediaMetadata, contentHash: String, timelineOffsetSeconds: Double, islandId: UInt32?, status: FfiSyncStatus, locked: Bool, driftWarning: FfiDriftWarning?) {
+    public init(id: UInt32, trackId: UInt32, name: String, media: FfiMediaMetadata, contentHash: String, timelineOffsetSeconds: Double, sourceInSeconds: Double, activeDurationSeconds: Double, islandId: UInt32?, status: FfiSyncStatus, locked: Bool, driftWarning: FfiDriftWarning?, syncNote: String?) {
         self.id = id
         self.trackId = trackId
         self.name = name
         self.media = media
         self.contentHash = contentHash
         self.timelineOffsetSeconds = timelineOffsetSeconds
+        self.sourceInSeconds = sourceInSeconds
+        self.activeDurationSeconds = activeDurationSeconds
         self.islandId = islandId
         self.status = status
         self.locked = locked
         self.driftWarning = driftWarning
+        self.syncNote = syncNote
     }
 
     
@@ -1459,10 +1523,13 @@ public struct FfiConverterTypeFfiClip: FfiConverterRustBuffer {
                 media: FfiConverterTypeFfiMediaMetadata.read(from: &buf), 
                 contentHash: FfiConverterString.read(from: &buf), 
                 timelineOffsetSeconds: FfiConverterDouble.read(from: &buf), 
+                sourceInSeconds: FfiConverterDouble.read(from: &buf), 
+                activeDurationSeconds: FfiConverterDouble.read(from: &buf), 
                 islandId: FfiConverterOptionUInt32.read(from: &buf), 
                 status: FfiConverterTypeFfiSyncStatus.read(from: &buf), 
                 locked: FfiConverterBool.read(from: &buf), 
-                driftWarning: FfiConverterOptionTypeFfiDriftWarning.read(from: &buf)
+                driftWarning: FfiConverterOptionTypeFfiDriftWarning.read(from: &buf), 
+                syncNote: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1473,10 +1540,13 @@ public struct FfiConverterTypeFfiClip: FfiConverterRustBuffer {
         FfiConverterTypeFfiMediaMetadata.write(value.media, into: &buf)
         FfiConverterString.write(value.contentHash, into: &buf)
         FfiConverterDouble.write(value.timelineOffsetSeconds, into: &buf)
+        FfiConverterDouble.write(value.sourceInSeconds, into: &buf)
+        FfiConverterDouble.write(value.activeDurationSeconds, into: &buf)
         FfiConverterOptionUInt32.write(value.islandId, into: &buf)
         FfiConverterTypeFfiSyncStatus.write(value.status, into: &buf)
         FfiConverterBool.write(value.locked, into: &buf)
         FfiConverterOptionTypeFfiDriftWarning.write(value.driftWarning, into: &buf)
+        FfiConverterOptionString.write(value.syncNote, into: &buf)
     }
 }
 
@@ -1558,6 +1628,68 @@ public func FfiConverterTypeFfiDriftWarning_lift(_ buf: RustBuffer) throws -> Ff
 }
 
 
+public struct FfiExportCleanupOptions: Equatable, Hashable {
+    public var unmatchedMode: FfiUnmatchedExportMode
+    public var removeCommonGaps: Bool
+    public var cutLoneRecorderAudio: Bool
+    public var driftExportMode: FfiDriftExportMode
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(unmatchedMode: FfiUnmatchedExportMode, removeCommonGaps: Bool, cutLoneRecorderAudio: Bool, driftExportMode: FfiDriftExportMode) {
+        self.unmatchedMode = unmatchedMode
+        self.removeCommonGaps = removeCommonGaps
+        self.cutLoneRecorderAudio = cutLoneRecorderAudio
+        self.driftExportMode = driftExportMode
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiExportCleanupOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiExportCleanupOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiExportCleanupOptions {
+        return
+            try FfiExportCleanupOptions(
+                unmatchedMode: FfiConverterTypeFfiUnmatchedExportMode.read(from: &buf), 
+                removeCommonGaps: FfiConverterBool.read(from: &buf), 
+                cutLoneRecorderAudio: FfiConverterBool.read(from: &buf), 
+                driftExportMode: FfiConverterTypeFfiDriftExportMode.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiExportCleanupOptions, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiUnmatchedExportMode.write(value.unmatchedMode, into: &buf)
+        FfiConverterBool.write(value.removeCommonGaps, into: &buf)
+        FfiConverterBool.write(value.cutLoneRecorderAudio, into: &buf)
+        FfiConverterTypeFfiDriftExportMode.write(value.driftExportMode, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiExportCleanupOptions_lift(_ buf: RustBuffer) throws -> FfiExportCleanupOptions {
+    return try FfiConverterTypeFfiExportCleanupOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiExportCleanupOptions_lower(_ value: FfiExportCleanupOptions) -> RustBuffer {
+    return FfiConverterTypeFfiExportCleanupOptions.lower(value)
+}
+
+
 public struct FfiFcpXmlExportOptions: Equatable, Hashable {
     public var version: FfiFcpXmlVersion
     public var eventName: String
@@ -1570,11 +1702,11 @@ public struct FfiFcpXmlExportOptions: Equatable, Hashable {
     public var includeIslandMarkers: Bool
     public var includeDriftMarkers: Bool
     public var includeUnmatchedMarkers: Bool
-    public var unmatchedMode: FfiUnmatchedExportMode
+    public var cleanup: FfiExportCleanupOptions
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(version: FfiFcpXmlVersion, eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool, unmatchedMode: FfiUnmatchedExportMode) {
+    public init(version: FfiFcpXmlVersion, eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool, cleanup: FfiExportCleanupOptions) {
         self.version = version
         self.eventName = eventName
         self.width = width
@@ -1586,7 +1718,7 @@ public struct FfiFcpXmlExportOptions: Equatable, Hashable {
         self.includeIslandMarkers = includeIslandMarkers
         self.includeDriftMarkers = includeDriftMarkers
         self.includeUnmatchedMarkers = includeUnmatchedMarkers
-        self.unmatchedMode = unmatchedMode
+        self.cleanup = cleanup
     }
 
     
@@ -1616,7 +1748,7 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
                 includeIslandMarkers: FfiConverterBool.read(from: &buf), 
                 includeDriftMarkers: FfiConverterBool.read(from: &buf), 
                 includeUnmatchedMarkers: FfiConverterBool.read(from: &buf), 
-                unmatchedMode: FfiConverterTypeFfiUnmatchedExportMode.read(from: &buf)
+                cleanup: FfiConverterTypeFfiExportCleanupOptions.read(from: &buf)
         )
     }
 
@@ -1632,7 +1764,7 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
         FfiConverterBool.write(value.includeIslandMarkers, into: &buf)
         FfiConverterBool.write(value.includeDriftMarkers, into: &buf)
         FfiConverterBool.write(value.includeUnmatchedMarkers, into: &buf)
-        FfiConverterTypeFfiUnmatchedExportMode.write(value.unmatchedMode, into: &buf)
+        FfiConverterTypeFfiExportCleanupOptions.write(value.cleanup, into: &buf)
     }
 }
 
@@ -2209,6 +2341,159 @@ public func FfiConverterTypeFfiWaveformMipmaps_lift(_ buf: RustBuffer) throws ->
 @Sendable public func FfiConverterTypeFfiWaveformMipmaps_lower(_ value: FfiWaveformMipmaps) -> RustBuffer {
     return FfiConverterTypeFfiWaveformMipmaps.lower(value)
 }
+
+
+
+public enum FfiClipOrderPolicy: Equatable, Hashable {
+    
+    case auto
+    case byDateTime
+    case byFilename
+    case ignore
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiClipOrderPolicy: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiClipOrderPolicy: FfiConverterRustBuffer {
+    typealias SwiftType = FfiClipOrderPolicy
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiClipOrderPolicy {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .auto
+        
+        case 2: return .byDateTime
+        
+        case 3: return .byFilename
+        
+        case 4: return .ignore
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiClipOrderPolicy, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .auto:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .byDateTime:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .byFilename:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .ignore:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiClipOrderPolicy_lift(_ buf: RustBuffer) throws -> FfiClipOrderPolicy {
+    return try FfiConverterTypeFfiClipOrderPolicy.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiClipOrderPolicy_lower(_ value: FfiClipOrderPolicy) -> RustBuffer {
+    return FfiConverterTypeFfiClipOrderPolicy.lower(value)
+}
+
+
+
+
+public enum FfiDriftExportMode: Equatable, Hashable {
+    
+    case off
+    case autoSplitAtSilence
+    case autoBakeWav
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiDriftExportMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiDriftExportMode: FfiConverterRustBuffer {
+    typealias SwiftType = FfiDriftExportMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiDriftExportMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .off
+        
+        case 2: return .autoSplitAtSilence
+        
+        case 3: return .autoBakeWav
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiDriftExportMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .off:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .autoSplitAtSilence:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .autoBakeWav:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiDriftExportMode_lift(_ buf: RustBuffer) throws -> FfiDriftExportMode {
+    return try FfiConverterTypeFfiDriftExportMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiDriftExportMode_lower(_ value: FfiDriftExportMode) -> RustBuffer {
+    return FfiConverterTypeFfiDriftExportMode.lower(value)
+}
+
 
 
 public 
@@ -3046,6 +3331,7 @@ public func FfiConverterTypeFfiTrackKind_lift(_ buf: RustBuffer) throws -> FfiTr
 public enum FfiUnmatchedExportMode: Equatable, Hashable {
     
     case keepOnTrack
+    case chronologicalInPlace
     case separateBRollTrack
     case exclude
 
@@ -3071,9 +3357,11 @@ public struct FfiConverterTypeFfiUnmatchedExportMode: FfiConverterRustBuffer {
         
         case 1: return .keepOnTrack
         
-        case 2: return .separateBRollTrack
+        case 2: return .chronologicalInPlace
         
-        case 3: return .exclude
+        case 3: return .separateBRollTrack
+        
+        case 4: return .exclude
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -3087,12 +3375,16 @@ public struct FfiConverterTypeFfiUnmatchedExportMode: FfiConverterRustBuffer {
             writeInt(&buf, Int32(1))
         
         
-        case .separateBRollTrack:
+        case .chronologicalInPlace:
             writeInt(&buf, Int32(2))
         
         
-        case .exclude:
+        case .separateBRollTrack:
             writeInt(&buf, Int32(3))
+        
+        
+        case .exclude:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -3793,7 +4085,7 @@ fileprivate struct FfiConverterSequenceTypeFfiWaveformLevel: FfiConverterRustBuf
 }
 /**
  * Inspect interleaved multi-channel PCM (up to 8 channels) to detect SMPTE 12M Audio LTC
- * and select the cleanest non-LTC speech channel for waveform sync.
+ * and out-of-phase stereo cables, selecting the cleanest discrete speech channel for sync.
  */
 public func analyzePcmChannelsNative(interleaved: [Float], channels: UInt16, sampleRate: UInt32) -> FfiChannelAnalysis  {
     return try!  FfiConverterTypeFfiChannelAnalysis_lift(try! rustCall() {
@@ -3844,7 +4136,7 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_func_analyze_pcm_channels_native() != 18539) {
+    if (uniffi_resolve_sync_core_checksum_func_analyze_pcm_channels_native() != 40345) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_func_decode_mxf_pcm_native() != 46085) {
@@ -3868,19 +4160,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_delete_track() != 63740) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_aaf_plan_to_file() != 41402) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_aaf_plan_to_file() != 45193) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_fcpxml_to_file() != 37057) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_linked_aaf_to_file() != 60922) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_linked_aaf_to_file() != 16092) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_otio_to_file() != 61721) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_otio_to_file() != 49016) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 12524) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 31199) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_get_clip_order_policy() != 1764) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_get_sync_mode() != 43946) {
@@ -3907,7 +4202,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_prune_cache() != 2657) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_refresh_imported_clips() != 50332) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_refresh_imported_clips() != 45713) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_relink_media_folder() != 23463) {
@@ -3940,6 +4235,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_clip_offset() != 26369) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_clip_order_policy() != 55589) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_project_name() != 49745) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3967,7 +4265,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_swap_tracks() != 63598) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_constructor_syncsession_import_fcpxml() != 62549) {
+    if (uniffi_resolve_sync_core_checksum_constructor_syncsession_import_aaf_json() != 46347) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_constructor_syncsession_import_fcpxml() != 4834) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_constructor_syncsession_import_timeline() != 49790) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_constructor_syncsession_new() != 38608) {

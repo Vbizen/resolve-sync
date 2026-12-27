@@ -3,47 +3,32 @@ import MetalKit
 import SwiftUI
 
 public enum TimelineClipContextAction: Sendable {
-    case toggleLock(UInt32)
-    case nudge(UInt32, frames: Int)
-    case jumpToStart(UInt32)
-    case jumpToEnd(UInt32)
-    case revealInFinder(UInt32)
     case showInfo(UInt32)
-    case bakeDriftedWav(UInt32)
+    case revealInFinder(UInt32)
 }
 
-/// High-FPS DaVinci Resolve-style multi-track mipmapped waveform timeline canvas powered by `MetalWaveformRenderer`.
+/// Pure Read-Only Color-Coded Metal Timeline Map for ResolveSync v0.7.0.
 ///
-/// Features:
-/// - True Resolve vertical stacking (`Vn..V1` above V/A divider, `A1..Am` below) with variable per-track heights
-/// - Sticky timecode ruler with Sync Group bands and red Resolve playhead handle
-/// - Resolve per-track clip colors + 3 pt top status stripe + dimmed disabled tracks
-/// - Shift/Cmd multi-select, marquee drag selection, multi-clip frame-snapped drag, Undo-coalesced commits
-/// - Native right-click context menus on clips and lanes, Follow Playhead auto-scroll, and vertical scroll sync
+/// Design:
+/// - Vivid distinct color per Sync Group (Island) with subtle GPU Metal waveforms inside every clip
+/// - Zero playhead, zero scrubbing, zero clip dragging, zero editing clutter
+/// - Click clip to inspect metadata & sync diagnostics; double-click opens Inspector
+/// - Smooth cursor-anchored trackpad pinch / Option+scroll zoom, horizontal/vertical scroll, and Fit (`Shift+Z`)
 public struct WaveformTimelineView: NSViewRepresentable {
     public let snapshot: FfiProjectSnapshot
     public let rows: [TimelineTrackRow]
     public let dividerY: CGFloat?
     public let totalContentHeight: CGFloat
     public let mipmaps: [UInt32: FfiWaveformMipmaps]
-    public let dimmedTrackIds: Set<UInt32>
     public let offlineClipIds: Set<UInt32>
-    public let playheadSeconds: Double
-    public let isPlaying: Bool
-    public let followPlayhead: Bool
-    public let snapToFrames: Bool
-    public let frameDurationSeconds: Double
     public let pixelsPerSecond: CGFloat
     public let minPixelsPerSecond: CGFloat
     public let maxPixelsPerSecond: CGFloat
-    public let selectedClipIds: Set<UInt32>
+    public let selectedClipId: UInt32?
     public let scrollToRequest: (id: UUID, seconds: Double)?
     public let externalVerticalScrollY: CGFloat?
 
-    public let onScrub: (Double) -> Void
-    public let onSelectionChange: (Set<UInt32>, UInt32?) -> Void
-    public let onDragClips: ([UInt32: Double]) -> Void
-    public let onCommitClipsDrag: ([UInt32: (old: Double, new: Double)]) -> Void
+    public let onSelectClip: (UInt32?, Bool) -> Void
     public let onZoomChange: (CGFloat) -> Void
     public let onVerticalScrollChange: (CGFloat) -> Void
     public let onViewportWidthChange: (CGFloat) -> Void
@@ -56,23 +41,14 @@ public struct WaveformTimelineView: NSViewRepresentable {
         dividerY: CGFloat?,
         totalContentHeight: CGFloat,
         mipmaps: [UInt32: FfiWaveformMipmaps],
-        dimmedTrackIds: Set<UInt32>,
         offlineClipIds: Set<UInt32>,
-        playheadSeconds: Double,
-        isPlaying: Bool,
-        followPlayhead: Bool,
-        snapToFrames: Bool,
-        frameDurationSeconds: Double,
         pixelsPerSecond: CGFloat,
         minPixelsPerSecond: CGFloat = 0.002,
         maxPixelsPerSecond: CGFloat = 260.0,
-        selectedClipIds: Set<UInt32>,
+        selectedClipId: UInt32?,
         scrollToRequest: (id: UUID, seconds: Double)? = nil,
         externalVerticalScrollY: CGFloat? = nil,
-        onScrub: @escaping (Double) -> Void,
-        onSelectionChange: @escaping (Set<UInt32>, UInt32?) -> Void,
-        onDragClips: @escaping ([UInt32: Double]) -> Void,
-        onCommitClipsDrag: @escaping ([UInt32: (old: Double, new: Double)]) -> Void,
+        onSelectClip: @escaping (UInt32?, Bool) -> Void,
         onZoomChange: @escaping (CGFloat) -> Void,
         onVerticalScrollChange: @escaping (CGFloat) -> Void = { _ in },
         onViewportWidthChange: @escaping (CGFloat) -> Void = { _ in },
@@ -84,23 +60,14 @@ public struct WaveformTimelineView: NSViewRepresentable {
         self.dividerY = dividerY
         self.totalContentHeight = totalContentHeight
         self.mipmaps = mipmaps
-        self.dimmedTrackIds = dimmedTrackIds
         self.offlineClipIds = offlineClipIds
-        self.playheadSeconds = playheadSeconds
-        self.isPlaying = isPlaying
-        self.followPlayhead = followPlayhead
-        self.snapToFrames = snapToFrames
-        self.frameDurationSeconds = frameDurationSeconds
         self.pixelsPerSecond = pixelsPerSecond
         self.minPixelsPerSecond = minPixelsPerSecond
         self.maxPixelsPerSecond = maxPixelsPerSecond
-        self.selectedClipIds = selectedClipIds
+        self.selectedClipId = selectedClipId
         self.scrollToRequest = scrollToRequest
         self.externalVerticalScrollY = externalVerticalScrollY
-        self.onScrub = onScrub
-        self.onSelectionChange = onSelectionChange
-        self.onDragClips = onDragClips
-        self.onCommitClipsDrag = onCommitClipsDrag
+        self.onSelectClip = onSelectClip
         self.onZoomChange = onZoomChange
         self.onVerticalScrollChange = onVerticalScrollChange
         self.onViewportWidthChange = onViewportWidthChange
@@ -117,7 +84,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         scroll.backgroundColor = NSColor(calibratedWhite: 0.095, alpha: 1.0)
         scroll.contentView.postsBoundsChangedNotifications = true
 
-        let canvas = TimelineCanvasNSView()
+        let canvas = ReadOnlyTimelineCanvasNSView()
         scroll.documentView = canvas
         canvas.attachScrollObserver(scrollView: scroll)
         updateCanvas(canvas, in: scroll)
@@ -125,11 +92,11 @@ public struct WaveformTimelineView: NSViewRepresentable {
     }
 
     public func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let canvas = scrollView.documentView as? TimelineCanvasNSView else { return }
+        guard let canvas = scrollView.documentView as? ReadOnlyTimelineCanvasNSView else { return }
         updateCanvas(canvas, in: scrollView)
     }
 
-    private func updateCanvas(_ canvas: TimelineCanvasNSView, in scrollView: NSScrollView) {
+    private func updateCanvas(_ canvas: ReadOnlyTimelineCanvasNSView, in scrollView: NSScrollView) {
         let prevPps = canvas.lastAppliedPps
         let prevVisible = scrollView.contentView.bounds
         let ppsChanged = abs(pixelsPerSecond - prevPps) > 0.0001
@@ -139,21 +106,12 @@ public struct WaveformTimelineView: NSViewRepresentable {
         canvas.dividerY = dividerY
         canvas.totalContentHeight = totalContentHeight
         canvas.mipmaps = mipmaps
-        canvas.dimmedTrackIds = dimmedTrackIds
         canvas.offlineClipIds = offlineClipIds
-        canvas.playheadSeconds = playheadSeconds
-        canvas.isPlaying = isPlaying
-        canvas.followPlayhead = followPlayhead
-        canvas.snapToFrames = snapToFrames
-        canvas.frameDurationSeconds = frameDurationSeconds
         canvas.pixelsPerSecond = pixelsPerSecond
         canvas.minPixelsPerSecond = minPixelsPerSecond
         canvas.maxPixelsPerSecond = maxPixelsPerSecond
-        canvas.selectedClipIds = selectedClipIds
-        canvas.onScrub = onScrub
-        canvas.onSelectionChange = onSelectionChange
-        canvas.onDragClips = onDragClips
-        canvas.onCommitClipsDrag = onCommitClipsDrag
+        canvas.selectedClipId = selectedClipId
+        canvas.onSelectClip = onSelectClip
         canvas.onZoomChange = onZoomChange
         canvas.onVerticalScrollChange = onVerticalScrollChange
         canvas.onViewportWidthChange = onViewportWidthChange
@@ -165,8 +123,9 @@ public struct WaveformTimelineView: NSViewRepresentable {
         let visWidth = scrollView.contentView.bounds.width
         if abs(visWidth - canvas.lastReportedViewportWidth) > 2.0 && visWidth > 50 {
             canvas.lastReportedViewportWidth = visWidth
-            DispatchQueue.main.async {
-                onViewportWidthChange(visWidth)
+            let callback = onViewportWidthChange
+            Task { @MainActor in
+                callback(visWidth)
             }
         }
 
@@ -183,7 +142,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
             scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         } else if ppsChanged && prevPps > 0.0001 {
-            // Keep the cursor (on pinch/Option-scroll) or playhead anchored in place while zooming!
+            // Keep cursor (or viewport center) anchored while zooming
             let anchorSec: Double
             let screenOffsetX: CGFloat
             if let anchor = canvas.pendingZoomAnchor {
@@ -191,27 +150,14 @@ public struct WaveformTimelineView: NSViewRepresentable {
                 screenOffsetX = anchor.screenOffsetX
                 canvas.pendingZoomAnchor = nil
             } else {
-                anchorSec = playheadSeconds
-                let oldPlayheadX = TimelineLayout.leftPadding + CGFloat(playheadSeconds) * prevPps
-                let prevOffset = oldPlayheadX - prevVisible.minX
-                if prevOffset >= 0 && prevOffset <= prevVisible.width {
-                    screenOffsetX = prevOffset
-                } else {
-                    screenOffsetX = visWidth * 0.35
-                }
+                let centerX = prevVisible.midX
+                anchorSec = max(0.0, Double(centerX - TimelineLayout.leftPadding) / Double(prevPps))
+                screenOffsetX = visWidth * 0.5
             }
             let newAnchorX = TimelineLayout.leftPadding + CGFloat(anchorSec) * pixelsPerSecond
             let targetX = max(0, min(maxScrollX, newAnchorX - screenOffsetX))
             scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
-        } else if followPlayhead && isPlaying {
-            let px = TimelineLayout.leftPadding + CGFloat(playheadSeconds) * pixelsPerSecond
-            let vis = scrollView.contentView.bounds
-            if px > vis.maxX - 48 || px < vis.minX + 12 {
-                let targetX = max(0, min(maxScrollX, px - vis.width * 0.20))
-                scrollView.contentView.scroll(to: NSPoint(x: targetX, y: vis.minY))
-                scrollView.reflectScrolledClipView(scrollView.contentView)
-            }
         } else if scrollView.contentView.bounds.minX > maxScrollX + 1.0 {
             scrollView.contentView.scroll(to: NSPoint(x: maxScrollX, y: currentY))
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -234,15 +180,13 @@ public struct WaveformTimelineView: NSViewRepresentable {
     }
 }
 
-/// Non-interactive transparent MTKView layered inside `TimelineCanvasNSView` to render
-/// GPU-instanced mipmapped waveforms at 120 fps without intercepting mouse events.
 private final class PassThroughMTKView: MTKView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
     }
 }
 
-final class TimelineCanvasNSView: NSView, MTKViewDelegate {
+final class ReadOnlyTimelineCanvasNSView: NSView, MTKViewDelegate {
     var snapshot: FfiProjectSnapshot = FfiProjectSnapshot(
         name: "",
         timelineFps: .fps23976,
@@ -254,45 +198,22 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
     var dividerY: CGFloat? = nil
     var totalContentHeight: CGFloat = 320
     var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
-    var dimmedTrackIds: Set<UInt32> = []
     var offlineClipIds: Set<UInt32> = []
-    var playheadSeconds: Double = 0
-    var isPlaying: Bool = false
-    var followPlayhead: Bool = true
-    var snapToFrames: Bool = true
-    var frameDurationSeconds: Double = 1001.0 / 24_000.0
     var pixelsPerSecond: CGFloat = 14.0
     var minPixelsPerSecond: CGFloat = 0.002
     var maxPixelsPerSecond: CGFloat = 260.0
     var lastAppliedPps: CGFloat = 14.0
     var pendingZoomAnchor: (seconds: Double, screenOffsetX: CGFloat)? = nil
-    var selectedClipIds: Set<UInt32> = []
+    var selectedClipId: UInt32? = nil
     var lastScrollRequestId: UUID?
     var lastReportedViewportWidth: CGFloat = 0
 
-    var onScrub: ((Double) -> Void)?
-    var onSelectionChange: ((Set<UInt32>, UInt32?) -> Void)?
-    var onDragClips: (([UInt32: Double]) -> Void)?
-    var onCommitClipsDrag: (([UInt32: (old: Double, new: Double)]) -> Void)?
+    var onSelectClip: ((UInt32?, Bool) -> Void)?
     var onZoomChange: ((CGFloat) -> Void)?
     var onVerticalScrollChange: ((CGFloat) -> Void)?
     var onViewportWidthChange: ((CGFloat) -> Void)?
     var onClipContextAction: ((TimelineClipContextAction) -> Void)?
     var onZoomToFit: (() -> Void)?
-
-    private var dragMode: DragMode = .none
-    private var dragStartPoint: NSPoint = .zero
-    private var dragInitialOffsets: [UInt32: Double] = [:]
-    private var dragCurrentOffsets: [UInt32: Double] = [:]
-    private var marqueeRect: CGRect? = nil
-
-    private enum DragMode {
-        case none
-        case scrubbing
-        case movingClips
-        case pendingMarqueeOrScrub
-        case marquee
-    }
 
     private let metalRenderer: MetalWaveformRenderer?
     private var metalView: PassThroughMTKView?
@@ -300,7 +221,6 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
     nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
     private var lastReportedScrollY: CGFloat = -1
     private var contextMenuClipId: UInt32? = nil
-    private var contextMenuClickSeconds: Double = 0
 
     override var isFlipped: Bool { true }
 
@@ -363,7 +283,6 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
             mtk.isHidden = true
             return
         }
-        // Keep the Metal overlay below the sticky top ruler so waveforms never draw over the ruler!
         let waveFrame = CGRect(
             x: vis.minX,
             y: vis.minY + TimelineLayout.rulerHeight,
@@ -388,7 +307,6 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
             snapshot: snapshot,
             rows: rows,
             mipmaps: mipmaps,
-            dimmedTrackIds: dimmedTrackIds,
             pixelsPerSecond: Double(pixelsPerSecond),
             leftPadding: Double(TimelineLayout.leftPadding),
             visibleMinX: Double(vis.minX),
@@ -401,7 +319,7 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
 
     func resizeToFitTimeline(viewportSize: NSSize) {
         let maxEnd = snapshot.clips
-            .map { $0.timelineOffsetSeconds + $0.media.durationSeconds }
+            .map { $0.timelineOffsetSeconds + $0.activeDurationSeconds }
             .max() ?? 60.0
         let contentWidth = TimelineLayout.leftPadding + CGFloat(max(10.0, maxEnd)) * pixelsPerSecond + 44.0
         let width = max(viewportSize.width, contentWidth)
@@ -437,13 +355,13 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
         }
     }
 
-    // MARK: - Drawing
+    // MARK: - Drawing (Read-Only Color-Coded Sync Group Map)
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let vis = visibleRect
 
-        // Deep Resolve Edit-page dark canvas background
+        // Dark studio canvas background
         ctx.setFillColor(NSColor(calibratedWhite: 0.095, alpha: 1.0).cgColor)
         ctx.fill(dirtyRect)
 
@@ -451,17 +369,12 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
         for row in rows {
             let laneRect = CGRect(x: dirtyRect.minX, y: row.y, width: dirtyRect.width, height: row.height)
             guard laneRect.intersects(dirtyRect) else { continue }
-            let isDimmed = dimmedTrackIds.contains(row.id)
-            let baseBg: NSColor
-            if row.track.kind == .camera {
-                baseBg = NSColor(calibratedWhite: isDimmed ? 0.105 : 0.128, alpha: 1.0)
-            } else {
-                baseBg = NSColor(calibratedRed: 0.105, green: 0.128, blue: 0.138, alpha: isDimmed ? 0.72 : 1.0)
-            }
+            let baseBg: NSColor = row.track.kind == .camera
+                ? NSColor(calibratedWhite: 0.125, alpha: 1.0)
+                : NSColor(calibratedRed: 0.105, green: 0.125, blue: 0.136, alpha: 1.0)
             ctx.setFillColor(baseBg.cgColor)
             ctx.fill(laneRect)
 
-            // Crisp hairline bottom border
             ctx.setStrokeColor(NSColor(calibratedWhite: 0.17, alpha: 0.85).cgColor)
             ctx.setLineWidth(1.0)
             ctx.move(to: CGPoint(x: dirtyRect.minX, y: row.y + row.height + 0.5))
@@ -469,12 +382,12 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
             ctx.strokePath()
         }
 
-        // DaVinci Resolve Video/Audio section divider
+        // Video / Audio divider band
         if let divY = dividerY {
             let divBand = CGRect(x: dirtyRect.minX, y: divY - 3, width: dirtyRect.width, height: 6)
             ctx.setFillColor(NSColor(calibratedWhite: 0.06, alpha: 1.0).cgColor)
             ctx.fill(divBand)
-            ctx.setStrokeColor(NSColor(calibratedWhite: 0.24, alpha: 1.0).cgColor)
+            ctx.setStrokeColor(NSColor(calibratedWhite: 0.25, alpha: 1.0).cgColor)
             ctx.setLineWidth(1.0)
             ctx.move(to: CGPoint(x: dirtyRect.minX, y: divY))
             ctx.addLine(to: CGPoint(x: dirtyRect.maxX, y: divY))
@@ -499,71 +412,40 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
             )
         }
 
-        // Marquee selection box
-        if let mRect = marqueeRect {
-            ctx.setFillColor(NSColor.systemBlue.withAlphaComponent(0.16).cgColor)
-            ctx.fill(mRect)
-            ctx.setStrokeColor(NSColor.systemBlue.withAlphaComponent(0.85).cgColor)
-            ctx.setLineWidth(1.0)
-            ctx.stroke(mRect)
-        }
-
-        // Sticky top timecode ruler + Sync Group bands
-        drawStickyRulerAndIslands(ctx: ctx, visibleRect: vis)
-
-        // Resolve Red Playhead Line + Handle Cap
-        let px = TimelineLayout.leftPadding + CGFloat(playheadSeconds) * pixelsPerSecond
-        if px >= vis.minX - 10 && px <= vis.maxX + 10 {
-            let capTop = vis.minY + 1
-            let capH: CGFloat = 13
-            let capW: CGFloat = 11
-
-            ctx.setStrokeColor(NSColor(calibratedRed: 0.94, green: 0.25, blue: 0.22, alpha: 1.0).cgColor)
-            ctx.setLineWidth(1.5)
-            ctx.move(to: CGPoint(x: px, y: capTop + capH))
-            ctx.addLine(to: CGPoint(x: px, y: max(bounds.height, vis.maxY)))
-            ctx.strokePath()
-
-            let head = CGMutablePath()
-            head.move(to: CGPoint(x: px - capW * 0.5, y: capTop))
-            head.addLine(to: CGPoint(x: px + capW * 0.5, y: capTop))
-            head.addLine(to: CGPoint(x: px + capW * 0.5, y: capTop + capH - 4))
-            head.addLine(to: CGPoint(x: px, y: capTop + capH))
-            head.addLine(to: CGPoint(x: px - capW * 0.5, y: capTop + capH - 4))
-            head.closeSubpath()
-            ctx.addPath(head)
-            ctx.setFillColor(NSColor(calibratedRed: 0.94, green: 0.25, blue: 0.22, alpha: 1.0).cgColor)
-            ctx.fillPath()
-        }
+        // Sticky top timecode ruler + color-coded Sync Group banners (NO playhead!)
+        drawStickyRulerAndGroups(ctx: ctx, visibleRect: vis)
     }
 
-    private func drawStickyRulerAndIslands(ctx: CGContext, visibleRect vis: NSRect) {
+    private func drawStickyRulerAndGroups(ctx: CGContext, visibleRect vis: NSRect) {
         let rulerTop = vis.minY
         let rulerRect = CGRect(x: vis.minX, y: rulerTop, width: vis.width, height: TimelineLayout.rulerHeight)
         ctx.setFillColor(NSColor(calibratedWhite: 0.145, alpha: 0.98).cgColor)
         ctx.fill(rulerRect)
 
-        // Bottom hairline on ruler
         ctx.setStrokeColor(NSColor(calibratedWhite: 0.24, alpha: 1.0).cgColor)
         ctx.setLineWidth(1.0)
         ctx.move(to: CGPoint(x: vis.minX, y: rulerTop + TimelineLayout.rulerHeight - 0.5))
         ctx.addLine(to: CGPoint(x: vis.maxX, y: rulerTop + TimelineLayout.rulerHeight - 0.5))
         ctx.strokePath()
 
-        // Sync Group (Island) bands along bottom strip of ruler
-        let islandAttrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 9.0, weight: .semibold),
-            .foregroundColor: NSColor(calibratedRed: 0.45, green: 0.88, blue: 0.82, alpha: 1.0),
-        ]
+        // Color-coded Sync Group bands matching each island's clip bars
         for island in snapshot.islands {
             let x = TimelineLayout.leftPadding + CGFloat(island.startSeconds) * pixelsPerSecond
-            let w = max(24, CGFloat(island.durationSeconds) * pixelsPerSecond)
-            let band = CGRect(x: x, y: rulerTop + TimelineLayout.rulerHeight - 12, width: w, height: 11)
+            let w = max(28, CGFloat(island.durationSeconds) * pixelsPerSecond)
+            let band = CGRect(x: x, y: rulerTop + TimelineLayout.rulerHeight - 13, width: w, height: 12)
             if band.intersects(rulerRect) {
-                ctx.setFillColor(NSColor.systemTeal.withAlphaComponent(0.18).cgColor)
+                let grpColor = TimelineLayout.islandNSColor(islandId: island.id)
+                ctx.setFillColor(grpColor.withAlphaComponent(0.28).cgColor)
                 ctx.fill(band)
+                ctx.setFillColor(grpColor.withAlphaComponent(0.95).cgColor)
+                ctx.fill(CGRect(x: x, y: band.minY, width: w, height: 2))
+
+                let islandAttrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 9.0, weight: .semibold),
+                    .foregroundColor: grpColor.blended(withFraction: 0.45, of: .white) ?? grpColor,
+                ]
                 (island.name as NSString).draw(
-                    in: CGRect(x: x + 4, y: band.minY, width: max(0, w - 8), height: 11),
+                    in: CGRect(x: x + 4, y: band.minY + 1, width: max(0, w - 8), height: 11),
                     withAttributes: islandAttrs
                 )
             }
@@ -605,62 +487,58 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
         dirtyRect: NSRect,
         drawCpuWaveform: Bool
     ) {
-        let isSelected = selectedClipIds.contains(clip.id)
-        let isDimmed = dimmedTrackIds.contains(row.id)
+        let isSelected = (selectedClipId == clip.id)
         let isOffline = offlineClipIds.contains(clip.id)
 
-        let trackColor = clip.status == .unmatched
-            ? NSColor(calibratedRed: 0.55, green: 0.16, blue: 0.16, alpha: 1.0)
-            : TimelineLayout.trackNSColor(kind: row.track.kind, colorIndex: row.colorIndex)
+        let bodyColor = TimelineLayout.clipBodyNSColor(for: clip, kind: row.track.kind)
         let statusStripe = TimelineLayout.statusStripeNSColor(for: clip)
 
-        let bodyAlpha: CGFloat = isDimmed ? 0.16 : (isSelected ? 0.44 : 0.28)
-        let borderAlpha: CGFloat = isDimmed ? 0.35 : (isSelected ? 1.0 : 0.72)
+        let bodyAlpha: CGFloat = isSelected ? 0.52 : (clip.status == .unmatched ? 0.24 : 0.36)
+        let borderAlpha: CGFloat = isSelected ? 1.0 : 0.80
 
-        let path = CGPath(roundedRect: rect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
+        let path = CGPath(roundedRect: rect, cornerWidth: 4.0, cornerHeight: 4.0, transform: nil)
         ctx.saveGState()
         ctx.addPath(path)
         ctx.clip()
 
-        // Clip body
-        ctx.setFillColor(trackColor.withAlphaComponent(bodyAlpha).cgColor)
+        // Vivid Sync Group color-coded clip bar
+        ctx.setFillColor(bodyColor.withAlphaComponent(bodyAlpha).cgColor)
         ctx.fill(rect)
 
-        // Subtle dark title strip at top of clip (Resolve-style)
+        // Subtle dark header strip for crisp readability
         let titleBarH: CGFloat = row.height >= 48 ? 17 : 13
         let titleStrip = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: titleBarH)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.06, alpha: isDimmed ? 0.35 : 0.48).cgColor)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.05, alpha: 0.44).cgColor)
         ctx.fill(titleStrip)
 
-        // 3 pt status accent stripe at very top edge (Green synced / Orange drift / Purple locked / Red unmatched)
+        // Top 2.5 pt status stripe (Green locked / Orange drift / Yellow low-conf / Red unmatched)
         let stripeRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 2.5)
-        ctx.setFillColor(statusStripe.withAlphaComponent(isDimmed ? 0.40 : 0.95).cgColor)
+        ctx.setFillColor(statusStripe.withAlphaComponent(0.95).cgColor)
         ctx.fill(stripeRect)
 
         if drawCpuWaveform, let mm = mipmaps[clip.id], !mm.levels.isEmpty {
             drawWaveformCpu(
                 ctx: ctx,
+                clip: clip,
                 mipmaps: mm,
                 clipRect: rect,
                 titleBarHeight: titleBarH,
                 dirtyRect: dirtyRect,
-                color: trackColor.blended(withFraction: 0.42, of: .white) ?? trackColor,
-                dimmed: isDimmed
+                color: bodyColor.blended(withFraction: 0.45, of: .white) ?? bodyColor
             )
         }
 
-        // Clip title + icons
         if rect.width >= 26 {
             let fontSize: CGFloat = row.height >= 48 ? 10.0 : 9.0
             let titleAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
-                .foregroundColor: NSColor.white.withAlphaComponent(isDimmed ? 0.45 : 0.94),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.95),
             ]
             var label = clip.name
             if isOffline {
                 label = "⚠ OFFLINE • " + label
-            } else if clip.locked {
-                label = "🔒 " + label
+            } else if clip.media.isVfr {
+                label = "VFR • " + label
             }
             if let dw = clip.driftWarning {
                 label += String(format: "  ⚡ %+.1f ppm", dw.ppm)
@@ -676,11 +554,10 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
 
         ctx.restoreGState()
 
-        // Crisp Resolve selection highlight or subtle track border
         ctx.addPath(path)
         let strokeColor = isSelected
-            ? NSColor(calibratedRed: 0.98, green: 0.32, blue: 0.28, alpha: 1.0)
-            : trackColor.withAlphaComponent(borderAlpha)
+            ? NSColor.white
+            : bodyColor.withAlphaComponent(borderAlpha)
         ctx.setStrokeColor(strokeColor.cgColor)
         ctx.setLineWidth(isSelected ? 1.8 : 0.9)
         ctx.strokePath()
@@ -688,36 +565,35 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
 
     private func drawWaveformCpu(
         ctx: CGContext,
+        clip: FfiClip,
         mipmaps: FfiWaveformMipmaps,
         clipRect: CGRect,
         titleBarHeight: CGFloat,
         dirtyRect: NSRect,
-        color: NSColor,
-        dimmed: Bool
+        color: NSColor
     ) {
         let samplesPerPixel = Double(mipmaps.sampleRate) / Double(max(pixelsPerSecond, 0.002))
         let level = mipmaps.levels.last(where: { Double($0.samplesPerBucket) <= samplesPerPixel })
             ?? mipmaps.levels[0]
-
         let bucketCount = min(level.mins.count, level.maxs.count)
         guard bucketCount > 0 else { return }
 
         let waveTop = clipRect.minY + titleBarHeight + 2
         let waveHeight = max(6, clipRect.height - titleBarHeight - 5)
         let midY = waveTop + waveHeight * 0.5
-        let halfH = waveHeight * 0.46
+        let halfH = waveHeight * 0.44
 
         let visMinX = max(clipRect.minX, dirtyRect.minX)
         let visMaxX = min(clipRect.maxX, dirtyRect.maxX)
         let bucketSec = Double(level.samplesPerBucket) / Double(mipmaps.sampleRate)
 
-        ctx.setStrokeColor(color.withAlphaComponent(dimmed ? 0.25 : 0.78).cgColor)
+        ctx.setStrokeColor(color.withAlphaComponent(clip.status == .unmatched ? 0.35 : 0.58).cgColor)
         ctx.setLineWidth(1.0)
         ctx.beginPath()
 
         var x = floor(visMinX)
         while x <= visMaxX {
-            let localSec = Double(x - clipRect.minX) / Double(pixelsPerSecond)
+            let localSec = clip.sourceInSeconds + Double(x - clipRect.minX) / Double(pixelsPerSecond)
             let bIdx = Int(localSec / bucketSec)
             if bIdx >= 0 && bIdx < bucketCount {
                 let lo = CGFloat(level.mins[bIdx])
@@ -732,7 +608,7 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
 
     private func rectForClip(_ clip: FfiClip, row: TimelineTrackRow) -> CGRect {
         let x = TimelineLayout.leftPadding + CGFloat(clip.timelineOffsetSeconds) * pixelsPerSecond
-        let w = max(6, CGFloat(clip.media.durationSeconds) * pixelsPerSecond)
+        let w = max(6, CGFloat(clip.activeDurationSeconds) * pixelsPerSecond)
         return CGRect(x: x, y: row.y + 2, width: w, height: max(12, row.height - 4))
     }
 
@@ -748,271 +624,66 @@ final class TimelineCanvasNSView: NSView, MTKViewDelegate {
         return nil
     }
 
-    // MARK: - Mouse Input (Select, Multi-Select, Marquee, Snap Drag, Scrub)
+    // MARK: - Read-Only Click Inspection & Context Menu
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         let vis = visibleRect
-        dragStartPoint = pt
-
-        // Clicking sticky ruler ALWAYS scrubs playhead
         if pt.y <= vis.minY + TimelineLayout.rulerHeight {
-            dragMode = .scrubbing
-            let sec = max(0.0, Double(pt.x - TimelineLayout.leftPadding) / Double(pixelsPerSecond))
-            onScrub?(sec)
             return
         }
-
         if let clip = hitTestClip(at: pt) {
-            let isAdditive = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
-            var nextSel = selectedClipIds
-            if isAdditive {
-                if nextSel.contains(clip.id) {
-                    nextSel.remove(clip.id)
-                } else {
-                    nextSel.insert(clip.id)
-                }
-                onSelectionChange?(nextSel, nextSel.contains(clip.id) ? clip.id : nextSel.first)
-                dragMode = .none
-                return
-            } else {
-                if !nextSel.contains(clip.id) {
-                    nextSel = [clip.id]
-                    onSelectionChange?(nextSel, clip.id)
-                } else {
-                    onSelectionChange?(nextSel, clip.id)
-                }
-            }
-
-            // Prepare multi-clip drag for all selected clips
-            dragMode = .movingClips
-            dragInitialOffsets.removeAll()
-            dragCurrentOffsets.removeAll()
-            for c in snapshot.clips where nextSel.contains(c.id) {
-                dragInitialOffsets[c.id] = c.timelineOffsetSeconds
-                dragCurrentOffsets[c.id] = c.timelineOffsetSeconds
-            }
-            return
-        }
-
-        // Empty lane area: click scrubs playhead, drag creates marquee selection box
-        dragMode = .pendingMarqueeOrScrub
-        marqueeRect = nil
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        let pt = convert(event.locationInWindow, from: nil)
-
-        switch dragMode {
-        case .scrubbing:
-            let sec = max(0.0, Double(pt.x - TimelineLayout.leftPadding) / Double(pixelsPerSecond))
-            onScrub?(sec)
-
-        case .movingClips:
-            var deltaSec = Double(pt.x - dragStartPoint.x) / Double(pixelsPerSecond)
-            if snapToFrames && frameDurationSeconds > 0 {
-                deltaSec = (deltaSec / frameDurationSeconds).rounded() * frameDurationSeconds
-            }
-            var updates: [UInt32: Double] = [:]
-            for (cid, orig) in dragInitialOffsets {
-                let next = max(0.0, orig + deltaSec)
-                updates[cid] = next
-                dragCurrentOffsets[cid] = next
-            }
-            onDragClips?(updates)
-
-        case .pendingMarqueeOrScrub:
-            let dist = hypot(pt.x - dragStartPoint.x, pt.y - dragStartPoint.y)
-            if dist >= 5.0 {
-                dragMode = .marquee
-                updateMarquee(to: pt)
-            }
-
-        case .marquee:
-            updateMarquee(to: pt)
-
-        case .none:
-            break
+            let openInspector = event.clickCount >= 2
+            onSelectClip?(clip.id, openInspector)
+        } else {
+            onSelectClip?(nil, false)
         }
     }
-
-    override func mouseUp(with event: NSEvent) {
-        switch dragMode {
-        case .movingClips:
-            var changes: [UInt32: (old: Double, new: Double)] = [:]
-            for (cid, orig) in dragInitialOffsets {
-                if let curr = dragCurrentOffsets[cid], abs(curr - orig) > 1e-6 {
-                    changes[cid] = (old: orig, new: curr)
-                }
-            }
-            if !changes.isEmpty {
-                onCommitClipsDrag?(changes)
-            }
-        case .pendingMarqueeOrScrub:
-            // Pure click on empty canvas: clear selection & jump playhead
-            onSelectionChange?([], nil)
-            let sec = max(0.0, Double(dragStartPoint.x - TimelineLayout.leftPadding) / Double(pixelsPerSecond))
-            onScrub?(sec)
-        case .marquee:
-            marqueeRect = nil
-            needsDisplay = true
-        case .scrubbing, .none:
-            break
-        }
-        dragMode = .none
-    }
-
-    private func updateMarquee(to pt: NSPoint) {
-        let rect = CGRect(
-            x: min(dragStartPoint.x, pt.x),
-            y: min(dragStartPoint.y, pt.y),
-            width: abs(pt.x - dragStartPoint.x),
-            height: abs(pt.y - dragStartPoint.y)
-        )
-        marqueeRect = rect
-
-        var rowByTrack: [UInt32: TimelineTrackRow] = [:]
-        for r in rows { rowByTrack[r.id] = r }
-
-        var hitIds: Set<UInt32> = []
-        var primary: UInt32? = nil
-        for clip in snapshot.clips {
-            guard let row = rowByTrack[clip.trackId] else { continue }
-            if rectForClip(clip, row: row).intersects(rect) {
-                hitIds.insert(clip.id)
-                if primary == nil { primary = clip.id }
-            }
-        }
-        onSelectionChange?(hitIds, primary)
-        needsDisplay = true
-    }
-
-    // MARK: - Right-Click Context Menus (Clips & Timeline Lanes)
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let pt = convert(event.locationInWindow, from: nil)
         let menu = NSMenu()
-        contextMenuClickSeconds = max(0.0, Double(pt.x - TimelineLayout.leftPadding) / Double(pixelsPerSecond))
-
         if let clip = hitTestClip(at: pt) {
             contextMenuClipId = clip.id
-            if !selectedClipIds.contains(clip.id) {
-                onSelectionChange?([clip.id], clip.id)
-            }
+            onSelectClip?(clip.id, false)
 
-            let titleItem = NSMenuItem(title: clip.name, action: nil, keyEquivalent: "")
-            titleItem.isEnabled = false
-            menu.addItem(titleItem)
-            menu.addItem(.separator())
-
-            let lockItem = NSMenuItem(
-                title: clip.locked ? "Unlock Clip" : "Lock Clip (Anchor for Re-Sync)",
-                action: #selector(handleContextToggleLock),
-                keyEquivalent: ""
-            )
-            lockItem.target = self
-            menu.addItem(lockItem)
-
-            let nudgeSubmenu = NSMenu()
-            for (label, frames) in [("Left -5 Frames", -5), ("Left -1 Frame", -1), ("Right +1 Frame", 1), ("Right +5 Frames", 5)] {
-                let item = NSMenuItem(title: label, action: #selector(handleContextNudge(_:)), keyEquivalent: "")
-                item.tag = frames
-                item.target = self
-                nudgeSubmenu.addItem(item)
-            }
-            let nudgeRoot = NSMenuItem(title: "Nudge Clip", action: nil, keyEquivalent: "")
-            nudgeRoot.submenu = nudgeSubmenu
-            menu.addItem(nudgeRoot)
-
-            menu.addItem(.separator())
-
-            let jumpStart = NSMenuItem(title: "Jump Playhead to Clip Start", action: #selector(handleContextJumpStart), keyEquivalent: "")
-            jumpStart.target = self
-            menu.addItem(jumpStart)
-
-            let jumpEnd = NSMenuItem(title: "Jump Playhead to Clip End", action: #selector(handleContextJumpEnd), keyEquivalent: "")
-            jumpEnd.target = self
-            menu.addItem(jumpEnd)
-
-            menu.addItem(.separator())
-
-            let infoItem = NSMenuItem(title: "Show Clip Info in Inspector", action: #selector(handleContextShowInfo), keyEquivalent: "")
+            let infoItem = NSMenuItem(title: "Show Clip Details", action: #selector(ctxShowInfo), keyEquivalent: "")
             infoItem.target = self
             menu.addItem(infoItem)
 
-            let revealItem = NSMenuItem(title: "Reveal Source File in Finder", action: #selector(handleContextRevealFinder), keyEquivalent: "")
+            let revealItem = NSMenuItem(title: "Reveal in Finder", action: #selector(ctxRevealInFinder), keyEquivalent: "")
             revealItem.target = self
             menu.addItem(revealItem)
-
-            if clip.driftWarning != nil && clip.media.path.lowercased().hasSuffix(".wav") {
-                menu.addItem(.separator())
-                let conformItem = NSMenuItem(title: "Bake Drift-Corrected WAV...", action: #selector(handleContextBakeWav), keyEquivalent: "")
-                conformItem.target = self
-                menu.addItem(conformItem)
-            }
-
-            return menu
+        } else {
+            let fitItem = NSMenuItem(title: "Fit Timeline to Window", action: #selector(ctxZoomToFit), keyEquivalent: "")
+            fitItem.target = self
+            menu.addItem(fitItem)
         }
-
-        // Empty canvas area menu
-        let jumpHere = NSMenuItem(title: "Move Playhead Here", action: #selector(handleContextJumpHere), keyEquivalent: "")
-        jumpHere.target = self
-        menu.addItem(jumpHere)
-
-        let zoomFit = NSMenuItem(title: "Zoom to Fit Timeline", action: #selector(handleContextZoomFit), keyEquivalent: "")
-        zoomFit.target = self
-        menu.addItem(zoomFit)
         return menu
     }
 
-    @objc private func handleContextToggleLock() {
-        guard let cid = contextMenuClipId else { return }
-        onClipContextAction?(.toggleLock(cid))
-    }
-
-    @objc private func handleContextNudge(_ sender: NSMenuItem) {
-        guard let cid = contextMenuClipId else { return }
-        onClipContextAction?(.nudge(cid, frames: sender.tag))
-    }
-
-    @objc private func handleContextJumpStart() {
-        guard let cid = contextMenuClipId else { return }
-        onClipContextAction?(.jumpToStart(cid))
-    }
-
-    @objc private func handleContextJumpEnd() {
-        guard let cid = contextMenuClipId else { return }
-        onClipContextAction?(.jumpToEnd(cid))
-    }
-
-    @objc private func handleContextShowInfo() {
+    @objc private func ctxShowInfo() {
         guard let cid = contextMenuClipId else { return }
         onClipContextAction?(.showInfo(cid))
     }
 
-    @objc private func handleContextRevealFinder() {
+    @objc private func ctxRevealInFinder() {
         guard let cid = contextMenuClipId else { return }
         onClipContextAction?(.revealInFinder(cid))
     }
 
-    @objc private func handleContextBakeWav() {
-        guard let cid = contextMenuClipId else { return }
-        onClipContextAction?(.bakeDriftedWav(cid))
-    }
-
-    @objc private func handleContextJumpHere() {
-        onScrub?(contextMenuClickSeconds)
-    }
-
-    @objc private func handleContextZoomFit() {
+    @objc private func ctxZoomToFit() {
         onZoomToFit?()
     }
 
-    private func formatRulerTime(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+    private func formatRulerTime(_ sec: Double) -> String {
+        let total = max(0, Int(sec.rounded()))
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60
-        return h > 0 ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%02d:%02d", m, s)
     }
 }

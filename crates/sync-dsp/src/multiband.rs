@@ -276,6 +276,155 @@ fn fill_normalized_envelope(env: &[f32], dst: &mut [Complex<f32>]) -> bool {
     true
 }
 
+/// Compact 4-band log-energy onset envelope (~31.25 Hz @ 8 kHz = 32 ms hop) for fast
+/// full-length `O(N log N)` phase-invariant FFT cross-correlation across hours of audio.
+#[derive(Debug, Clone)]
+pub struct CoarseMultiBandEnvelope {
+    pub bands: [Vec<f32>; 4],
+    pub frame_rate_hz: f64,
+}
+
+impl CoarseMultiBandEnvelope {
+    pub fn len(&self) -> usize {
+        self.bands[0].len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bands[0].is_empty()
+    }
+}
+
+/// Extract a 4x decimated (32 ms hop @ 8 kHz) 4-band log-energy onset envelope for global rescue.
+pub fn extract_coarse_multiband_envelope(
+    pcm: &[f32],
+    sample_rate: u32,
+) -> CoarseMultiBandEnvelope {
+    let fine = extract_4band_envelopes(pcm, sample_rate);
+    let decim = 4usize;
+    let frame_rate_hz = (sample_rate as f64 / MB_HOP_SIZE as f64) / decim as f64;
+    let mut coarse: [Vec<f32>; 4] = Default::default();
+    for b in 0..4 {
+        let mut v = Vec::with_capacity(fine[b].len() / decim + 1);
+        for chunk in fine[b].chunks(decim) {
+            let sum: f32 = chunk.iter().copied().sum();
+            v.push(sum / chunk.len() as f32);
+        }
+        coarse[b] = v;
+    }
+    CoarseMultiBandEnvelope {
+        bands: coarse,
+        frame_rate_hz,
+    }
+}
+
+/// Global full-length 4-band phase-invariant FFT cross-correlation (`O(N log N)`).
+/// Returns up to `top_k` candidate `EnvelopeMatch` offsets (`coarse_offset_seconds = T_q - T_ref`).
+pub fn find_multiband_offsets(
+    env_ref: &CoarseMultiBandEnvelope,
+    env_q: &CoarseMultiBandEnvelope,
+    top_k: usize,
+) -> Vec<crate::envelope::EnvelopeMatch> {
+    let n_ref = env_ref.len();
+    let n_q = env_q.len();
+    if n_ref < 16 || n_q < 16 || top_k == 0 {
+        return Vec::new();
+    }
+
+    let fft_len = (n_ref + n_q).next_power_of_two();
+    let (fft_fwd, fft_inv) = plan_fft_pair(fft_len);
+    let mut scratch = vec![
+        Complex::new(0.0f32, 0.0f32);
+        fft_fwd
+            .get_inplace_scratch_len()
+            .max(fft_inv.get_inplace_scratch_len())
+    ];
+
+    let mut corr_sum = vec![0.0f32; fft_len];
+    let mut valid_bands = 0usize;
+
+    for b in 0..4 {
+        let mut fa = vec![Complex::new(0.0f32, 0.0f32); fft_len];
+        let mut fb = vec![Complex::new(0.0f32, 0.0f32); fft_len];
+        if !fill_normalized_envelope(&env_ref.bands[b], &mut fa)
+            || !fill_normalized_envelope(&env_q.bands[b], &mut fb)
+        {
+            continue;
+        }
+        fft_fwd.process_with_scratch(&mut fa, &mut scratch);
+        fft_fwd.process_with_scratch(&mut fb, &mut scratch);
+        for k in 0..fft_len {
+            fa[k] = fa[k] * fb[k].conj();
+        }
+        fft_inv.process_with_scratch(&mut fa, &mut scratch);
+        let scale = 1.0 / fft_len as f32;
+        for k in 0..fft_len {
+            corr_sum[k] += fa[k].re * scale;
+        }
+        valid_bands += 1;
+    }
+
+    if valid_bands == 0 {
+        return Vec::new();
+    }
+
+    let min_overlap = (env_ref.frame_rate_hz * 2.0).round() as isize;
+    let min_lag = -(n_q as isize) + min_overlap;
+    let max_lag = (n_ref as isize) - min_overlap;
+    if min_lag > max_lag {
+        return Vec::new();
+    }
+
+    let mut scored: Vec<(isize, f32)> = Vec::with_capacity((max_lag - min_lag + 1) as usize);
+    let mut sum_v = 0.0f64;
+    let mut sum_sq = 0.0f64;
+
+    for lag in min_lag..=max_lag {
+        let idx = if lag >= 0 {
+            lag as usize
+        } else {
+            (fft_len as isize + lag) as usize
+        };
+        let overlap = ((n_ref as isize).min(lag + n_q as isize) - lag.max(0)).max(1) as f32;
+        let val = corr_sum[idx] / overlap.sqrt();
+        scored.push((lag, val));
+        sum_v += val as f64;
+        sum_sq += (val as f64) * (val as f64);
+    }
+
+    let count = scored.len() as f64;
+    if count < 8.0 {
+        return Vec::new();
+    }
+    let mean = sum_v / count;
+    let std_dev = ((sum_sq / count) - mean * mean).max(1e-9).sqrt();
+
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let min_sep_frames = (env_ref.frame_rate_hz * 1.5).round().max(4.0) as isize;
+    let mut picked: Vec<crate::envelope::EnvelopeMatch> = Vec::with_capacity(top_k);
+    for (lag, val) in scored {
+        let z = ((val as f64 - mean) / std_dev) as f32;
+        if z < 3.5 {
+            break;
+        }
+        let sec = lag as f64 / env_ref.frame_rate_hz;
+        let too_close = picked.iter().any(|p| {
+            ((p.coarse_offset_seconds * env_ref.frame_rate_hz).round() as isize - lag).abs()
+                < min_sep_frames
+        });
+        if !too_close {
+            picked.push(crate::envelope::EnvelopeMatch {
+                coarse_offset_seconds: sec,
+                z_score: z,
+            });
+            if picked.len() >= top_k {
+                break;
+            }
+        }
+    }
+    picked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

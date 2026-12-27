@@ -14,7 +14,7 @@
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.6.0)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (v0.7.0)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-highlights">Highlights</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -37,12 +37,11 @@
 
 ## ✨ Highlights
 
-- **Maximum Multi-Brand Camera Coverage (Zero FFmpeg Needed for Pro Cameras)** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + **QuickTime `tmcd`/`tc64`** + **16/24/32-bit float poly-WAV `bext`** + **BRAW / CRM / NEV / R3D** + auto-skipping of camera proxy/junk folders (`SUB/`, `PROXY/`, `THM/`, `CLIPINF/`, `LRV`) + **Variable Frame Rate (VFR)** detection badge.
-- **Smart Per-Channel Audio + Non-Destructive Audio LTC Sync** — Automatically separates **L:LTC / R:Scratch** (RØDE Wireless PRO, Tentacle Sync E, Deity TC-1) and 4-ch Sony/Canon XLR handles so LTC screech never corrupts waveform sync, while decoding SMPTE 12M Audio LTC non-destructively without ever overwriting original camera conform timecode.
-- **Safe Auto Hybrid Timecode + Audio Sync** — Compact **Sync Options** popover (`Auto` [default] / `Off` / `Force TC / LTC`) uses Audio LTC and audio-confirmed jammed timecode to lock silent or wind-blasted cameras while guaranteeing 0% false snaps on non-TC shoots.
-- **Clean NLE Export Sheet (`⌘E`) + Native OpenTimelineIO (`.otio`)** — Export natively to **DaVinci Resolve Free & Studio** via **OpenTimelineIO (`.otio`)** with direct file linking & zero Compound Clips, **Adobe Premiere Pro** via **Stereo-Fixed FCP7 XML (`.xml`)**, **Final Cut Pro** via **FCPXML (`v1.9`–`v1.13`)**, or **Avid / Pro Tools** via **Linked-Media AAF (`.aaf`)**, with **Unmatched B-Roll** handling (*Keep on Track* / *Group into B-Roll Track* / *Exclude*).
-- **Zero-Lag Pure Sync-Only Workspace** — 100% of the window is dedicated to a **120 fps GPU Metal Waveform Timeline** and instant multi-track audio verification (**`Space` / `J-K-L` / `M` / `S`** + live stereo dB meter) with zero 4K60 video decode lag.
-- **Bad-Audio Rescue Engine (`Normal` / `Bad Audio`)** — Fast sample-accurate **STFT + Speech-Active GCC-PHAT** in `Normal` mode, plus **Soft-AGC + 4-Band Zero-Phase Reverb Rescue** and chronological timestamp tie-breaking in `Bad Audio` mode.
+- **Ultra-Clean 3-Button Timeline Roundtrip (`Import` → `Synchronize` → `Export`)** — Zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open. Supports full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
+- **5-Layer Pure-Audio Sync Engine (Built for No-Timecode & Wrong-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), and earlier 60s clock drift detection.
+- **Smart Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes** — Wrong-clock-safe **Chronological Unsynced Placement**, **Remove Common Gaps**, **Cut Lone Recorder Audio** (`±2s` handles), and two opt-in **Zero-Compound-Clip** drift fixes right inside the Export popup: **Auto-Split Long Audio at Silence** (RMS pause detection within `±15s`) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`).
+- **Read-Only Color-Coded Metal Timeline Map + Sync Log** — Vivid distinct color per Sync Group (Island) with subtle GPU Metal waveforms inside every clip bar, clickable **Clip Inspector** (`⌥⌘I`), and a **Sync Log & Issues** popover listing every clip's exact sync method, drift ppm, VFR badge, or unmatched reason.
+- **Maximum Multi-Brand Camera & Audio Coverage** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + **QuickTime `tmcd`/`tc64`** + **16/24/32-bit float poly-WAV `bext`** + **BRAW / CRM / NEV / R3D** + non-destructive **SMPTE 12M Audio LTC** decoding + **VFR** detection badge.
 
 ---
 
@@ -50,28 +49,22 @@
 
 <table>
 <tr>
-<td width="25%" valign="top">
+<td width="33%" valign="top">
 
-### 1. Drop Folders or XML
-Drop **camera & audio folders** directly onto the timeline (auto-skips proxy/junk folders, creates **`V`** / **`A`** tracks chronologically + **Auto-FPS**), or import a **Resolve XML / FCPXML**.
-
-</td>
-<td width="25%" valign="top">
-
-### 2. Hybrid Sync in Seconds
-Choose **Normal** or **Bad Audio** + optional **Hybrid TC / Audio LTC** for **unlimited clips & cameras**, with smart per-channel LTC rejection & automatic **clock drift (ppm)** detection.
+### 1. Import Timeline (`⌘I`)
+Export your rough stacked timeline from DaVinci Resolve, Premiere Pro, Final Cut Pro, or Avid as **`.otio`**, **`.fcpxml`/`.fcpxmld`**, **`.xml`**, or **`.aaf`** and drop it into ResolveSync — opens in `< 100 ms`.
 
 </td>
-<td width="25%" valign="top">
+<td width="33%" valign="top">
 
-### 3. Verify by Ear & Waveform
-Audition instantly at **0% video lag** with **Space / J-K-L**, toggle per-track **M / S**, inspect **Source Start TC**, **Audio LTC**, & **VFR** warnings, nudge ±1 frame (`⌥←/→`), or **Reset Sync**.
+### 2. Click Synchronize
+Our 5-layer pure-audio engine (+ safe optional Hybrid TC / Audio LTC) locks unlimited clips & cameras even with wrong camera clocks, church reverb, wind, or anti-phase stereo cables, showing a vivid **Color-Coded Metal Timeline Map** + **Sync Log**.
 
 </td>
-<td width="25%" valign="top">
+<td width="33%" valign="top">
 
-### 4. Export to Any NLE (`⌘E`)
-Open the **Clean NLE Export Sheet** — pick **DaVinci Resolve (`.otio` / `.fcpxml`)**, **Premiere Pro (Stereo `.xml`)**, **Final Cut Pro (`.fcpxml`)**, or **Avid / Pro Tools (`.aaf`)**, with zero Compound Clips.
+### 3. Export Back (`⌘E`)
+Confirm the pre-filled output path (`<Timeline>_synced.<ext>`), pick **DaVinci Resolve (`.otio` / `.fcpxml`)**, **Premiere Pro (Stereo `.xml`)**, **Final Cut Pro (`.fcpxml`)**, or **Avid / Pro Tools (`.aaf`)**, plus optional **Zero-Compound-Clip Drift Fix** — and re-import straight into your NLE.
 
 </td>
 </tr>
@@ -85,9 +78,9 @@ Open the **Clean NLE Export Sheet** — pick **DaVinci Resolve (`.otio` / `.fcpx
 | :--- | :--- |
 | **Sony Cinema & Mirrorless** | **FX3 / FX30 / A7S III / A7 IV / A1 / ZV-E1** (XAVC-S / HS / S-I `.MP4` & Atomos `.MOV` with embedded `NonRealTimeMeta` `LtcChangeTable` or `*M01.XML` sidecar, 50p/59.94p `halfStep`, 4-ch XLR handles) · **FX6 / FX9 / FS7 / Burano** (pure-Rust native **MXF** KLV timecode + 24-bit PCM audio) |
 | **Canon · Blackmagic · Panasonic · Nikon · Fuji · ARRI · RED · Mobile** | **Canon** (`.MP4` / `.MOV` / `.MXF` / `.CRM`), **Blackmagic** (`.BRAW` / `.MOV`), **Panasonic** (`.MOV` / `.MP4` / `.MXF`), **Nikon** (`.MOV` / `.NEV`), **Fujifilm** (`.MOV` / `.MP4`), **ARRI** (`.MXF` / `.MOV`), **RED** (`.R3D` via `ffprobe`), **DJI / GoPro / iPhone** (`.MP4` / `.MOV` + **VFR detection badge**) |
-| **Audio Recorders & LTC Generators** | **Zoom F8n / F6 / F3 / H-series**, **Sound Devices MixPre / 8-Series**, **Tascam**, **RØDE Wireless PRO**, **Tentacle Sync E**, **Deity TC-1** — 16/24/32-bit float poly-WAV (`bext` `TimeReference`), AIFF, FLAC, M4A, MP3 + non-destructive **SMPTE 12M Audio LTC** decoding |
-| **Cross-NLE Timeline Exports** | **DaVinci Resolve Free & Studio**: **OpenTimelineIO (`.otio`, Recommended)**, **FCPXML (`v1.9`–`v1.13`)**, **Linked-Media AAF (`.aaf`)**, & **Direct Resolve Studio Push** · **Adobe Premiere Pro**: **Stereo-Fixed FCP7 XML (`.xml`)** · **Final Cut Pro**: **FCPXML v1.13** · **Avid / Pro Tools**: **Linked-Media AAF (`.aaf`)** |
-| **Frame Rates** | Auto-detected across `23.976`, `24`, `25`, `29.97`, `30`, `50`, `59.94`, and `60 fps` (with mixed-FPS support & manual override) |
+| **Audio Recorders & LTC Generators** | **Zoom F8n / F6 / F3 / H-series**, **Sound Devices MixPre / 8-Series**, **Tascam**, **RØDE Wireless PRO**, **Tentacle Sync E**, **Deity TC-1** — 16/24/32-bit float poly-WAV (`bext` `TimeReference`), AIFF, FLAC, M4A, MP3 + non-destructive **SMPTE 12M Audio LTC** decoding + **Anti-Phase stereo cable protection** |
+| **Full Roundtrip Timeline Formats** | **OpenTimelineIO (`.otio`)** (DaVinci Resolve Free & Studio, Recommended) · **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)** (DaVinci Resolve & Final Cut Pro) · **Stereo-Fixed FCP7 XML (`.xml`)** (Premiere Pro & DaVinci Resolve) · **Linked-Media AAF (`.aaf`)** (Avid Media Composer, Pro Tools, DaVinci Resolve) · **Resolve Studio Pull / Push** (via File menu) |
+| **Zero-Compound-Clip Cleanups** | Wrong-clock-safe **Chronological Unsynced Placement** · **Remove Common Gaps** · **Cut Lone Recorder Audio** (`±2s` handles) · **Auto-Split Long Audio at Silence** · **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`) |
 
 ---
 
@@ -95,18 +88,18 @@ Open the **Clean NLE Export Sheet** — pick **DaVinci Resolve (`.otio` / `.fcpx
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
-1. Download **`ResolveSync-0.6.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download **`ResolveSync-0.7.0-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
    ```bash
    xattr -cr /Applications/ResolveSync.app
    ```
-4. Launch **ResolveSync** and drop your camera & audio folders (or click **Import → Load Sample Wedding Shoot** for an instant test).
+4. Launch **ResolveSync**, drop your exported `.otio` / `.fcpxml` / `.xml` / `.aaf` timeline, click **Synchronize**, and click **Export...**!
 
 <details>
 <summary><strong>Direct DaVinci Resolve Studio Pull / Push Setup (Optional)</strong></summary>
 
-In DaVinci Resolve Studio, enable **Preferences → System → General → External scripting using → Local**, restart Resolve, then use **Import → Pull Timeline from Resolve Studio** and **Export (`⌘E`) → Push to Resolve Studio**.
+In DaVinci Resolve Studio, enable **Preferences → System → General → External scripting using → Local**, restart Resolve, then use **File → Pull Timeline from DaVinci Resolve Studio** and **Export (`⌘E`) → Push to Resolve Studio**.
 
 </details>
 

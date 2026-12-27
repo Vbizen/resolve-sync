@@ -744,7 +744,7 @@ fn compute_clip_timing(
     apply_drift_correction: bool,
 ) -> (RationalTime, RationalTime, RationalTime, bool) {
     let sample_rate_i64 = clip.media.sample_rate.max(48_000) as i64;
-    let source_dur_sec = clip.media.duration_seconds;
+    let source_dur_sec = clip.active_duration_seconds();
     let drift_ppm = if apply_drift_correction {
         clip.drift_warning.map(|dw| dw.ppm)
     } else {
@@ -780,10 +780,20 @@ fn compute_clip_timing(
         d
     };
 
-    let clip_src_start = match clip.media.start_timecode {
-        Some(tc) if is_video => RationalTime::snap_to_frame(tc.to_seconds(), clip_fps),
-        Some(tc) => RationalTime::from_seconds_quantized(tc.to_seconds(), sample_rate_i64),
-        None => RationalTime::ZERO,
+    let base_start_sec = clip
+        .media
+        .start_timecode
+        .map(|tc| tc.to_seconds())
+        .unwrap_or(0.0)
+        + clip.source_in_seconds.max(0.0);
+    let clip_src_start = if base_start_sec > 1e-9 {
+        if is_video {
+            RationalTime::snap_to_frame(base_start_sec, clip_fps)
+        } else {
+            RationalTime::from_seconds_quantized(base_start_sec, sample_rate_i64)
+        }
+    } else {
+        RationalTime::ZERO
     };
 
     (clip_src_start, clip_dur, source_dur_rt, has_timemap)

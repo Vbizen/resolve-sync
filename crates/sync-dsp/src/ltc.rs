@@ -35,6 +35,8 @@ pub struct ChannelAnalysis {
     pub ltc_channel: Option<usize>,
     /// Decoded non-destructive audio LTC timecode at sample 0, if detected.
     pub ltc: Option<LtcDecodeResult>,
+    /// True if channels 0 & 1 are wired out-of-phase (`corr < -0.5`), where L+R mixdown would cancel audio.
+    pub antiphase_detected: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -338,6 +340,7 @@ pub fn analyze_multichannel_audio(channels: &[Vec<f32>], sample_rate: u32) -> Ch
             best_speech_channel: 0,
             ltc_channel: None,
             ltc: None,
+            antiphase_detected: false,
         };
     }
 
@@ -354,6 +357,34 @@ pub fn analyze_multichannel_audio(channels: &[Vec<f32>], sample_rate: u32) -> Ch
             }
         }
     }
+
+    // Detect out-of-phase stereo cables (L = -R, Pearson correlation < -0.5) where naive
+    // L+R mixdown cancels dialogue to silence. Because we select a discrete best channel,
+    // antiphase audio stays completely intact!
+    let antiphase_detected = if channels.len() >= 2 && !is_ltc[0] && !is_ltc[1] {
+        let len = channels[0]
+            .len()
+            .min(channels[1].len())
+            .min(sample_rate as usize * 15);
+        if len >= 256 {
+            let mut dot = 0.0f64;
+            let mut na = 0.0f64;
+            let mut nb = 0.0f64;
+            for i in (0..len).step_by(2) {
+                let a = channels[0][i] as f64;
+                let b = channels[1][i] as f64;
+                dot += a * b;
+                na += a * a;
+                nb += b * b;
+            }
+            let denom = (na * nb).sqrt();
+            denom > 1e-6 && (dot / denom) < -0.5
+        } else {
+            false
+        }
+    } else {
+        false
+    };
 
     // Score each non-LTC channel for speech-like modulation & energy
     let mut best_idx = 0usize;
@@ -379,6 +410,7 @@ pub fn analyze_multichannel_audio(channels: &[Vec<f32>], sample_rate: u32) -> Ch
         best_speech_channel: best_idx,
         ltc_channel,
         ltc: ltc_result,
+        antiphase_detected,
     }
 }
 

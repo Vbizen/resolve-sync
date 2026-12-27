@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.6.0)"
+        description: "Release version (e.g. 0.7.0)"
         required: true
-        default: "0.6.0"
+        default: "0.7.0"
 
 permissions:
   contents: write
@@ -70,11 +70,11 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }}
-            - **Native Multi-Brand Cinema & Audio Engine (Zero FFmpeg Needed for Pro Cameras)** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + QuickTime `tmcd`/`tc64` + 16/24/32-bit float poly-WAV `bext` + **BRAW / CRM / NEV / R3D** + automatic camera proxy/junk folder skipping + **Variable Frame Rate (VFR)** detection badge.
-            - **Smart Per-Channel Audio + Non-Destructive Audio LTC Sync** — Automatically separates **L:LTC / R:Scratch** (RØDE Wireless PRO, Tentacle Sync E, Deity TC-1) and 4-ch XLR handles so LTC screech never ruins waveform sync, while decoding SMPTE 12M Audio LTC non-destructively without overwriting original camera conform timecode.
-            - **Safe Auto Hybrid TC + Audio Sync** — New compact **Sync Options** popover (`Auto` / `Off` / `Force TC / LTC`) uses Audio LTC & audio-confirmed jammed timecode to lock silent/wind-blasted cameras without ever falsely snapping non-TC shoots.
-            - **Clean NLE Export Sheet (`⌘E`) + Native OpenTimelineIO (`.otio`)** — Export natively to **DaVinci Resolve Free & Studio** via **OpenTimelineIO (`.otio`)** with zero Compound Clips, **Adobe Premiere Pro** via **Stereo-Fixed FCP7 XML (`.xml`)**, **Final Cut Pro** via **FCPXML (`v1.9`–`v1.13`)**, or **Avid / Pro Tools** via **Linked-Media AAF (`.aaf`)**, with **Unmatched B-Roll** handling (*Keep on Track* / *Group into B-Roll Track* / *Exclude*).
+            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }} (Pure Roundtrip Edition)
+            - **Ultra-Clean 3-Button Timeline Roundtrip Workflow (`Import` → `Synchronize` → `Export`)** — Zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open. Supports full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
+            - **5-Layer Pure-Audio Sync Engine (Built for No-Timecode / Wrong-Camera-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), and earlier 60s clock drift detection.
+            - **Smart Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes** — Wrong-clock-safe **Chronological Unsynced Placement**, **Remove Common Gaps**, **Cut Lone Recorder Audio** (`±2s` handles), and two opt-in **Zero-Compound-Clip** drift fixes inside the Export popup: **Auto-Split Long Audio at Silence** (RMS valley scan within `±15s`) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`).
+            - **Read-Only Color-Coded Metal Timeline Map + Sync Log** — Vivid per-Sync-Group clip colors with subtle GPU Metal waveforms inside, clickable **Clip Inspector** (`⌥⌘I`), and a **Sync Log & Issues** popover showing every clip's exact sync method or unmatched reason.
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.

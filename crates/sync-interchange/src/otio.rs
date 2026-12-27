@@ -194,7 +194,7 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
         "OTIO_SCHEMA": "Timeline.1",
         "metadata": {
             "ResolveSync": {
-                "version": "0.6.0"
+                "version": "0.7.0"
             }
         },
         "name": project.name,
@@ -214,6 +214,314 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
     serde_json::to_string_pretty(&doc).map_err(|e| InterchangeError::InvalidFcpxml(e.to_string()))
 }
 
+/// Parse an OpenTimelineIO (`.otio`, `Timeline.1`) timeline exported from DaVinci Resolve
+/// (or another OTIO-compatible NLE) into a `Project`, preserving video layers (`V1..Vn`),
+/// standalone external audio tracks (`A1..An`), embedded SMPTE `start_timecode` from
+/// `available_range`, and trimmed `source_in_seconds` / `source_duration_seconds`, while
+/// deduplicating camera-linked scratch audio tracks.
+pub fn parse_otio(json_str: &str) -> Result<Project, InterchangeError> {
+    let doc: Value = serde_json::from_str(json_str)
+        .map_err(|e| InterchangeError::InvalidFcpxml(format!("Invalid OTIO JSON: {e}")))?;
+
+    let timeline_name = doc
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Imported OTIO Timeline")
+        .to_string();
+
+    let mut tl_fps_f64 = doc
+        .get("global_start_time")
+        .and_then(|gst| gst.get("rate"))
+        .and_then(Value::as_f64)
+        .filter(|&r| r > 1.0 && r <= 240.0)
+        .unwrap_or(23.976);
+
+    let track_values = doc
+        .get("tracks")
+        .and_then(|t| t.get("children"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            InterchangeError::InvalidFcpxml("OTIO document has no tracks.children array".into())
+        })?;
+
+    // If global_start_time was null/missing, infer timeline FPS from first Video clip/gap rate
+    if doc.get("global_start_time").and_then(|g| g.get("rate")).is_none() {
+        'fps_scan: for tr in track_values {
+            if tr.get("kind").and_then(Value::as_str) != Some("Video") {
+                continue;
+            }
+            if let Some(children) = tr.get("children").and_then(Value::as_array) {
+                for ch in children {
+                    if let Some(rate) = ch
+                        .get("source_range")
+                        .and_then(|sr| sr.get("duration"))
+                        .and_then(|d| d.get("rate"))
+                        .and_then(Value::as_f64)
+                    {
+                        if rate > 1.0 && rate <= 240.0 {
+                            tl_fps_f64 = rate;
+                            break 'fps_scan;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let timeline_fps = FrameRate::from_approx_fps(tl_fps_f64).unwrap_or(FrameRate::Fps23_976);
+    let mut project = Project::new(timeline_name, timeline_fps);
+
+    // Track linked camera clip keys & Link Group IDs so camera scratch audio tracks are deduplicated
+    let mut linked_group_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut video_clip_keys: Vec<(std::path::PathBuf, f64)> = Vec::new();
+
+    // First pass: Video tracks; Second pass: Audio tracks
+    for pass in 0..2 {
+        let want_video = pass == 0;
+        let mut track_ordinal = 0usize;
+
+        for tr in track_values {
+            let kind_str = tr.get("kind").and_then(Value::as_str).unwrap_or("Video");
+            let is_video = kind_str.eq_ignore_ascii_case("Video");
+            if is_video != want_video {
+                continue;
+            }
+            track_ordinal += 1;
+
+            let Some(children) = tr.get("children").and_then(Value::as_array) else {
+                continue;
+            };
+
+            struct PendingOtioClip {
+                name: String,
+                path: std::path::PathBuf,
+                timeline_offset_sec: f64,
+                full_dur_sec: f64,
+                source_in_sec: f64,
+                source_dur_sec: Option<f64>,
+                start_tc: Option<sync_model::RationalTime>,
+                clip_fps: Option<FrameRate>,
+                sample_rate: u32,
+                link_group_id: Option<i64>,
+            }
+
+            let mut cursor_sec = 0.0f64;
+            let mut parsed_clips: Vec<PendingOtioClip> = Vec::new();
+
+            for ch in children {
+                let schema = ch.get("OTIO_SCHEMA").and_then(Value::as_str).unwrap_or("");
+                let sr_dur = otio_timerange_duration_sec(ch.get("source_range"));
+
+                if schema.starts_with("Gap") {
+                    cursor_sec += sr_dur.unwrap_or(0.0).max(0.0);
+                    continue;
+                }
+                if !schema.starts_with("Clip") {
+                    cursor_sec += sr_dur.unwrap_or(0.0).max(0.0);
+                    continue;
+                }
+
+                // Resolve active media reference (Clip.2 `media_references` or Clip.1 `media_reference`)
+                let media_ref = ch
+                    .get("media_references")
+                    .and_then(|refs| {
+                        let key = ch
+                            .get("active_media_reference_key")
+                            .and_then(Value::as_str)
+                            .unwrap_or("DEFAULT_MEDIA");
+                        refs.get(key)
+                            .or_else(|| refs.get("DEFAULT_MEDIA"))
+                            .or_else(|| refs.as_object().and_then(|m| m.values().next()))
+                    })
+                    .or_else(|| ch.get("media_reference"));
+
+                let avail_range = media_ref.and_then(|mr| mr.get("available_range"));
+                let avail_start_sec = otio_timerange_start_sec(avail_range);
+                let avail_dur_sec = otio_timerange_duration_sec(avail_range);
+                let sr_start_sec = otio_timerange_start_sec(ch.get("source_range"));
+
+                let active_dur = sr_dur.or(avail_dur_sec).unwrap_or(0.0).max(0.0);
+                let full_dur = avail_dur_sec.unwrap_or(active_dur).max(active_dur);
+
+                let clip_offset = cursor_sec;
+                cursor_sec += active_dur;
+
+                let Some(target_url) = media_ref
+                    .and_then(|mr| mr.get("target_url"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+
+                let path = crate::uri::file_uri_to_path(target_url);
+                let name = ch
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                    })
+                    .unwrap_or_else(|| "Clip".to_string());
+
+                let link_group_id = ch
+                    .get("metadata")
+                    .and_then(|m| m.get("Resolve_OTIO"))
+                    .and_then(|r| r.get("Link Group ID"))
+                    .and_then(Value::as_i64);
+
+                let rate = avail_range
+                    .or_else(|| ch.get("source_range"))
+                    .and_then(|r| r.get("duration"))
+                    .and_then(|d| d.get("rate"))
+                    .and_then(Value::as_f64);
+
+                let (clip_fps, sample_rate) = if is_video {
+                    let fps = rate
+                        .filter(|&r| r > 1.0 && r <= 240.0)
+                        .and_then(FrameRate::from_approx_fps)
+                        .unwrap_or(timeline_fps);
+                    (Some(fps), 48_000u32)
+                } else {
+                    let sr_hz = rate
+                        .filter(|&r| r >= 8_000.0 && r <= 384_000.0)
+                        .map(|r| r.round() as u32)
+                        .unwrap_or(48_000);
+                    (None, sr_hz)
+                };
+
+                let base_tc_sec = avail_start_sec.or(sr_start_sec).unwrap_or(0.0).max(0.0);
+                let start_tc = if base_tc_sec > 0.0001 {
+                    if let Some(fps) = clip_fps {
+                        Some(sync_model::RationalTime::snap_to_frame(base_tc_sec, fps))
+                    } else {
+                        Some(sync_model::RationalTime::from_seconds_quantized(
+                            base_tc_sec,
+                            sample_rate as i64,
+                        ))
+                    }
+                } else {
+                    None
+                };
+
+                let source_in_sec = match (sr_start_sec, avail_start_sec) {
+                    (Some(s), Some(a)) if s > a + 0.001 => s - a,
+                    _ => 0.0,
+                };
+                let source_dur_sec = if source_in_sec > 0.001 || (active_dur + 0.02 < full_dur) {
+                    Some(active_dur)
+                } else {
+                    None
+                };
+
+                if !is_video {
+                    let is_linked_cam = link_group_id
+                        .map(|id| linked_group_ids.contains(&id))
+                        .unwrap_or(false)
+                        || video_clip_keys
+                            .iter()
+                            .any(|(vp, vo)| vp == &path && (*vo - clip_offset).abs() < 0.25);
+                    if is_linked_cam {
+                        continue;
+                    }
+                }
+
+                parsed_clips.push(PendingOtioClip {
+                    name,
+                    path,
+                    timeline_offset_sec: clip_offset,
+                    full_dur_sec: full_dur,
+                    source_in_sec,
+                    source_dur_sec,
+                    start_tc,
+                    clip_fps,
+                    sample_rate,
+                    link_group_id,
+                });
+            }
+
+            if parsed_clips.is_empty() {
+                continue;
+            }
+
+            let raw_track_name = tr
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| {
+                    if is_video {
+                        format!("Camera V{track_ordinal}")
+                    } else {
+                        format!("Audio A{track_ordinal}")
+                    }
+                });
+
+            let tid = project.add_track(
+                raw_track_name,
+                if is_video {
+                    TrackKind::Camera
+                } else {
+                    TrackKind::ExternalAudio
+                },
+            );
+
+            for pc in parsed_clips {
+                if is_video {
+                    if let Some(lg) = pc.link_group_id {
+                        linked_group_ids.insert(lg);
+                    }
+                    video_clip_keys.push((pc.path.clone(), pc.timeline_offset_sec));
+                }
+                let content_hash = blake3::hash(pc.path.to_string_lossy().as_bytes())
+                    .to_hex()
+                    .to_string();
+                let meta = sync_model::MediaMetadata {
+                    path: pc.path,
+                    file_size: 0,
+                    sample_rate: pc.sample_rate,
+                    channels: 2,
+                    duration_seconds: pc.full_dur_sec,
+                    frame_rate: pc.clip_fps,
+                    start_timecode: pc.start_tc,
+                    creation_timestamp_unix: None,
+                    audio_ltc_seconds: None,
+                    is_vfr: false,
+                };
+                let cid = project.add_clip(tid, pc.name, meta, content_hash);
+                let c = &mut project.clips[cid.0 as usize];
+                c.timeline_offset_seconds = pc.timeline_offset_sec;
+                c.source_in_seconds = pc.source_in_sec;
+                c.source_duration_seconds = pc.source_dur_sec;
+            }
+        }
+    }
+
+    Ok(project)
+}
+
+fn otio_rational_to_sec(v: Option<&Value>) -> Option<f64> {
+    let obj = v?;
+    let val = obj.get("value").and_then(Value::as_f64)?;
+    let rate = obj.get("rate").and_then(Value::as_f64)?;
+    if rate > 0.0 && val.is_finite() {
+        Some(val / rate)
+    } else {
+        None
+    }
+}
+
+fn otio_timerange_start_sec(tr: Option<&Value>) -> Option<f64> {
+    otio_rational_to_sec(tr?.get("start_time"))
+}
+
+fn otio_timerange_duration_sec(tr: Option<&Value>) -> Option<f64> {
+    otio_rational_to_sec(tr?.get("duration"))
+}
+
 fn build_track_items(
     clips: &[&Clip],
     timeline_fps: FrameRate,
@@ -227,8 +535,9 @@ fn build_track_items(
     let mut cursor_frames: i64 = 0;
 
     for clip in clips {
+        let active_dur_sec = clip.active_duration_seconds();
         let start_frame = (clip.timeline_offset_seconds * tl_rate).round().max(0.0) as i64;
-        let dur_frames = (clip.media.duration_seconds * tl_rate).round().max(1.0) as i64;
+        let dur_frames = (active_dur_sec * tl_rate).round().max(1.0) as i64;
 
         // Prevent negative gaps if two clips slightly overlap on the same track
         let effective_start = start_frame.max(cursor_frames);
@@ -250,28 +559,32 @@ fn build_track_items(
         }
 
         // Source media native rate & exact embedded SMPTE start timecode (never overwritten by Audio LTC!)
-        let (src_rate, src_start_units, src_dur_units) = if is_video || clip.media.frame_rate.is_some()
-        {
-            let clip_fps = clip.media.frame_rate.unwrap_or(timeline_fps);
-            let r = fps_exact_rate(clip_fps);
-            let start_u = clip
-                .media
-                .start_timecode
-                .map(|tc| (tc.to_seconds() * r).round().max(0.0))
-                .unwrap_or(0.0);
-            let dur_u = (clip.media.duration_seconds * r).round().max(1.0);
-            (r, start_u, dur_u)
-        } else {
-            // External audio: sample-accurate rate (48000 / 96000 Hz)
-            let sr = clip.media.sample_rate.max(48_000) as f64;
-            let start_u = clip
-                .media
-                .start_timecode
-                .map(|tc| (tc.to_seconds() * sr).round().max(0.0))
-                .unwrap_or(0.0);
-            let dur_u = (clip.media.duration_seconds * sr).round().max(1.0);
-            (sr, start_u, dur_u)
-        };
+        let (src_rate, avail_start_units, avail_dur_units, trim_in_units, trim_dur_units) =
+            if is_video || clip.media.frame_rate.is_some() {
+                let clip_fps = clip.media.frame_rate.unwrap_or(timeline_fps);
+                let r = fps_exact_rate(clip_fps);
+                let base_u = clip
+                    .media
+                    .start_timecode
+                    .map(|tc| (tc.to_seconds() * r).round().max(0.0))
+                    .unwrap_or(0.0);
+                let full_u = (clip.media.duration_seconds * r).round().max(1.0);
+                let in_u = base_u + (clip.source_in_seconds.max(0.0) * r).round();
+                let act_u = (active_dur_sec * r).round().max(1.0);
+                (r, base_u, full_u, in_u, act_u)
+            } else {
+                // External audio: sample-accurate rate (48000 / 96000 Hz)
+                let sr = clip.media.sample_rate.max(48_000) as f64;
+                let base_u = clip
+                    .media
+                    .start_timecode
+                    .map(|tc| (tc.to_seconds() * sr).round().max(0.0))
+                    .unwrap_or(0.0);
+                let full_u = (clip.media.duration_seconds * sr).round().max(1.0);
+                let in_u = base_u + (clip.source_in_seconds.max(0.0) * sr).round();
+                let act_u = (active_dur_sec * sr).round().max(1.0);
+                (sr, base_u, full_u, in_u, act_u)
+            };
 
         let mut clip_markers: Vec<Value> = Vec::new();
         if include_clip_markers {
@@ -282,7 +595,7 @@ fn build_track_items(
                     "name": "Clock Drift",
                     "marked_range": {
                         "OTIO_SCHEMA": "TimeRange.1",
-                        "start_time": rational_time(src_start_units, src_rate),
+                        "start_time": rational_time(trim_in_units, src_rate),
                         "duration": rational_time(1.0, src_rate)
                     },
                     "color": "RED",
@@ -296,11 +609,11 @@ fn build_track_items(
                     "name": "Unmatched B-Roll",
                     "marked_range": {
                         "OTIO_SCHEMA": "TimeRange.1",
-                        "start_time": rational_time(src_start_units, src_rate),
+                        "start_time": rational_time(trim_in_units, src_rate),
                         "duration": rational_time(1.0, src_rate)
                     },
                     "color": "YELLOW",
-                    "comment": "Placed chronologically after synced takes"
+                    "comment": clip.sync_note.as_deref().unwrap_or("Unmatched clip")
                 }));
             }
         }
@@ -314,17 +627,17 @@ fn build_track_items(
         }
 
         let target_url = path_to_file_uri(&clip.media.path);
-        let available_range = json!({
+        let source_range = json!({
             "OTIO_SCHEMA": "TimeRange.1",
-            "start_time": rational_time(src_start_units, src_rate),
-            "duration": rational_time(src_dur_units, src_rate)
+            "start_time": rational_time(trim_in_units, src_rate),
+            "duration": rational_time(trim_dur_units, src_rate)
         });
 
         items.push(json!({
             "OTIO_SCHEMA": "Clip.2",
             "metadata": Value::Object(clip_meta),
             "name": clip.name,
-            "source_range": available_range,
+            "source_range": source_range,
             "effects": [],
             "markers": clip_markers,
             "enabled": !muted,
@@ -335,8 +648,8 @@ fn build_track_items(
                     "name": clip.name,
                     "available_range": {
                         "OTIO_SCHEMA": "TimeRange.1",
-                        "start_time": rational_time(src_start_units, src_rate),
-                        "duration": rational_time(src_dur_units, src_rate)
+                        "start_time": rational_time(avail_start_units, src_rate),
+                        "duration": rational_time(avail_dur_units, src_rate)
                     },
                     "target_url": target_url
                 }
@@ -524,5 +837,31 @@ mod tests {
         .unwrap();
         assert!(broll.contains("Unmatched B-Roll"));
         assert!(broll.contains("BROLL_01.MP4"));
+    }
+
+    #[test]
+    fn otio_roundtrips_export_and_parse_with_trim_and_dedup() {
+        let mut project = sample_project();
+        // Trim Zoom audio to start 2.0s into source and last 6.0s
+        project.clips[3].source_in_seconds = 2.0;
+        project.clips[3].source_duration_seconds = Some(6.0);
+
+        let json_str = export_otio(&project, &OtioExportOptions::default()).unwrap();
+        let imported = parse_otio(&json_str).unwrap();
+
+        assert_eq!(imported.name, "Wedding Multicam");
+        // Camera scratch audio tracks deduplicated via Resolve_OTIO.Link Group ID:
+        // 2 Camera tracks + 1 External Audio track = 3 tracks
+        assert_eq!(imported.tracks.len(), 3);
+        assert_eq!(imported.clips.len(), 4);
+
+        let zoom = imported
+            .clips
+            .iter()
+            .find(|c| c.name == "ZOOM001.WAV")
+            .unwrap();
+        assert!((zoom.source_in_seconds - 2.0).abs() < 0.05);
+        assert!((zoom.active_duration_seconds() - 6.0).abs() < 0.05);
+        assert!((zoom.media.duration_seconds - 12.0).abs() < 0.05);
     }
 }

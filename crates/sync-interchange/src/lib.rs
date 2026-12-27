@@ -6,29 +6,52 @@ pub mod uri;
 pub mod xmeml;
 
 pub use aaf::{
-    build_aaf_export_plan, smpte_basic_umid_hex, AafEditRate, AafExportOptions, AafExportPlan,
-    AafSegment, AafTrackPlan,
+    build_aaf_export_plan, project_from_aaf_import_json, smpte_basic_umid_hex, AafEditRate,
+    AafExportOptions, AafExportPlan, AafSegment, AafTrackPlan,
 };
 pub use aaf_ffi::{export_linked_aaf_native, has_amwa_aaf_sdk, validate_aaf_plan_native};
 pub use fcpxml::{
     export_fcpxml, parse_fcpxml, parse_fcpxml_time, FcpXmlExportOptions, FcpXmlTimelineMode,
     FcpXmlVersion, InterchangeError,
 };
-pub use otio::{export_otio, OtioExportOptions};
+pub use otio::{export_otio, parse_otio, OtioExportOptions};
 pub use uri::{file_uri_to_path, path_to_file_uri};
 pub use xmeml::{export_xmeml, parse_xmeml, XmemlExportOptions};
 
-/// Auto-detect and parse either an FCPXML (v1.8–v1.11 `.fcpxml`) or Final Cut Pro 7 XML
-/// (`<xmeml version="4|5">` `.xml`) timeline exported from DaVinci Resolve.
-pub fn parse_resolve_timeline_xml(xml: &str) -> Result<sync_model::Project, InterchangeError> {
-    let head = &xml[..xml.len().min(2048)];
+/// Auto-detect and parse an OpenTimelineIO (`.otio`), FCPXML (`.fcpxml` v1.8–v1.13),
+/// or Final Cut Pro 7 XML (`<xmeml version="4|5">` `.xml`) timeline from text content.
+pub fn parse_resolve_timeline_xml(content: &str) -> Result<sync_model::Project, InterchangeError> {
+    let trimmed = content.trim_start();
+    if trimmed.starts_with('{') {
+        return parse_otio(content);
+    }
+    let head = &trimmed[..trimmed.len().min(2048)];
     let lower = head.to_ascii_lowercase();
     if lower.contains("<xmeml") {
-        parse_xmeml(xml)
+        parse_xmeml(content)
     } else if lower.contains("<fcpxml") {
-        parse_fcpxml(xml)
+        parse_fcpxml(content)
     } else {
-        // Fallback: try FCPXML then XMEML
-        parse_fcpxml(xml).or_else(|_| parse_xmeml(xml))
+        parse_fcpxml(content).or_else(|_| parse_xmeml(content))
     }
+}
+
+/// Parse a timeline file or `.fcpxmld` bundle directory from disk.
+/// Supports `.otio`, `.fcpxml`, `.fcpxmld` (`Info.fcpxml` inside bundle), and `.xml`.
+pub fn parse_timeline_file(path: &std::path::Path) -> Result<sync_model::Project, InterchangeError> {
+    let target = if path.is_dir() {
+        let info = path.join("Info.fcpxml");
+        if info.exists() {
+            info
+        } else {
+            return Err(InterchangeError::InvalidFcpxml(format!(
+                "Bundle directory {} does not contain Info.fcpxml",
+                path.display()
+            )));
+        }
+    } else {
+        path.to_path_buf()
+    };
+    let text = std::fs::read_to_string(&target)?;
+    parse_resolve_timeline_xml(&text)
 }

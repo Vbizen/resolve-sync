@@ -2,6 +2,23 @@
 
 All notable changes to **ResolveSync** are documented here.
 
+## [0.7.0] — Pure Roundtrip Edition (3-Button Workflow, 5-Layer No-TC Audio Engine & Zero-Compound-Clip Drift Fixes)
+
+### Added
+- **Full 4-Format Timeline Roundtrip (`.otio`, `.fcpxml`/`.fcpxmld`, `.xml`, `.aaf`)**: Added pure-Rust OpenTimelineIO (`.otio`) parser, `.fcpxmld` bundle import, and bundled pure-Python `pyaaf2` binary `.aaf` timeline importer (`scripts/aaf_importer.py`) — with instant `< 100 ms` timeline opening and lazy hashing/decoding during `Synchronize`.
+- **5-Layer Pure-Audio Sync Engine for No-Timecode / Wrong-Clock Shoots**:
+  - Automatic **Anti-Phase stereo cable protection** (`corr(L, R) < -0.5` detection — never sums L+R out of phase).
+  - **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** across all active island tracks for heavy church/hall reverb, wind, distant scratch mics, and clipped DJ audio.
+  - Wrong-clock-safe **`Clip Order` Policy** (`Auto` / `By Date & Time` / `By Filename` / `Ignore`) and earlier 60s clock drift detection.
+  - Per-clip **`sync_note`** diagnostic log surfaced in the **Clip Inspector** and clickable **Sync Log & Issues** popover.
+- **Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes**:
+  - Wrong-clock-safe **Chronological Unsynced Placement** (same-track sequence interpolation between synced neighbors), **Remove Common Gaps**, and **Cut Lone Recorder Audio** (`±2s` handles).
+  - Opt-in **Auto-Split Long Audio at Silence** (RMS quiet-valley scan within `±15s`, zero Compound Clips) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`, zero Compound Clips) right inside the Export popup.
+- **3-Button Roundtrip UI & Read-Only Color-Coded Metal Timeline Map**: Streamlined top bar (`Import` → `Synchronize` + 1 compact Settings popover → `Export...` with pre-filled Output Folder & Filename) and vivid per-Sync-Group clip bars with subtle GPU Metal waveforms inside.
+
+### Removed
+- Stripped audio playback/transport controls, scrubber/playhead, track M/S buttons, clip drag-nudge editing, folder drop, and sample shoot generator to deliver a focused, zero-clutter roundtrip tool.
+
 ## [0.6.0] — Multi-Brand Native Cinema Engine, Non-Destructive Audio LTC, Hybrid TC & OpenTimelineIO
 
 ### Added
