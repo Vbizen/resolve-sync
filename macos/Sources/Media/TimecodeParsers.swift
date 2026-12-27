@@ -107,7 +107,7 @@ public enum TimecodeParsers {
         func scanSlice(at fileOffset: UInt64, length: Int) -> Double? {
             guard length > 0, fileOffset < fileSize else { return nil }
             let clamped = Int(min(UInt64(length), fileSize - fileOffset))
-            guard (try? handle.seek(toFileOffset: fileOffset)) != nil,
+            guard (try? handle.seek(toOffset: fileOffset)) != nil,
                   let data = try? handle.read(upToCount: clamped),
                   let startRange = data.range(of: needle)
             else {
@@ -127,7 +127,7 @@ public enum TimecodeParsers {
         var boxCount = 0
         while offset + 8 <= fileSize && boxCount < 64 {
             boxCount += 1
-            guard (try? handle.seek(toFileOffset: offset)) != nil,
+            guard (try? handle.seek(toOffset: offset)) != nil,
                   let hdr = try? handle.read(upToCount: 8),
                   hdr.count == 8
             else {

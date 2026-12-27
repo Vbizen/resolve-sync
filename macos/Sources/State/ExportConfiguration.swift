@@ -135,7 +135,7 @@ public final class ExportConfiguration {
         }
     }
 
-    public static func fcpxmlVersionLabel(_ version: FfiFcpXmlVersion) -> String {
+    public nonisolated static func fcpxmlVersionLabel(_ version: FfiFcpXmlVersion) -> String {
         switch version {
         case .v19: return "1.9"
         case .v110: return "1.10"
