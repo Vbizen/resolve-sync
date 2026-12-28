@@ -81,12 +81,12 @@ jobs:
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.
             2. Open the DMG and drag **ResolveSync.app** into your **Applications** folder.
             3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
-               - Press **`⌘` + Space**, type **`Terminal`**, and press **Return**.
-               - Paste this line into Terminal and press **Return** *(no message means it worked)*:
+               - Click the **magnifying glass (🔍)** at the top-right corner of your screen, type **`Terminal`**, and open it.
+               - Paste this line into the window and press **Return / Enter** *(nothing popping up means it worked)*:
                  ```bash
                  xattr -cr /Applications/ResolveSync.app
                  ```
-               - Close Terminal (**`⌘` + Q**).
+               - Close Terminal.
 
             Licensed under **GNU GPL-3.0** — free & open source forever.
           files: |
