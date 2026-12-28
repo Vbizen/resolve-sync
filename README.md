@@ -43,7 +43,7 @@
 
 1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
-3. **If your Mac won't open it (one-time fix):**
+3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
    - Open the **Terminal** app on your Mac.
    - Paste this line and press **Enter** *(nothing will pop up — that means it worked)*:
      ```bash
