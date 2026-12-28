@@ -43,10 +43,13 @@
 
 1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
-3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
-   ```bash
-   xattr -cr /Applications/ResolveSync.app
-   ```
+3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
+   - Press **`⌘` + Space**, type **`Terminal`**, and press **Return**.
+   - Paste this line into Terminal and press **Return** *(no message means it worked)*:
+     ```bash
+     xattr -cr /Applications/ResolveSync.app
+     ```
+   - Close Terminal (**`⌘` + Q**).
 4. Launch **ResolveSync**, drop your exported `.otio` / `.fcpxml` / `.xml` / `.aaf` timeline, click **Synchronize**, and click **Export...**!
 
 <details>
