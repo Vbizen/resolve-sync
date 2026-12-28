@@ -16,9 +16,11 @@
 <p align="center">
   <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (Latest)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-highlights">Highlights</a>
+  <a href="#-install-on-macos">Install</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-3-step-xml-roundtrip">Workflow</a>
+  &nbsp;&nbsp;•&nbsp;&nbsp;
+  <a href="#-highlights">Highlights</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-supported-cameras--exports">Cameras &amp; Exports</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -35,13 +37,24 @@
 
 ---
 
-## ✨ Highlights
+## 🚀 Install on macOS
 
-- **Ultra-Clean 3-Button Timeline Roundtrip (`Import` → `Synchronize` → `Export`)** — Native macOS unified toolbar, zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open, and non-blocking background exports. Full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
-- **5-Layer Pure-Audio Sync Engine (Built for No-Timecode & Wrong-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), streaming multi-channel decode, and earlier 60s clock drift detection.
-- **Smart Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes** — Wrong-clock-safe **Chronological Unsynced Placement**, **Remove Common Gaps**, **Cut Lone Recorder Audio** (`±2s` handles), and two opt-in **Zero-Compound-Clip** drift fixes right inside the Export popup: **Auto-Split Long Audio at Silence** (RMS pause detection within `±15s`) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`).
-- **120 Hz Color-Coded Metal Timeline Map + Native Inspector & Settings (`⌘,`)** — Triple-buffered Metal GPU waveforms inside vivid per-Sync-Group clip bars, synchronized 120 Hz AppKit Track Headers, native macOS **Clip Inspector** (`⌥⌘I`), **Sync Log & Issues** (`⌥⌘L`), **Studio Dark / Match System** appearance, and automatic **2 GB disk cache management**.
-- **Maximum Multi-Brand Camera & Audio Coverage** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + **QuickTime `tmcd`/`tc64`** + **16/24/32-bit float poly-WAV `bext`** + **BRAW / CRM / NEV / R3D** + non-destructive **SMPTE 12M Audio LTC** decoding + **VFR** detection badge.
+> **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
+
+1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
+3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
+   ```bash
+   xattr -cr /Applications/ResolveSync.app
+   ```
+4. Launch **ResolveSync**, drop your exported `.otio` / `.fcpxml` / `.xml` / `.aaf` timeline, click **Synchronize**, and click **Export...**!
+
+<details>
+<summary><strong>Direct DaVinci Resolve Studio Pull / Push Setup (Optional)</strong></summary>
+
+In DaVinci Resolve Studio, enable **Preferences → System → General → External scripting using → Local**, restart Resolve, then use **File → Pull Timeline from DaVinci Resolve Studio** and **Export (`⌘E`) → Push to Resolve Studio**.
+
+</details>
 
 ---
 
@@ -74,6 +87,16 @@ Click **Export** and open the synced XML / timeline back in DaVinci Resolve, Pre
 
 ---
 
+## ✨ Highlights
+
+- **Ultra-Clean 3-Button Timeline Roundtrip (`Import` → `Synchronize` → `Export`)** — Native macOS unified toolbar, zero playback bloat, zero editing clutter, instant `< 100 ms` timeline open, and non-blocking background exports. Full roundtrip import & export across **OpenTimelineIO (`.otio`)**, **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 XML (`.xml`)**, and **Linked-Media AAF (`.aaf`)**.
+- **5-Layer Pure-Audio Sync Engine (Built for No-Timecode & Wrong-Clock Shoots)** — Automatic **Anti-Phase stereo cable protection** (`L = -R` detection), STFT acoustic landmarks + voice-band GCC-PHAT + Soft-AGC, **All-Track Full-Length 4-Band Log-Energy FFT Global Rescue** for heavy hall reverb / wind / clipped DJ audio, wrong-clock-safe `Clip Order` hints (`Auto` / `By Date & Time` / `By Filename` / `Ignore`), streaming multi-channel decode, and earlier 60s clock drift detection.
+- **Smart Post-Sync Cleanups & Zero-Compound-Clip Drift Fixes** — Wrong-clock-safe **Chronological Unsynced Placement**, **Remove Common Gaps**, **Cut Lone Recorder Audio** (`±2s` handles), and two opt-in **Zero-Compound-Clip** drift fixes right inside the Export popup: **Auto-Split Long Audio at Silence** (RMS pause detection within `±15s`) and **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`).
+- **120 Hz Color-Coded Metal Timeline Map + Native Inspector & Settings (`⌘,`)** — Triple-buffered Metal GPU waveforms inside vivid per-Sync-Group clip bars, synchronized 120 Hz AppKit Track Headers, native macOS **Clip Inspector** (`⌥⌘I`), **Sync Log & Issues** (`⌥⌘L`), **Studio Dark / Match System** appearance, and automatic **2 GB disk cache management**.
+- **Maximum Multi-Brand Camera & Audio Coverage** — Pure-Rust SMPTE ST 377-1 **MXF KLV reader** (Sony FX6/FX9/FS7/Burano, Canon C70/C80/C300, Panasonic, ARRI) + **Sony XAVC `NonRealTimeMeta`** (MP4/MOV) + **QuickTime `tmcd`/`tc64`** + **16/24/32-bit float poly-WAV `bext`** + **BRAW / CRM / NEV / R3D** + non-destructive **SMPTE 12M Audio LTC** decoding + **VFR** detection badge.
+
+---
+
 ## 🎥 Supported Cameras & Exports
 
 | Category | Supported Formats & Standards |
@@ -83,27 +106,6 @@ Click **Export** and open the synced XML / timeline back in DaVinci Resolve, Pre
 | **Audio Recorders & LTC Generators** | **Zoom F8n / F6 / F3 / H-series**, **Sound Devices MixPre / 8-Series**, **Tascam**, **RØDE Wireless PRO**, **Tentacle Sync E**, **Deity TC-1** — 16/24/32-bit float poly-WAV (`bext` `TimeReference`), AIFF, FLAC, M4A, MP3 + non-destructive **SMPTE 12M Audio LTC** decoding + **Anti-Phase stereo cable protection** |
 | **Full Roundtrip Timeline Formats** | **OpenTimelineIO (`.otio`)** (DaVinci Resolve Free & Studio, Recommended) · **FCPXML (`.fcpxml` / `.fcpxmld`, `v1.9`–`v1.13`)** (DaVinci Resolve & Final Cut Pro) · **Stereo-Fixed FCP7 XML (`.xml`)** (Premiere Pro & DaVinci Resolve) · **Linked-Media AAF (`.aaf`)** (Avid Media Composer, Pro Tools, DaVinci Resolve) · **Resolve Studio Pull / Push** (via File menu) |
 | **Zero-Compound-Clip Cleanups** | Wrong-clock-safe **Chronological Unsynced Placement** · **Remove Common Gaps** · **Cut Lone Recorder Audio** (`±2s` handles) · **Auto-Split Long Audio at Silence** · **Auto-Bake Drift-Free WAVs** (`_ConformedAudio/`) |
-
----
-
-## 🚀 Install on macOS
-
-> **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
-
-1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
-2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
-3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:
-   ```bash
-   xattr -cr /Applications/ResolveSync.app
-   ```
-4. Launch **ResolveSync**, drop your exported `.otio` / `.fcpxml` / `.xml` / `.aaf` timeline, click **Synchronize**, and click **Export...**!
-
-<details>
-<summary><strong>Direct DaVinci Resolve Studio Pull / Push Setup (Optional)</strong></summary>
-
-In DaVinci Resolve Studio, enable **Preferences → System → General → External scripting using → Local**, restart Resolve, then use **File → Pull Timeline from DaVinci Resolve Studio** and **Export (`⌘E`) → Push to Resolve Studio**.
-
-</details>
 
 ---
 
