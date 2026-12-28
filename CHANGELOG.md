@@ -21,6 +21,17 @@ All notable changes to **ResolveSync** are documented here.
 - Changed default `Remove Common Gaps` to `false` and default `Unmatched Export Mode` to `keepOnTrack`.
 - Replaced hardcoded `1920`, `1080`, `3600.0`, and `isDropFrameCapable(fps)` in `SyncWorkspaceViewModel.swift` with imported timeline metadata.
 
+## [0.9.0] — Pro Studio Glass UI
+
+### Added
+- **Spacious Icon + Text Unified Toolbar**: Clear **Icon + Text** buttons with generous spacing across **`Import`**, sapphire-blue **`Synchronize`**, **`Settings`**, **`Export...`** (highlights emerald green once sync finishes), **`Fit`**, and **`Inspector`**, plus a compact Track Height menu and capsule zoom slider.
+- **Post-Sync Group & Issue Jump Pill Bar**: Appears cleanly after synchronization with color-coded **`Group 1` / `Group 2` / `Group 3`** jump pills to navigate long multicam timelines in one click, plus an amber **`⚠ Drift / Issues`** pill that cycles straight to clips needing attention.
+- **Pro Studio Blue-Slate Palette & 6pt Glass-Rimmed Clip Cards**: Deeper calibrated studio blue-slate surfaces (`#12151B`), luminous Cyan/Emerald/Violet Sync Group colors, 6pt rounded clip cards with subtle top specular sheen, right-aligned amber **`⚠ +ppm`** drift pills, and crisp Metal GPU waveforms on both camera video and audio tracks.
+- **Upgraded Clip Inspector (`⌥⌘I`) with Live Waveform Preview**: Displays a live mini waveform preview card for the selected clip, a color-coded Sync Group pill, semantic sync status summary card, and full timecode/drift diagnostics.
+
+### Improved
+- **Rock-Solid Swift 6 + 120 Hz Metal + 5-Layer Pure-Audio Sync**: Includes all v0.8.1 Swift 6 crash fixes, streaming multi-channel audio decode, Anti-Phase protection, 4-band log-energy FFT rescue, and deadlock-free large timeline roundtrip across **`.otio`**, **`.fcpxml`/`.fcpxmld` (`v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 `.xml`**, and **Linked-Media `.aaf`**, with zero Compound Clips by default.
+
 ## [0.8.1] — Native macOS Overhaul, 120 Hz Metal Timeline & Swift 6 Isolation Fix
 
 ### Added
