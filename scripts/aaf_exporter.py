@@ -148,12 +148,19 @@ def export_aaf_from_plan(plan: Dict[str, Any], out_path: Path) -> Dict[str, Any]
                     has_picture = (umid_hex, "Picture") in source_extents
                     if not has_picture and umid_hex in audio_meta_by_umid:
                         sr, ch = audio_meta_by_umid[umid_hex]
+                        _, sound_len = source_extents.get((umid_hex, "Sound"), (Fraction(sr, 1), 1))
+                        bits_per_sample = 24
+                        block_align = ch * (bits_per_sample // 8)
+                        average_bps = sr * block_align
                         try:
                             desc = f.create.PCMDescriptor()
                             desc["AudioSamplingRate"].value = Fraction(sr, 1)
                             desc["Channels"].value = ch
-                            desc["QuantizationBits"].value = 24
+                            desc["QuantizationBits"].value = bits_per_sample
                             desc["SampleRate"].value = Fraction(sr, 1)
+                            desc["BlockAlign"].value = block_align
+                            desc["AverageBPS"].value = average_bps
+                            desc["Length"].value = max(1, int(sound_len))
                         except Exception:
                             desc = f.create.ImportDescriptor()
                     else:
