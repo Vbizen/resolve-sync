@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.9.0)"
+        description: "Release version (e.g. 0.9.1)"
         required: true
-        default: "0.9.0"
+        default: "0.9.1"
 
 permissions:
   contents: write
@@ -70,12 +70,12 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Pro Studio Glass UI
-            - **Spacious Icon + Text Unified Toolbar** — Clear **Icon + Text** buttons with generous spacing across **`Import`**, sapphire-blue **`Synchronize`**, **`Settings`**, **`Export...`** (highlights emerald green once sync finishes), **`Fit`**, and **`Inspector`**, plus a compact Track Height menu and capsule zoom slider.
-            - **Post-Sync Group & Issue Jump Pill Bar** — Appears cleanly after synchronization with color-coded **`Group 1` / `Group 2` / `Group 3`** jump pills to navigate long multicam timelines in one click, plus an amber **`⚠ Drift / Issues`** pill that cycles straight to clips needing attention.
-            - **Pro Studio Blue-Slate Palette & 6pt Glass-Rimmed Clip Cards** — Deeper calibrated studio blue-slate surfaces (`#12151B`), luminous Cyan/Emerald/Violet Sync Group colors, 6pt rounded clip cards with subtle top specular sheen, right-aligned amber **`⚠ +ppm`** drift pills, and crisp Metal GPU waveforms on both camera video and audio tracks.
-            - **Upgraded Clip Inspector (`⌥⌘I`) with Live Waveform Preview** — Displays a live mini waveform preview card for the selected clip, a color-coded Sync Group pill, semantic sync status summary card, and full timecode/drift diagnostics.
-            - **Rock-Solid Swift 6 + 120 Hz Metal + 5-Layer Pure-Audio Sync** — Includes all v0.8.1 Swift 6 crash fixes, streaming multi-channel audio decode, Anti-Phase protection, 4-band log-energy FFT rescue, and deadlock-free large timeline roundtrip across **`.otio`**, **`.fcpxml`/`.fcpxmld` (`v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 `.xml`**, and **Linked-Media `.aaf`**, with zero Compound Clips by default.
+            ## What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Precision & Reliability
+            - **Original Timeline Metadata Preservation** — Preserves imported resolution (HD, UHD, DCI, vertical, custom), start timecode, DF/NDF selection, pixel aspect ratio, audio sample rate, and source trims instead of hardcoded 1920×1080 / 01:00:00:00 defaults.
+            - **Mixed Frame Rate & High-Frame-Rate Accuracy** — Adds exact rational support for `47.952`, `48`, `100`, `119.88`, and `120` fps, tightens approximate matching tolerance to `0.01`, tracks metadata provenance so inferred rates never overwrite physical media rates, and classifies mixed-rate normal-speed clips independently from retimed/interpreted clips.
+            - **Audio & Interchange Integrity** — Removes silent `48 kHz` sample-rate clamps (preserving `44.1 kHz` / `88.2 kHz` / `96 kHz` / `192 kHz`), preserves multichannel layouts (4/6/8+ ch), stops silent overlap displacement across XMEML, FCPXML, OTIO, and AAF via overflow tracks/lanes, fixes XMEML `<link>` clip indexes and source trims, adds FCPXML `1.12` and `1.14`, fixes `aaf_importer.py` timecode rate preservation, and adds `PCMDescriptor` metadata in `aaf_exporter.py`.
+            - **Safe Atomic Exports & Validation** — Runs pre-export and post-export re-parse validation before atomically replacing destination files (including `.fcpxmld` bundles), preserving existing files on failure.
+            - **Safer Defaults & Unified Export UI** — Defaults `Remove Common Gaps` and `Cut Lone Recorder Audio` to OFF, keeps unmatched clips on their original track by default, adds a unified format dropdown (`Auto`, `XML`, `FCPXML`, `OTIO`, `AAF`, `All Compatible Formats`), and adds a Pass 2 ambiguity guard so tied competing audio matches stay unmatched for review.
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.

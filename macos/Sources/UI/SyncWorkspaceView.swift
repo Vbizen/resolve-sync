@@ -17,6 +17,10 @@ struct SyncWorkspaceView: View {
                 statusBannerBar(banner)
             }
 
+            if !vm.snapshot.clips.isEmpty {
+                timelineMetadataStrip
+            }
+
             if vm.derived.hasCompletedSync
                 && !vm.progress.isSyncing
                 && !vm.snapshot.clips.isEmpty
@@ -101,6 +105,63 @@ struct SyncWorkspaceView: View {
         }
     }
 
+    // MARK: - Compact Timeline Info Strip
+
+    private var timelineMetadataStrip: some View {
+        HStack(spacing: DesignTokens.Space.sm) {
+            let w = vm.snapshot.width ?? 1920
+            let h = vm.snapshot.height ?? 1080
+            let fps = FrameRateFormatting.label(for: vm.snapshot.timelineFps)
+            let df = (vm.snapshot.dropFrame == true) ? " DF" : ""
+            let srKhz = String(format: "%g kHz", Double(vm.snapshot.audioSampleRate ?? 48_000) / 1000.0)
+            Text("\(vm.snapshot.name) · \(w)×\(h) · \(fps)\(df) fps · \(srKhz) · \(vm.snapshot.clips.count) clips")
+                .font(DesignTokens.Typography.monoMetric)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+
+            Spacer(minLength: DesignTokens.Space.sm)
+
+            if !vm.derived.mixedFpsClips.isEmpty {
+                metaBadge("Mixed FPS: \(vm.derived.mixedFpsClips.count)", color: DesignTokens.Colors.syncAccent, clip: vm.derived.mixedFpsClips.first)
+            }
+            if !vm.derived.vfrClips.isEmpty {
+                metaBadge("VFR: \(vm.derived.vfrClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.vfrClips.first)
+            }
+            if !vm.derived.retimedClips.isEmpty {
+                metaBadge("Retimed: \(vm.derived.retimedClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.retimedClips.first)
+            }
+            if !vm.offlineClipIds.isEmpty {
+                let firstOffline = vm.snapshot.clips.first { vm.offlineClipIds.contains($0.id) }
+                metaBadge("Offline: \(vm.offlineClipIds.count)", color: DesignTokens.Colors.errorRed, clip: firstOffline)
+            }
+        }
+        .padding(.horizontal, DesignTokens.Space.md)
+        .padding(.vertical, 4)
+        .background(DesignTokens.Colors.studioHeaderSurface.opacity(0.75))
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private func metaBadge(_ title: String, color: Color, clip: FfiClip?) -> some View {
+        Button {
+            if let clip {
+                vm.selectClip(clip.id, openInspector: true)
+            }
+        } label: {
+            Text(title)
+                .font(DesignTokens.Typography.caption.weight(.medium))
+                .foregroundStyle(color)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(color.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(clip == nil)
+        .accessibilityLabel(title)
+    }
+
     // MARK: - Post-Sync Group & Issue Jump Pill Bar
 
     private var syncGroupJumpBar: some View {
@@ -130,7 +191,7 @@ struct SyncWorkspaceView: View {
                                 )
                             }
                             .buttonStyle(.plain)
-                            .help("Jump to \(island.name) (\(FrameRateFormatting.formatTimecode(seconds: island.startSeconds, fps: vm.snapshot.timelineFps)))")
+                            .help("Jump to \(island.name) (\(FrameRateFormatting.formatTimecode(seconds: island.startSeconds, fps: vm.snapshot.timelineFps, dropFrame: vm.snapshot.dropFrame ?? false)))")
                             .accessibilityLabel("Jump to \(island.name)")
                         }
                     }
@@ -140,6 +201,23 @@ struct SyncWorkspaceView: View {
 
             Spacer(minLength: DesignTokens.Space.sm)
 
+            HStack(spacing: 6) {
+                resultCountChip("Synced \(vm.derived.syncedClipsCount)", color: DesignTokens.Colors.syncedGreen, clip: nil)
+                if !vm.derived.reviewClips.isEmpty {
+                    resultCountChip("Review \(vm.derived.reviewClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.reviewClips.first)
+                }
+                if !vm.derived.unmatchedClips.isEmpty {
+                    resultCountChip("Unmatched \(vm.derived.unmatchedClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.unmatchedClips.first)
+                }
+                if !vm.offlineClipIds.isEmpty {
+                    let firstOffline = vm.snapshot.clips.first { vm.offlineClipIds.contains($0.id) }
+                    resultCountChip("Offline \(vm.offlineClipIds.count)", color: DesignTokens.Colors.errorRed, clip: firstOffline)
+                }
+                if !vm.derived.driftedClips.isEmpty {
+                    resultCountChip("Drift \(vm.derived.driftedClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.driftedClips.first)
+                }
+            }
+
             if vm.derived.issueCount > 0 {
                 Button {
                     vm.jumpToNextIssue()
@@ -147,7 +225,7 @@ struct SyncWorkspaceView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text(issuePillTitle)
+                        Text("Next Issue")
                             .font(DesignTokens.Typography.caption.weight(.semibold))
                     }
                     .foregroundStyle(DesignTokens.Colors.warningOrange)
@@ -161,22 +239,7 @@ struct SyncWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Jump to next clip needing attention and open Clip Inspector")
-                .accessibilityLabel(issuePillTitle)
-            } else {
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text("All \(vm.derived.syncedClipsCount) clips locked")
-                        .font(DesignTokens.Typography.caption.weight(.semibold))
-                }
-                .foregroundStyle(DesignTokens.Colors.syncedGreen)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(DesignTokens.Colors.syncedGreen.opacity(0.14), in: Capsule())
-                .overlay(
-                    Capsule()
-                        .strokeBorder(DesignTokens.Colors.syncedGreen.opacity(0.35), lineWidth: 1)
-                )
+                .accessibilityLabel("Jump to next issue")
             }
         }
         .padding(.horizontal, DesignTokens.Space.md)
@@ -187,16 +250,22 @@ struct SyncWorkspaceView: View {
         }
     }
 
-    private var issuePillTitle: String {
-        let driftCount = vm.derived.driftedClips.count
-        let total = vm.derived.issueCount
-        if driftCount > 0 && driftCount == total {
-            return driftCount == 1 ? "1 Drift" : "\(driftCount) Drifts"
+    private func resultCountChip(_ label: String, color: Color, clip: FfiClip?) -> some View {
+        Button {
+            if let clip {
+                vm.selectClip(clip.id, openInspector: true)
+            }
+        } label: {
+            Text(label)
+                .font(DesignTokens.Typography.caption.weight(.semibold))
+                .foregroundStyle(color)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(color.opacity(0.12), in: Capsule())
         }
-        if driftCount > 0 {
-            return "\(driftCount) Drift • \(total) Issues"
-        }
-        return total == 1 ? "1 Issue" : "\(total) Issues"
+        .buttonStyle(.plain)
+        .disabled(clip == nil)
+        .accessibilityLabel(label)
     }
 
     // MARK: - Native macOS Unified Toolbar (Pro Studio Glass: Icon + Text with Proper Spacing)

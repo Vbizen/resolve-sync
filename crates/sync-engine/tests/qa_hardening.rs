@@ -51,6 +51,7 @@ fn mem_meta(path: &str, sr: u32, samples: &[f32], ts: i64) -> MediaMetadata {
         creation_timestamp_unix: Some(ts),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+        ..Default::default()
     }
 }
 
@@ -527,3 +528,50 @@ fn creation_timestamp_breaks_ties_on_repeating_audio_loops() {
         "expected timestamp tie-breaker to pick 25.0s occurrence, got {offset:.4}s (err {err_ms:.1} ms)"
     );
 }
+
+#[test]
+fn v091_cold_and_warm_cache_produce_identical_offsets() {
+    let sr = 8_000u32;
+    let master = synth_speech_like(sr, 25.0, 9090);
+    let true_offset = 6.25f64;
+    let s0 = (true_offset * sr as f64) as usize;
+    let s1 = s0 + (8.0 * sr as f64) as usize;
+    let cam = master[s0..s1].to_vec();
+
+    let tmp = std::env::temp_dir().join(format!("resolvesync_cache_eq_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    let run_once = || {
+        let mut p = Project::new("Cache Eq", FrameRate::Fps24);
+        let t_rec = p.add_track("Zoom", TrackKind::ExternalAudio);
+        let t_cam = p.add_track("Cam A", TrackKind::Camera);
+        let mut dec = InMemoryDecoder::new();
+        let m0 = mem_meta("mem://zoom_eq.wav", sr, &master, 10_000);
+        let m1 = mem_meta("mem://cam_eq.mov", sr, &cam, 10_006);
+        p.add_clip(t_rec, "zoom_eq.wav", m0.clone(), compute_bytes_hash(b"zoom_eq"));
+        p.add_clip(t_cam, "cam_eq.mov", m1.clone(), compute_bytes_hash(b"cam_eq"));
+        dec.insert("mem://zoom_eq.wav", m0, master.clone());
+        dec.insert("mem://cam_eq.mov", m1, cam.clone());
+        let cache = sync_cache::DiskCache::open(&tmp).unwrap();
+        let engine = SyncEngine::new(Some(cache));
+        let cancel = AtomicBool::new(false);
+        let metrics = engine.sync_project(&mut p, &dec, &cancel, |_| {}).unwrap();
+        (
+            metrics.cache_hits,
+            p.clips[1].timeline_offset_seconds - p.clips[0].timeline_offset_seconds,
+        )
+    };
+
+    let (hits_cold, off_cold) = run_once();
+    let (hits_warm, off_warm) = run_once();
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    assert_eq!(hits_cold, 0);
+    assert!(hits_warm >= 2, "expected warm cache hits, got {hits_warm}");
+    assert!((off_cold - true_offset).abs() < 0.005);
+    assert!(
+        (off_cold - off_warm).abs() < 1e-6,
+        "cold ({off_cold}) vs warm ({off_warm}) cache mismatch"
+    );
+}
+

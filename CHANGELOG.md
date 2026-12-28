@@ -2,6 +2,25 @@
 
 All notable changes to **ResolveSync** are documented here.
 
+## [0.9.1] — Precision, Reliability & Universal Interchange (Release Candidate)
+
+### Added
+- **Original Timeline Metadata & Schema Migration**: Added `TimelineMetadata`, `MetadataProvenance`, `ImportedTimelineFormat`, and `RetimingKind` (`#[serde(default)]` for full v0.9.0 `.syncproj` compatibility) preserving resolution, start timecode, DF/NDF, pixel aspect ratio, audio sample rate, and retiming state across import/export.
+- **High-Frame-Rate & Exact Rational Time Support**: Extended `FrameRate` and Swift `FrameRateFormatting` with `47.952`, `48`, `100`, `119.88`, and `120` fps; added overflow-safe `i128` boundary conversion helpers on `RationalTime` and tightened approximate FPS matching tolerance to `0.01`.
+- **Centralized Export Validation & Atomic Writes**: Added `crates/sync-interchange/src/validate.rs` for pre-export validation, post-export re-parse verification, and atomic temp-file replacement (including `.fcpxmld` bundles). Exposed `validate_export_preflight` to Swift.
+- **FCPXML v1.12 & v1.14**: Added version preservation and serialization for FCPXML `1.9` through `1.14`.
+- **Unified Export Sheet & Timeline Info Strip**: Replaced Target Editor selector with unified format dropdown (`Auto`, `XML`, `FCPXML`, `OTIO`, `AAF`, `All Compatible Formats`), collapsed advanced cleanup/drift options, added preflight validation status, compact timeline metadata strip, expanded post-sync result counts, and collapsible Inspector sections.
+- **Pass 2 Ambiguity Guard**: When two distinct competing audio matches remain within 90% score (with z-score < 22), ResolveSync declines to guess so the clip stays unmatched for human review.
+
+### Fixed
+- Removed silent `.max(48_000)` sample-rate clamps and hardcoded `48k`/`48000` values across `project.rs`, `xmeml.rs`, `fcpxml.rs`, `otio.rs`, `aaf.rs`, and `sync-ffi`.
+- Eliminated silent overlap shifting in OTIO (`start_frame.max(cursor_frames)`), XMEML, FCPXML, and AAF via overflow tracks/lanes.
+- Fixed XMEML import/export discarding source `in`/`out` trims, overwriting source FPS with timeline FPS, forcing 4+ channels to stereo, hardcoding `clipindex=1` in `<link>`, and hardcoding `NDF` on `<file><timecode>`.
+- Fixed `refresh_unprobed_clips_inner` provenance handling so inferred/timeline FPS cannot overwrite physical media FPS.
+- Fixed `aaf_importer.py` overwriting a real `24000/1001` timecode slot rate, switched `aaf_exporter.py` to atomic `os.replace()`, and added `PCMDescriptor` metadata for audio-only `SourceMob`s.
+- Changed default `Remove Common Gaps` to `false` and default `Unmatched Export Mode` to `keepOnTrack`.
+- Replaced hardcoded `1920`, `1080`, `3600.0`, and `isDropFrameCapable(fps)` in `SyncWorkspaceViewModel.swift` with imported timeline metadata.
+
 ## [0.8.1] — Native macOS Overhaul, 120 Hz Metal Timeline & Swift 6 Isolation Fix
 
 ### Added

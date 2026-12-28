@@ -8,15 +8,17 @@ use sync_engine::{
     MediaDecoder, SymphoniaMediaDecoder, SyncEngine, SyncMetrics, SyncPhase, SyncProgress,
 };
 use sync_interchange::{
-    build_aaf_export_plan, export_fcpxml, export_linked_aaf_native, export_otio, export_xmeml,
-    has_amwa_aaf_sdk, parse_timeline_file, project_from_aaf_import_json, validate_aaf_plan_native,
-    AafExportOptions, FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions,
-    XmemlExportOptions,
+    atomic_write_fcpxmld_bundle, atomic_write_string, build_aaf_export_plan, export_fcpxml,
+    export_linked_aaf_native, export_otio, export_xmeml, has_amwa_aaf_sdk, parse_timeline_file,
+    project_from_aaf_import_json, validate_aaf_plan_native, validate_exported_output,
+    validate_project_for_export, AafExportOptions, ExportFormatKind, FcpXmlExportOptions,
+    FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions, ValidationSeverity, XmemlExportOptions,
 };
 use sync_model::{
     Clip, ClipOrderPolicy, DriftExportMode, DriftWarning, ExportCleanupOptions, FrameRate,
-    MediaMetadata, Project, RationalTime, SyncConfidence, SyncIsland, SyncMode, SyncStatus,
-    TimecodeSyncPolicy, Track, TrackId, TrackKind, UnmatchedExportMode,
+    ImportedTimelineFormat, MediaMetadata, MetadataProvenance, Project, RationalTime,
+    RetimingKind, SyncConfidence, SyncIsland, SyncMode, SyncStatus, TimecodeSyncPolicy, Track,
+    TrackId, TrackKind, UnmatchedExportMode,
 };
 use thiserror::Error;
 
@@ -53,9 +55,14 @@ pub enum FfiFrameRate {
     Fps25,
     Fps29_97,
     Fps30,
+    Fps47_952,
+    Fps48,
     Fps50,
     Fps59_94,
     Fps60,
+    Fps100,
+    Fps119_88,
+    Fps120,
 }
 
 impl From<FfiFrameRate> for FrameRate {
@@ -66,9 +73,14 @@ impl From<FfiFrameRate> for FrameRate {
             FfiFrameRate::Fps25 => FrameRate::Fps25,
             FfiFrameRate::Fps29_97 => FrameRate::Fps29_97,
             FfiFrameRate::Fps30 => FrameRate::Fps30,
+            FfiFrameRate::Fps47_952 => FrameRate::Fps47_952,
+            FfiFrameRate::Fps48 => FrameRate::Fps48,
             FfiFrameRate::Fps50 => FrameRate::Fps50,
             FfiFrameRate::Fps59_94 => FrameRate::Fps59_94,
             FfiFrameRate::Fps60 => FrameRate::Fps60,
+            FfiFrameRate::Fps100 => FrameRate::Fps100,
+            FfiFrameRate::Fps119_88 => FrameRate::Fps119_88,
+            FfiFrameRate::Fps120 => FrameRate::Fps120,
         }
     }
 }
@@ -81,11 +93,95 @@ impl From<FrameRate> for FfiFrameRate {
             FrameRate::Fps25 => FfiFrameRate::Fps25,
             FrameRate::Fps29_97 => FfiFrameRate::Fps29_97,
             FrameRate::Fps30 => FfiFrameRate::Fps30,
+            FrameRate::Fps47_952 => FfiFrameRate::Fps47_952,
+            FrameRate::Fps48 => FfiFrameRate::Fps48,
             FrameRate::Fps50 => FfiFrameRate::Fps50,
             FrameRate::Fps59_94 => FfiFrameRate::Fps59_94,
             FrameRate::Fps60 => FfiFrameRate::Fps60,
+            FrameRate::Fps100 => FfiFrameRate::Fps100,
+            FrameRate::Fps119_88 => FfiFrameRate::Fps119_88,
+            FrameRate::Fps120 => FfiFrameRate::Fps120,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiImportedTimelineFormat {
+    Xmeml,
+    Fcpxml,
+    FcpxmldBundle,
+    Otio,
+    Aaf,
+    DirectMedia,
+}
+
+impl From<ImportedTimelineFormat> for FfiImportedTimelineFormat {
+    fn from(v: ImportedTimelineFormat) -> Self {
+        match v {
+            ImportedTimelineFormat::Xmeml => Self::Xmeml,
+            ImportedTimelineFormat::Fcpxml => Self::Fcpxml,
+            ImportedTimelineFormat::FcpxmldBundle => Self::FcpxmldBundle,
+            ImportedTimelineFormat::Otio => Self::Otio,
+            ImportedTimelineFormat::Aaf => Self::Aaf,
+            ImportedTimelineFormat::DirectMedia => Self::DirectMedia,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiRetimingKind {
+    Normal,
+    MixedRateNormalSpeed,
+    RateConformed,
+    Interpreted,
+    ConstantSpeed,
+    VariableSpeedRamp,
+    Reverse,
+    FreezeFrame,
+    VariableFrameRate,
+    HighSpeedNoAudio,
+    Unknown,
+}
+
+impl From<RetimingKind> for FfiRetimingKind {
+    fn from(v: RetimingKind) -> Self {
+        match v {
+            RetimingKind::Normal => Self::Normal,
+            RetimingKind::MixedRateNormalSpeed => Self::MixedRateNormalSpeed,
+            RetimingKind::RateConformed => Self::RateConformed,
+            RetimingKind::Interpreted => Self::Interpreted,
+            RetimingKind::ConstantSpeed => Self::ConstantSpeed,
+            RetimingKind::VariableSpeedRamp => Self::VariableSpeedRamp,
+            RetimingKind::Reverse => Self::Reverse,
+            RetimingKind::FreezeFrame => Self::FreezeFrame,
+            RetimingKind::VariableFrameRate => Self::VariableFrameRate,
+            RetimingKind::HighSpeedNoAudio => Self::HighSpeedNoAudio,
+            RetimingKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiValidationSeverity {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiValidationIssue {
+    pub severity: FfiValidationSeverity,
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiExportValidationReport {
+    pub has_errors: bool,
+    pub error_count: u32,
+    pub warning_count: u32,
+    pub summary: String,
+    pub issues: Vec<FfiValidationIssue>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -310,13 +406,25 @@ pub struct FfiMediaMetadata {
 impl From<FfiMediaMetadata> for MediaMetadata {
     fn from(m: FfiMediaMetadata) -> Self {
         let frame_rate: Option<FrameRate> = m.frame_rate.map(Into::into);
+        let sr = if m.sample_rate > 0 { m.sample_rate } else { 48_000 };
         let start_timecode = m.start_timecode_seconds.map(|s| {
             if let Some(fps) = frame_rate {
                 RationalTime::snap_to_frame(s, fps)
             } else {
-                RationalTime::from_seconds_quantized(s, m.sample_rate.max(48_000) as i64)
+                RationalTime::from_seconds_quantized(s, sr as i64)
             }
         });
+        let (fps_n, fps_d) = frame_rate
+            .map(|f| {
+                let (n, d) = f.as_rational();
+                (Some(n as u32), Some(d as u32))
+            })
+            .unwrap_or((None, None));
+        let prov = if frame_rate.is_some() {
+            MetadataProvenance::PhysicalMedia
+        } else {
+            MetadataProvenance::Unknown
+        };
         Self {
             path: PathBuf::from(m.path),
             file_size: m.file_size,
@@ -328,6 +436,13 @@ impl From<FfiMediaMetadata> for MediaMetadata {
             creation_timestamp_unix: m.creation_timestamp_unix,
             audio_ltc_seconds: m.audio_ltc_seconds,
             is_vfr: m.is_vfr,
+            source_fps_num: fps_n,
+            source_fps_den: fps_d,
+            source_fps_provenance: prov,
+            start_timecode_drop_frame: None,
+            is_interlaced: false,
+            audio_stream_count: None,
+            channel_layout: None,
         }
     }
 }
@@ -402,6 +517,11 @@ pub struct FfiClip {
     pub locked: bool,
     pub drift_warning: Option<FfiDriftWarning>,
     pub sync_note: Option<String>,
+    pub retiming_kind: FfiRetimingKind,
+    pub playback_speed_percent: Option<f64>,
+    pub needs_review: bool,
+    pub review_reason: Option<String>,
+    pub original_timeline_offset_seconds: Option<f64>,
 }
 
 impl From<&Clip> for FfiClip {
@@ -436,6 +556,11 @@ impl From<&Clip> for FfiClip {
             locked: c.locked,
             drift_warning: c.drift_warning.map(Into::into),
             sync_note: c.sync_note.clone(),
+            retiming_kind: c.retiming_kind.into(),
+            playback_speed_percent: c.playback_speed_percent,
+            needs_review: c.needs_review,
+            review_reason: c.review_reason.clone(),
+            original_timeline_offset_seconds: c.original_timeline_offset_seconds,
         }
     }
 }
@@ -470,6 +595,14 @@ pub struct FfiProjectSnapshot {
     pub tracks: Vec<FfiTrack>,
     pub clips: Vec<FfiClip>,
     pub islands: Vec<FfiSyncIsland>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub start_timecode_seconds: Option<f64>,
+    pub drop_frame: Option<bool>,
+    pub audio_sample_rate: Option<u32>,
+    pub pixel_aspect_ratio: Option<String>,
+    pub imported_format: Option<FfiImportedTimelineFormat>,
+    pub imported_format_version: Option<String>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -555,7 +688,9 @@ pub enum FfiFcpXmlVersion {
     V1_9,
     V1_10,
     V1_11,
+    V1_12,
     V1_13,
+    V1_14,
 }
 
 impl From<FfiFcpXmlVersion> for FcpXmlVersion {
@@ -564,7 +699,9 @@ impl From<FfiFcpXmlVersion> for FcpXmlVersion {
             FfiFcpXmlVersion::V1_9 => FcpXmlVersion::V1_9,
             FfiFcpXmlVersion::V1_10 => FcpXmlVersion::V1_10,
             FfiFcpXmlVersion::V1_11 => FcpXmlVersion::V1_11,
+            FfiFcpXmlVersion::V1_12 => FcpXmlVersion::V1_12,
             FfiFcpXmlVersion::V1_13 => FcpXmlVersion::V1_13,
+            FfiFcpXmlVersion::V1_14 => FcpXmlVersion::V1_14,
         }
     }
 }
@@ -950,12 +1087,54 @@ impl SyncSession {
 
     pub fn snapshot(&self) -> FfiProjectSnapshot {
         let guard = self.project.lock().unwrap();
+        let tm = &guard.timeline_metadata;
         FfiProjectSnapshot {
             name: guard.name.clone(),
             timeline_fps: guard.timeline_fps.into(),
             tracks: guard.tracks.iter().map(Into::into).collect(),
             clips: guard.clips.iter().map(Into::into).collect(),
             islands: guard.islands.iter().map(Into::into).collect(),
+            width: tm.width,
+            height: tm.height,
+            start_timecode_seconds: tm.start_timecode_seconds,
+            drop_frame: tm.drop_frame,
+            audio_sample_rate: tm.audio_sample_rate,
+            pixel_aspect_ratio: tm.pixel_aspect_ratio.clone(),
+            imported_format: tm.imported_format.map(Into::into),
+            imported_format_version: tm.imported_format_version.clone(),
+        }
+    }
+
+    /// Run centralized pre-export validation checks for the target format (`"xmeml"`, `"fcpxml"`, `"otio"`, `"aaf"`).
+    pub fn validate_export_preflight(&self, format: String) -> FfiExportValidationReport {
+        let kind = match format.to_ascii_lowercase().as_str() {
+            "xmeml" | "xml" => ExportFormatKind::Xmeml,
+            "fcpxmld" => ExportFormatKind::FcpxmldBundle,
+            "fcpxml" => ExportFormatKind::Fcpxml,
+            "otio" => ExportFormatKind::Otio,
+            "aaf" => ExportFormatKind::Aaf,
+            _ => ExportFormatKind::Xmeml,
+        };
+        let guard = self.project.lock().unwrap();
+        let report = validate_project_for_export(&guard, kind);
+        FfiExportValidationReport {
+            has_errors: report.has_errors(),
+            error_count: report.error_count() as u32,
+            warning_count: report.warning_count() as u32,
+            summary: report.summary(),
+            issues: report
+                .issues
+                .into_iter()
+                .map(|i| FfiValidationIssue {
+                    severity: match i.severity {
+                        ValidationSeverity::Info => FfiValidationSeverity::Info,
+                        ValidationSeverity::Warning => FfiValidationSeverity::Warning,
+                        ValidationSeverity::Error => FfiValidationSeverity::Error,
+                    },
+                    code: i.code.to_string(),
+                    message: i.message,
+                })
+                .collect(),
         }
     }
 
@@ -984,13 +1163,37 @@ impl SyncSession {
         out_path: String,
         opts: FfiFcpXmlExportOptions,
     ) -> Result<(), FfiError> {
+        let dest = Path::new(&out_path);
+        let is_bundle = dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("fcpxmld"))
+            .unwrap_or(false);
+        let format_kind = if is_bundle {
+            ExportFormatKind::FcpxmldBundle
+        } else {
+            ExportFormatKind::Fcpxml
+        };
+
         let guard = self.project.lock().unwrap();
-        let prepared = prepare_project_for_export(
+        let mut prepared = prepare_project_for_export(
             &guard,
             self.cache.as_ref(),
             opts.cleanup.into(),
-            Path::new(&out_path).parent(),
+            dest.parent(),
         );
+        prepared.timeline_metadata.width = Some(opts.width);
+        prepared.timeline_metadata.height = Some(opts.height);
+        prepared.timeline_metadata.start_timecode_seconds = Some(opts.start_timecode_seconds);
+        prepared.timeline_metadata.drop_frame = Some(opts.drop_frame);
+
+        let pre = validate_project_for_export(&prepared, format_kind);
+        if let Some(err) = pre.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Pre-export validation failed: {err}"),
+            });
+        }
+
         let xml = export_fcpxml(
             &prepared,
             &FcpXmlExportOptions {
@@ -1011,11 +1214,26 @@ impl SyncSession {
         .map_err(|e| FfiError::Interchange {
             message: e.to_string(),
         })?;
-        std::fs::write(out_path, xml)?;
+
+        let post = validate_exported_output(format_kind, &xml, &prepared);
+        if let Some(err) = post.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Export validation failed (existing file preserved): {err}"),
+            });
+        }
+
+        if is_bundle {
+            atomic_write_fcpxmld_bundle(dest, &xml)
+        } else {
+            atomic_write_string(dest, &xml)
+        }
+        .map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
         Ok(())
     }
 
-    /// Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline for DaVinci Resolve Free & Studio.
+    /// Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline with validation & atomic write.
     pub fn export_otio_to_file(
         &self,
         out_path: String,
@@ -1023,13 +1241,20 @@ impl SyncSession {
         include_markers: bool,
         cleanup: FfiExportCleanupOptions,
     ) -> Result<(), FfiError> {
+        let dest = Path::new(&out_path);
         let guard = self.project.lock().unwrap();
         let prepared = prepare_project_for_export(
             &guard,
             self.cache.as_ref(),
             cleanup.into(),
-            Path::new(&out_path).parent(),
+            dest.parent(),
         );
+        let pre = validate_project_for_export(&prepared, ExportFormatKind::Otio);
+        if let Some(err) = pre.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Pre-export validation failed: {err}"),
+            });
+        }
         let otio_json = export_otio(
             &prepared,
             &OtioExportOptions {
@@ -1041,31 +1266,53 @@ impl SyncSession {
         .map_err(|e| FfiError::Interchange {
             message: e.to_string(),
         })?;
-        std::fs::write(out_path, otio_json)?;
+        let post = validate_exported_output(ExportFormatKind::Otio, &otio_json, &prepared);
+        if let Some(err) = post.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Export validation failed (existing file preserved): {err}"),
+            });
+        }
+        atomic_write_string(dest, &otio_json).map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
         Ok(())
     }
 
-    /// Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`, stereo-fixed) for Premiere Pro & DaVinci Resolve.
+    /// Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) with validation & atomic write.
     pub fn export_xmeml_to_file(
         &self,
         out_path: String,
         width: u32,
         height: u32,
+        start_timecode_seconds: f64,
         drop_frame: bool,
         cleanup: FfiExportCleanupOptions,
     ) -> Result<(), FfiError> {
+        let dest = Path::new(&out_path);
         let guard = self.project.lock().unwrap();
-        let prepared = prepare_project_for_export(
+        let mut prepared = prepare_project_for_export(
             &guard,
             self.cache.as_ref(),
             cleanup.into(),
-            Path::new(&out_path).parent(),
+            dest.parent(),
         );
+        prepared.timeline_metadata.width = Some(width);
+        prepared.timeline_metadata.height = Some(height);
+        prepared.timeline_metadata.start_timecode_seconds = Some(start_timecode_seconds);
+        prepared.timeline_metadata.drop_frame = Some(drop_frame);
+
+        let pre = validate_project_for_export(&prepared, ExportFormatKind::Xmeml);
+        if let Some(err) = pre.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Pre-export validation failed: {err}"),
+            });
+        }
         let xml = export_xmeml(
             &prepared,
             &XmemlExportOptions {
                 width,
                 height,
+                start_timecode_seconds,
                 drop_frame,
                 unmatched_mode: UnmatchedExportMode::KeepOnTrack,
                 ..Default::default()
@@ -1074,7 +1321,15 @@ impl SyncSession {
         .map_err(|e| FfiError::Interchange {
             message: e.to_string(),
         })?;
-        std::fs::write(out_path, xml)?;
+        let post = validate_exported_output(ExportFormatKind::Xmeml, &xml, &prepared);
+        if let Some(err) = post.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Export validation failed (existing file preserved): {err}"),
+            });
+        }
+        atomic_write_string(dest, &xml).map_err(|e| FfiError::Interchange {
+            message: e.to_string(),
+        })?;
         Ok(())
     }
 
@@ -1480,19 +1735,41 @@ fn refresh_unprobed_clips_inner(
         if let Some(&u_idx) = path_to_unique.get(&p) {
             if let Some((ref meta, ref hash)) = probed[u_idx] {
                 if let Some(clip) = project.clips.get_mut(idx) {
-                    // Always preserve original XML/OTIO start_timecode & frame_rate first!
+                    // Always preserve original XML/OTIO start_timecode when present so NLE Media Pool
+                    // relinking stays intact, but NEVER let a guessed/timeline-derived FPS override
+                    // reliable physical media FPS!
                     let prev_tc = clip.media.start_timecode;
+                    let prev_tc_df = clip.media.start_timecode_drop_frame;
                     let prev_fps = clip.media.frame_rate;
+                    let prev_fps_num = clip.media.source_fps_num;
+                    let prev_fps_den = clip.media.source_fps_den;
+                    let prev_prov = clip.media.source_fps_provenance;
                     let prev_dur = clip.media.duration_seconds;
                     let mut merged = meta.clone();
                     if prev_tc.is_some() {
                         merged.start_timecode = prev_tc;
+                        merged.start_timecode_drop_frame = prev_tc_df;
                     }
-                    if prev_fps.is_some() {
+                    let keep_prev_fps = prev_fps.is_some()
+                        && (matches!(
+                            prev_prov,
+                            MetadataProvenance::PhysicalMedia | MetadataProvenance::ContainerHeader
+                        ) || merged.frame_rate.is_none());
+                    if keep_prev_fps {
                         merged.frame_rate = prev_fps;
+                        merged.source_fps_num = prev_fps_num;
+                        merged.source_fps_den = prev_fps_den;
+                        merged.source_fps_provenance = prev_prov;
                     }
                     if merged.duration_seconds <= 0.01 && prev_dur > 0.01 {
                         merged.duration_seconds = prev_dur;
+                    }
+                    let tl_fps = project.timeline_fps;
+                    if let Some(src_fps) = merged.frame_rate {
+                        if src_fps != tl_fps && clip.retiming_kind == RetimingKind::Normal {
+                            clip.retiming_kind = RetimingKind::MixedRateNormalSpeed;
+                            clip.playback_speed_percent = Some(100.0);
+                        }
                     }
                     clip.media = merged;
                     clip.content_hash = hash.clone();

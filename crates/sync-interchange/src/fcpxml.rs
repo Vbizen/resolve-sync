@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 use std::path::PathBuf;
 use sync_model::{
-    ClipId, FrameRate, MediaMetadata, Project, RationalTime, SyncStatus, TrackId, TrackKind,
-    UnmatchedExportMode,
+    ClipId, FrameRate, ImportedTimelineFormat, MediaMetadata, MetadataProvenance, Project,
+    RationalTime, RetimingKind, SyncStatus, TrackId, TrackKind, UnmatchedExportMode,
 };
 use thiserror::Error;
 
@@ -26,18 +26,22 @@ pub enum InterchangeError {
     Aaf(String),
 }
 
-/// Supported FCPXML schema versions for DaVinci Resolve 18–21 and Final Cut Pro.
+/// Supported FCPXML schema versions for DaVinci Resolve and Final Cut Pro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FcpXmlVersion {
-    /// FCPXML 1.9 — maximum legacy compatibility (DaVinci Resolve 17–21, FCP 10.5+).
+    /// FCPXML 1.9 — DaVinci Resolve 17+, FCP 10.5+.
     V1_9,
-    /// FCPXML 1.10 — universal default across DaVinci Resolve 18, 19, 20 & 21.
+    /// FCPXML 1.10 — DaVinci Resolve 18+, FCP 10.6+.
     #[default]
     V1_10,
-    /// FCPXML 1.11 — DaVinci Resolve 19 / 20 / 21.
+    /// FCPXML 1.11 — DaVinci Resolve 19+, FCP 10.6.6+.
     V1_11,
-    /// FCPXML 1.13 — latest DaVinci Resolve 20 / 21 schema.
+    /// FCPXML 1.12 — FCP 10.8+.
+    V1_12,
+    /// FCPXML 1.13 — DaVinci Resolve 20+, FCP 11+.
     V1_13,
+    /// FCPXML 1.14 — FCP 11.x / current Apple DTD schema.
+    V1_14,
 }
 
 impl FcpXmlVersion {
@@ -46,7 +50,21 @@ impl FcpXmlVersion {
             Self::V1_9 => "1.9",
             Self::V1_10 => "1.10",
             Self::V1_11 => "1.11",
+            Self::V1_12 => "1.12",
             Self::V1_13 => "1.13",
+            Self::V1_14 => "1.14",
+        }
+    }
+
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "1.9" => Some(Self::V1_9),
+            "1.10" => Some(Self::V1_10),
+            "1.11" => Some(Self::V1_11),
+            "1.12" => Some(Self::V1_12),
+            "1.13" => Some(Self::V1_13),
+            "1.14" => Some(Self::V1_14),
+            _ => None,
         }
     }
 }
@@ -60,7 +78,7 @@ pub enum FcpXmlTimelineMode {
     NativeMulticam,
 }
 
-/// Configuration for FCPXML (v1.9–v1.13) export targeting DaVinci Resolve and Final Cut Pro.
+/// Configuration for FCPXML (v1.9–v1.14) export targeting DaVinci Resolve and Final Cut Pro.
 #[derive(Debug, Clone)]
 pub struct FcpXmlExportOptions {
     pub version: FcpXmlVersion,
@@ -95,6 +113,26 @@ impl Default for FcpXmlExportOptions {
             include_drift_markers: true,
             include_unmatched_markers: true,
             unmatched_mode: UnmatchedExportMode::KeepOnTrack,
+        }
+    }
+}
+
+impl FcpXmlExportOptions {
+    /// Populate resolution, start TC, DF/NDF, and version from original imported `timeline_metadata`.
+    pub fn from_project(project: &Project) -> Self {
+        let tm = &project.timeline_metadata;
+        let version = tm
+            .imported_format_version
+            .as_deref()
+            .and_then(FcpXmlVersion::from_str_opt)
+            .unwrap_or(FcpXmlVersion::V1_10);
+        Self {
+            version,
+            width: tm.width.filter(|&w| w > 0).unwrap_or(1920),
+            height: tm.height.filter(|&h| h > 0).unwrap_or(1080),
+            start_timecode_seconds: tm.start_timecode_seconds.unwrap_or(3600.0),
+            drop_frame: tm.drop_frame.unwrap_or(false) && project.timeline_fps.is_drop_frame_capable(),
+            ..Default::default()
         }
     }
 }
@@ -243,26 +281,25 @@ pub fn export_fcpxml(
             .unwrap_or("r1");
 
         let uid = stable_uid(&clip.content_hash, &clip.media.path);
+        let clip_sr = if clip.media.sample_rate > 0 {
+            clip.media.sample_rate
+        } else {
+            48_000
+        };
         let asset_start = match clip.media.start_timecode {
             Some(tc) if is_video => RationalTime::snap_to_frame(tc.to_seconds(), clip_fps),
-            Some(tc) => RationalTime::from_seconds_quantized(
-                tc.to_seconds(),
-                clip.media.sample_rate.max(48_000) as i64,
-            ),
+            Some(tc) => RationalTime::from_seconds_quantized(tc.to_seconds(), clip_sr as i64),
             None => RationalTime::ZERO,
         };
         let asset_dur = if is_video {
             RationalTime::snap_to_frame(clip.media.duration_seconds, clip_fps)
         } else {
-            RationalTime::from_seconds_quantized(
-                clip.media.duration_seconds,
-                clip.media.sample_rate.max(48_000) as i64,
-            )
+            RationalTime::from_seconds_quantized(clip.media.duration_seconds, clip_sr as i64)
         };
         let start_s = asset_start.to_fcpxml_string();
         let dur_s = asset_dur.to_fcpxml_string();
         let ch_s = clip.media.channels.max(1).to_string();
-        let sr_s = clip.media.sample_rate.max(48_000).to_string();
+        let sr_s = clip_sr.to_string();
 
         let mut asset_el = BytesStart::new("asset");
         asset_el.push_attribute(("id", rid.as_str()));
@@ -298,7 +335,11 @@ pub fn export_fcpxml(
         .max(1.0);
     let total_dur = RationalTime::snap_to_frame(total_end_sec + 1.0, seq_fps);
     let tc_start = RationalTime::snap_to_frame(opts.start_timecode_seconds, seq_fps);
-    let tc_format = if opts.drop_frame { "DF" } else { "NDF" };
+    let tc_format = if opts.drop_frame && seq_fps.is_drop_frame_capable() {
+        "DF"
+    } else {
+        "NDF"
+    };
 
     // Optional Native Multicam resource (`<media id="rMC"><multicam>...</multicam></media>`)
     let mut primary_video_angle_id: Option<String> = None;
@@ -426,6 +467,19 @@ pub fn export_fcpxml(
     proj_el.push_attribute(("name", project.name.as_str()));
     writer.write_event(Event::Start(proj_el))?;
 
+    let seq_audio_sr = project
+        .timeline_metadata
+        .audio_sample_rate
+        .filter(|&sr| sr > 0)
+        .or_else(|| {
+            project
+                .clips
+                .iter()
+                .map(|c| c.media.sample_rate)
+                .find(|&sr| sr > 0)
+        })
+        .unwrap_or(48_000);
+    let seq_audio_rate_str = format_fcpxml_audio_rate(seq_audio_sr);
     let dur_str = total_dur.to_fcpxml_string();
     let tc_start_str = tc_start.to_fcpxml_string();
     let mut seq_el = BytesStart::new("sequence");
@@ -434,7 +488,7 @@ pub fn export_fcpxml(
     seq_el.push_attribute(("tcStart", tc_start_str.as_str()));
     seq_el.push_attribute(("tcFormat", tc_format));
     seq_el.push_attribute(("audioLayout", "stereo"));
-    seq_el.push_attribute(("audioRate", "48k"));
+    seq_el.push_attribute(("audioRate", seq_audio_rate_str.as_str()));
     writer.write_event(Event::Start(seq_el))?;
 
     writer.write_event(Event::Start(BytesStart::new("spine")))?;
@@ -451,6 +505,7 @@ pub fn export_fcpxml(
             }
 
             let mut spine_items: Vec<SpineItem> = Vec::new();
+            let mut overflow_primary_indices: Vec<usize> = Vec::new();
             let mut primary_indices: Vec<usize> = match primary_track_id {
                 Some(ptid) => project
                     .clips
@@ -470,10 +525,13 @@ pub fn export_fcpxml(
             let mut cursor_rt = RationalTime::ZERO;
             for idx in primary_indices {
                 let clip = &project.clips[idx];
-                let mut clip_start_rt =
+                let clip_start_rt =
                     RationalTime::snap_to_frame(clip.timeline_offset_seconds.max(0.0), seq_fps);
-                if clip_start_rt.to_seconds() < cursor_rt.to_seconds() {
-                    clip_start_rt = cursor_rt;
+                // NEVER silently shift an overlapping primary-track clip forward!
+                // Place it on a connected video lane at its exact synchronized offset.
+                if clip_start_rt.to_seconds() + 1e-6 < cursor_rt.to_seconds() {
+                    overflow_primary_indices.push(idx);
+                    continue;
                 }
                 let gap_sec = clip_start_rt.to_seconds() - cursor_rt.to_seconds();
                 if gap_sec > 1e-6 {
@@ -533,14 +591,27 @@ pub fn export_fcpxml(
                 best
             };
 
-            // Attach non-primary clips (V2..Vn, A1..An) to their covering spine item.
+            // Attach non-primary clips (V2..Vn, A1..An) AND any overlapping primary clips
+            // to their covering spine item without altering their exact timeline offsets.
             let mut attached_clips: Vec<Vec<usize>> = vec![Vec::new(); spine_items.len()];
             let mut connected_indices: Vec<usize> = (0..project.clips.len())
-                .filter(|&i| Some(project.clips[i].track_id) != primary_track_id)
+                .filter(|&i| {
+                    Some(project.clips[i].track_id) != primary_track_id
+                        || overflow_primary_indices.contains(&i)
+                })
                 .collect();
+            let overflow_lane = cam_lane + 1;
             connected_indices.sort_by(|&a, &b| {
-                let la = track_lanes.get(&project.clips[a].track_id).copied().unwrap_or(0);
-                let lb = track_lanes.get(&project.clips[b].track_id).copied().unwrap_or(0);
+                let la = if overflow_primary_indices.contains(&a) {
+                    overflow_lane
+                } else {
+                    track_lanes.get(&project.clips[a].track_id).copied().unwrap_or(0)
+                };
+                let lb = if overflow_primary_indices.contains(&b) {
+                    overflow_lane
+                } else {
+                    track_lanes.get(&project.clips[b].track_id).copied().unwrap_or(0)
+                };
                 la.cmp(&lb).then_with(|| {
                     project.clips[a]
                         .timeline_offset_seconds
@@ -590,7 +661,11 @@ pub fn export_fcpxml(
                                 let mute_audio = track
                                     .map(|t| t.mute_scratch_audio_on_export)
                                     .unwrap_or(false);
-                                let lane = track_lanes.get(&c.track_id).copied().unwrap_or(1);
+                                let lane = if overflow_primary_indices.contains(&c_idx) {
+                                    overflow_lane
+                                } else {
+                                    track_lanes.get(&c.track_id).copied().unwrap_or(1)
+                                };
                                 let key = (c.media.path.clone(), c.content_hash.clone());
                                 let rid = asset_ids.get(&key).unwrap();
                                 let c_fps = c.media.frame_rate.unwrap_or(seq_fps);
@@ -658,7 +733,11 @@ pub fn export_fcpxml(
                                     let mute_audio = track
                                         .map(|t| t.mute_scratch_audio_on_export)
                                         .unwrap_or(false);
-                                    let lane = track_lanes.get(&c.track_id).copied().unwrap_or(1);
+                                    let lane = if overflow_primary_indices.contains(&c_idx) {
+                                        overflow_lane
+                                    } else {
+                                        track_lanes.get(&c.track_id).copied().unwrap_or(1)
+                                    };
                                     let key = (c.media.path.clone(), c.content_hash.clone());
                                     let rid = asset_ids.get(&key).unwrap();
                                     let c_fps = c.media.frame_rate.unwrap_or(seq_fps);
@@ -743,7 +822,11 @@ fn compute_clip_timing(
     seq_fps: FrameRate,
     apply_drift_correction: bool,
 ) -> (RationalTime, RationalTime, RationalTime, bool) {
-    let sample_rate_i64 = clip.media.sample_rate.max(48_000) as i64;
+    let sample_rate_i64 = if clip.media.sample_rate > 0 {
+        clip.media.sample_rate as i64
+    } else {
+        48_000
+    };
     let source_dur_sec = clip.active_duration_seconds();
     let drift_ppm = if apply_drift_correction {
         clip.drift_warning.map(|dw| dw.ppm)
@@ -849,7 +932,11 @@ fn write_asset_clip_with_children<F>(
 where
     F: FnOnce(&mut Writer<Cursor<Vec<u8>>>) -> Result<(), InterchangeError>,
 {
-    let sample_rate_i64 = clip.media.sample_rate.max(48_000) as i64;
+    let sample_rate_i64 = if clip.media.sample_rate > 0 {
+        clip.media.sample_rate as i64
+    } else {
+        48_000
+    };
     let clip_offset = if is_video {
         RationalTime::snap_to_frame(offset_sec, seq_fps)
     } else {
@@ -1018,17 +1105,28 @@ fn write_timeline_markers(
     Ok(())
 }
 
-/// Parse an FCPXML v1.8–v1.11 document (such as an export from DaVinci Resolve or our own exporter)
-/// back into a `Project` ready for syncing or inspection.
+/// Parse an FCPXML v1.8–v1.14 document (such as an export from DaVinci Resolve, Final Cut Pro,
+/// or our own exporter) back into a `Project` preserving resolution, timecode, DF/NDF,
+/// source trims, mixed FPS, sample rates, multichannel counts, and imported schema version.
 pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
+    #[derive(Debug, Clone)]
+    struct ParsedFormat {
+        fps: FrameRate,
+        width: Option<u32>,
+        height: Option<u32>,
+    }
+
     #[derive(Debug, Clone)]
     struct ParsedPlacement {
         asset_ref: String,
         name: String,
         lane: i32,
         seq_offset_sec: f64,
+        source_start_sec: Option<f64>,
         duration_sec: f64,
         muted_audio: bool,
+        has_conform_rate: bool,
+        has_time_map: bool,
     }
 
     #[derive(Debug, Clone)]
@@ -1049,13 +1147,18 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
-    let mut formats: HashMap<String, FrameRate> = HashMap::new();
+    let mut formats: HashMap<String, ParsedFormat> = HashMap::new();
     let mut assets: HashMap<String, ParsedAsset> = HashMap::new();
     let mut placements: Vec<ParsedPlacement> = Vec::new();
 
+    let mut fcpxml_version: Option<String> = None;
     let mut project_name = String::from("Imported Timeline");
     let mut timeline_fps = FrameRate::Fps23_976;
+    let mut seq_format_ref: Option<String> = None;
     let mut seq_tc_start_sec = 0.0f64;
+    let mut seq_has_tc_start = false;
+    let mut seq_drop_frame: Option<bool> = None;
+    let mut seq_audio_rate: Option<u32> = None;
 
     let mut current_asset_id: Option<String> = None;
     let mut in_spine = false;
@@ -1069,7 +1172,28 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
                 let attrs = collect_attrs(e)?;
                 match tag.as_str() {
-                    "format" => register_format(&attrs, &mut formats),
+                    "fcpxml" => {
+                        if let Some(v) = attrs.get("version") {
+                            fcpxml_version = Some(v.clone());
+                        }
+                    }
+                    "format" => {
+                        if let (Some(id), Some(fd)) = (attrs.get("id"), attrs.get("frameDuration")) {
+                            if let Some(rt) = parse_fcpxml_time(fd) {
+                                if let Some(fps) = FrameRate::from_rational(rt.den, rt.num) {
+                                    let width = attrs
+                                        .get("width")
+                                        .and_then(|s| s.parse::<u32>().ok())
+                                        .filter(|&w| w > 0);
+                                    let height = attrs
+                                        .get("height")
+                                        .and_then(|s| s.parse::<u32>().ok())
+                                        .filter(|&h| h > 0);
+                                    formats.insert(id.clone(), ParsedFormat { fps, width, height });
+                                }
+                            }
+                        }
+                    }
                     "asset" => {
                         if let Some(id) = attrs.get("id").cloned() {
                             assets.insert(id.clone(), parse_asset_attrs(&attrs));
@@ -1090,15 +1214,23 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                     }
                     "sequence" => {
                         if let Some(fmt_ref) = attrs.get("format") {
-                            if let Some(&fps) = formats.get(fmt_ref) {
-                                timeline_fps = fps;
+                            seq_format_ref = Some(fmt_ref.clone());
+                            if let Some(fmt) = formats.get(fmt_ref) {
+                                timeline_fps = fmt.fps;
                             }
                         }
-                        seq_tc_start_sec = attrs
-                            .get("tcStart")
-                            .and_then(|s| parse_fcpxml_time(s))
-                            .map(|r| r.to_seconds())
-                            .unwrap_or(0.0);
+                        if let Some(tc_s) = attrs.get("tcStart") {
+                            if let Some(rt) = parse_fcpxml_time(tc_s) {
+                                seq_tc_start_sec = rt.to_seconds();
+                                seq_has_tc_start = true;
+                            }
+                        }
+                        if let Some(tcf) = attrs.get("tcFormat") {
+                            seq_drop_frame = Some(tcf.eq_ignore_ascii_case("DF"));
+                        }
+                        if let Some(ar) = attrs.get("audioRate") {
+                            seq_audio_rate = parse_audio_rate(ar);
+                        }
                     }
                     "spine" => {
                         in_spine = true;
@@ -1149,11 +1281,11 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                             .and_then(|s| parse_fcpxml_time(s))
                             .map(|r| r.to_seconds())
                             .unwrap_or(parent.local_start_sec);
-                        let start = attrs
+                        let start_opt = attrs
                             .get("start")
                             .and_then(|s| parse_fcpxml_time(s))
-                            .map(|r| r.to_seconds())
-                            .unwrap_or(0.0);
+                            .map(|r| r.to_seconds());
+                        let start = start_opt.unwrap_or(0.0);
                         let seq_off = parent.seq_origin_sec + (off - parent.local_start_sec);
                         let dur = attrs
                             .get("duration")
@@ -1181,8 +1313,11 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                                     name,
                                     lane,
                                     seq_offset_sec: seq_off,
+                                    source_start_sec: start_opt,
                                     duration_sec: dur,
                                     muted_audio: muted,
+                                    has_conform_rate: false,
+                                    has_time_map: false,
                                 });
                                 current_placement_idx = Some(idx);
                             }
@@ -1210,6 +1345,16 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                             owner_asset_ref: next_owner_ref,
                         });
                     }
+                    "conform-rate" if in_spine => {
+                        if let Some(idx) = current_placement_idx {
+                            placements[idx].has_conform_rate = true;
+                        }
+                    }
+                    "timeMap" if in_spine => {
+                        if let Some(idx) = current_placement_idx {
+                            placements[idx].has_time_map = true;
+                        }
+                    }
                     "adjust-volume" if in_spine => {
                         if let (Some(idx), Some(amt)) = (current_placement_idx, attrs.get("amount"))
                         {
@@ -1225,7 +1370,23 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
                 let attrs = collect_attrs(e)?;
                 match tag.as_str() {
-                    "format" => register_format(&attrs, &mut formats),
+                    "format" => {
+                        if let (Some(id), Some(fd)) = (attrs.get("id"), attrs.get("frameDuration")) {
+                            if let Some(rt) = parse_fcpxml_time(fd) {
+                                if let Some(fps) = FrameRate::from_rational(rt.den, rt.num) {
+                                    let width = attrs
+                                        .get("width")
+                                        .and_then(|s| s.parse::<u32>().ok())
+                                        .filter(|&w| w > 0);
+                                    let height = attrs
+                                        .get("height")
+                                        .and_then(|s| s.parse::<u32>().ok())
+                                        .filter(|&h| h > 0);
+                                    formats.insert(id.clone(), ParsedFormat { fps, width, height });
+                                }
+                            }
+                        }
+                    }
                     "asset" => {
                         if let Some(id) = attrs.get("id").cloned() {
                             assets.insert(id, parse_asset_attrs(&attrs));
@@ -1251,6 +1412,10 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                             .and_then(|s| parse_fcpxml_time(s))
                             .map(|r| r.to_seconds())
                             .unwrap_or(parent.local_start_sec);
+                        let start_opt = attrs
+                            .get("start")
+                            .and_then(|s| parse_fcpxml_time(s))
+                            .map(|r| r.to_seconds());
                         let seq_off = parent.seq_origin_sec + (off - parent.local_start_sec);
                         let dur = attrs
                             .get("duration")
@@ -1278,10 +1443,18 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                                     name,
                                     lane,
                                     seq_offset_sec: seq_off,
+                                    source_start_sec: start_opt,
                                     duration_sec: dur,
                                     muted_audio: muted,
+                                    has_conform_rate: false,
+                                    has_time_map: false,
                                 });
                             }
+                        }
+                    }
+                    "conform-rate" if in_spine => {
+                        if let Some(idx) = current_placement_idx {
+                            placements[idx].has_conform_rate = true;
                         }
                     }
                     "adjust-volume" if in_spine => {
@@ -1332,6 +1505,20 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
     }
 
     let mut project = Project::new(project_name, timeline_fps);
+    if let Some(ref fmt_ref) = seq_format_ref {
+        if let Some(fmt) = formats.get(fmt_ref) {
+            project.timeline_metadata.width = fmt.width;
+            project.timeline_metadata.height = fmt.height;
+        }
+    }
+    if seq_has_tc_start {
+        project.timeline_metadata.start_timecode_seconds = Some(seq_tc_start_sec);
+    }
+    project.timeline_metadata.drop_frame = seq_drop_frame;
+    project.timeline_metadata.audio_sample_rate = seq_audio_rate;
+    project.timeline_metadata.imported_format = Some(ImportedTimelineFormat::Fcpxml);
+    project.timeline_metadata.imported_format_version = fcpxml_version;
+    project.timeline_metadata.metadata_source = Some("FCPXML sequence/format header".to_string());
 
     // Order lanes: positive/zero lanes ascending (V1, V2, ...), then negative lanes descending (-1, -2, ...)
     let mut lane_keys: Vec<i32> = by_lane.keys().copied().collect();
@@ -1381,35 +1568,76 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                     .to_hex()
                     .to_string()
             });
-            let duration = if pl.duration_sec > 0.0 {
-                pl.duration_sec
+            let full_duration = if asset.duration_sec > 0.0 {
+                asset.duration_sec.max(pl.duration_sec)
             } else {
-                asset.duration_sec
+                pl.duration_sec
             };
+            let asset_start_sec = asset.start_tc.map(|tc| tc.to_seconds()).unwrap_or(0.0);
+            let source_in_sec = pl
+                .source_start_sec
+                .map(|s| (s - asset_start_sec).max(0.0))
+                .unwrap_or(0.0);
+            let source_dur_sec = if pl.duration_sec > 0.0
+                && (source_in_sec > 1e-4
+                    || (full_duration > 0.0 && pl.duration_sec + 0.02 < full_duration))
+            {
+                Some(pl.duration_sec)
+            } else {
+                None
+            };
+
+            let (clip_fps, fps_prov) = if kind == TrackKind::Camera {
+                match asset.format_ref.as_deref().and_then(|f| formats.get(f)) {
+                    Some(fmt) => (Some(fmt.fps), MetadataProvenance::TimelineDeclared),
+                    None => (Some(timeline_fps), MetadataProvenance::Inferred),
+                }
+            } else {
+                (None, MetadataProvenance::Unknown)
+            };
+            let (fps_n, fps_d) = clip_fps
+                .map(|f| {
+                    let (n, d) = f.as_rational();
+                    (Some(n as u32), Some(d as u32))
+                })
+                .unwrap_or((None, None));
             let meta = MediaMetadata {
                 path,
                 file_size: 0,
                 sample_rate: asset.sample_rate,
                 channels: asset.channels,
-                duration_seconds: duration,
-                frame_rate: if kind == TrackKind::Camera {
-                    Some(
-                        asset
-                            .format_ref
-                            .as_deref()
-                            .and_then(|f| formats.get(f).copied())
-                            .unwrap_or(timeline_fps),
-                    )
-                } else {
-                    None
-                },
+                duration_seconds: full_duration,
+                frame_rate: clip_fps,
                 start_timecode: asset.start_tc,
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                source_fps_num: fps_n,
+                source_fps_den: fps_d,
+                source_fps_provenance: fps_prov,
+                start_timecode_drop_frame: seq_drop_frame,
+                is_interlaced: false,
+                audio_stream_count: None,
+                channel_layout: None,
             };
             let cid: ClipId = project.add_clip(track_id, pl.name.clone(), meta, content_hash);
-            project.clips[cid.0 as usize].timeline_offset_seconds = pl.seq_offset_sec;
+            let c = &mut project.clips[cid.0 as usize];
+            c.timeline_offset_seconds = pl.seq_offset_sec;
+            c.original_timeline_offset_seconds = Some(pl.seq_offset_sec);
+            c.source_in_seconds = source_in_sec;
+            c.source_duration_seconds = source_dur_sec;
+            if pl.has_time_map {
+                c.retiming_kind = RetimingKind::VariableSpeedRamp;
+                c.needs_review = true;
+                c.review_reason = Some("Clip contains FCPXML timeMap retiming".to_string());
+            } else if pl.has_conform_rate {
+                c.retiming_kind = RetimingKind::RateConformed;
+            } else if let Some(cf) = clip_fps {
+                if cf != timeline_fps {
+                    c.retiming_kind = RetimingKind::MixedRateNormalSpeed;
+                    c.playback_speed_percent = Some(100.0);
+                }
+            }
         }
     }
 
@@ -1422,10 +1650,7 @@ pub fn parse_fcpxml_time(raw: &str) -> Option<RationalTime> {
     if let Some((num_s, den_s)) = s.split_once('/') {
         let num = num_s.trim().parse::<i64>().ok()?;
         let den = den_s.trim().parse::<i64>().ok()?;
-        if den == 0 {
-            return None;
-        }
-        Some(RationalTime::new(num, den))
+        RationalTime::checked_new(num, den)
     } else if let Ok(int_sec) = s.parse::<i64>() {
         Some(RationalTime::new(int_sec, 1))
     } else if let Ok(f_sec) = s.parse::<f64>() {
@@ -1456,23 +1681,10 @@ fn collect_attrs(e: &BytesStart<'_>) -> Result<HashMap<String, String>, Intercha
     Ok(map)
 }
 
-fn register_format(attrs: &HashMap<String, String>, formats: &mut HashMap<String, FrameRate>) {
-    if let (Some(id), Some(fd)) = (attrs.get("id"), attrs.get("frameDuration")) {
-        if let Some(rt) = parse_fcpxml_time(fd) {
-            let secs = rt.to_seconds();
-            if secs > 0.0 {
-                if let Some(fps) = FrameRate::from_approx_fps(1.0 / secs) {
-                    formats.insert(id.clone(), fps);
-                }
-            }
-        }
-    }
-}
-
 fn parse_asset_attrs(attrs: &HashMap<String, String>) -> ParsedAsset {
     let name = attrs.get("name").cloned().unwrap_or_default();
     let uid = attrs.get("uid").cloned();
-    // FCPXML 1.8 put `src` directly on `<asset>`; 1.9/1.10 uses child `<media-rep src="..."/>`.
+    // FCPXML 1.8 put `src` directly on `<asset>`; 1.9+ uses child `<media-rep src="..."/>`.
     let path = attrs.get("src").map(|s| file_uri_to_path(s));
     let format_ref = attrs.get("format").cloned();
     let duration_sec = attrs
@@ -1526,6 +1738,19 @@ fn parse_audio_rate(raw: &str) -> Option<u32> {
     }
 }
 
+fn format_fcpxml_audio_rate(sample_rate: u32) -> String {
+    match sample_rate {
+        32_000 => "32k".to_string(),
+        44_100 => "44.1k".to_string(),
+        48_000 => "48k".to_string(),
+        88_200 => "88.2k".to_string(),
+        96_000 => "96k".to_string(),
+        176_400 => "176.4k".to_string(),
+        192_000 => "192k".to_string(),
+        sr => format!("{sr}"),
+    }
+}
+
 fn fcpxml_format_name(width: u32, height: u32, fps: FrameRate) -> String {
     let fps_tag = match fps {
         FrameRate::Fps23_976 => "2398",
@@ -1533,9 +1758,14 @@ fn fcpxml_format_name(width: u32, height: u32, fps: FrameRate) -> String {
         FrameRate::Fps25 => "25",
         FrameRate::Fps29_97 => "2997",
         FrameRate::Fps30 => "30",
+        FrameRate::Fps47_952 => "4795",
+        FrameRate::Fps48 => "48",
         FrameRate::Fps50 => "50",
         FrameRate::Fps59_94 => "5994",
         FrameRate::Fps60 => "60",
+        FrameRate::Fps100 => "100",
+        FrameRate::Fps119_88 => "11988",
+        FrameRate::Fps120 => "120",
     };
     if width == 3840 && height == 2160 {
         format!("FFVideoFormat3840x2160p{fps_tag}")
@@ -1582,6 +1812,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_card_a".into(),
         );
@@ -1599,6 +1830,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_card_b".into(),
         );
@@ -1616,6 +1848,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_zoom".into(),
         );
@@ -1748,6 +1981,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_a7s".into(),
         );
@@ -1765,6 +1999,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_fx3".into(),
         );
@@ -1782,6 +2017,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_bwf".into(),
         );

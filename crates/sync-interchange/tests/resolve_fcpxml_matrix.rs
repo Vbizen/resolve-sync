@@ -36,6 +36,7 @@ fn roundtrips_all_broadcast_frame_rates_and_drop_frame() {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "ha".into(),
         );
@@ -53,6 +54,7 @@ fn roundtrips_all_broadcast_frame_rates_and_drop_frame() {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hz".into(),
         );
@@ -115,6 +117,7 @@ fn preserves_xml_special_chars_and_four_identical_card_filenames() {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             format!("unique_hash_{idx}"),
         );
@@ -196,6 +199,7 @@ fn exports_native_multicam_clip_with_angles_gaps_and_master_audio_source() {
         creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
     };
 
     // Cam A has two stop-start takes with a 15s gap between them
@@ -256,6 +260,7 @@ fn exports_timemap_drift_conform_for_drifted_clip() {
             creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
         },
         "hm".into(),
     );
@@ -273,6 +278,7 @@ fn exports_timemap_drift_conform_for_drifted_clip() {
             creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
         },
         "hd".into(),
     );
@@ -383,3 +389,349 @@ fn parses_resolve_nested_clip_video_audio_without_merging_lanes_or_duplicating_s
     assert_eq!(reparsed.tracks.len(), 3);
     assert_eq!(reparsed.clips.len(), 3);
 }
+
+#[test]
+fn v091_preserves_resolutions_start_tc_and_drop_frame_across_formats() {
+    let cases = [
+        (3840u32, 2160u32, FrameRate::Fps29_97, true, 7200.0),
+        (4096, 2160, FrameRate::Fps24, false, 0.0),
+        (1080, 1920, FrameRate::Fps59_94, true, 3600.0),
+        (1440, 1440, FrameRate::Fps59_94, false, 1800.0),
+    ];
+
+    for (w, h, fps, df, start_tc) in cases {
+        let mut p = Project::new(&format!("Res {w}x{h}"), fps);
+        p.timeline_metadata.width = Some(w);
+        p.timeline_metadata.height = Some(h);
+        p.timeline_metadata.start_timecode_seconds = Some(start_tc);
+        p.timeline_metadata.drop_frame = Some(df);
+        p.timeline_metadata.audio_sample_rate = Some(44_100);
+        let t = p.add_track("Cam A", TrackKind::Camera);
+        p.add_clip(
+            t,
+            "A001.mov",
+            MediaMetadata {
+                path: PathBuf::from("/Volumes/Media/A001.mov"),
+                file_size: 4096,
+                sample_rate: 44_100,
+                channels: 2,
+                duration_seconds: 12.0,
+                frame_rate: Some(fps),
+                start_timecode: Some(sync_model::RationalTime::snap_to_frame(start_tc, fps)),
+                start_timecode_drop_frame: Some(df),
+                ..Default::default()
+            },
+            "h_res".into(),
+        );
+
+        let xmeml = sync_interchange::export_xmeml(
+            &p,
+            &sync_interchange::XmemlExportOptions::from_project(&p),
+        )
+        .unwrap();
+        let rx = sync_interchange::parse_xmeml(&xmeml).unwrap();
+        assert_eq!(rx.timeline_metadata.width, Some(w));
+        assert_eq!(rx.timeline_metadata.height, Some(h));
+        assert_eq!(rx.timeline_metadata.drop_frame, Some(df));
+        assert_eq!(rx.timeline_metadata.audio_sample_rate, Some(44_100));
+        assert_eq!(rx.timeline_fps, fps);
+        assert!(
+            (rx.timeline_metadata.start_timecode_seconds.unwrap() - start_tc).abs() < 0.05,
+            "xmeml start TC drift for {w}x{h}"
+        );
+
+        let fcpxml = sync_interchange::export_fcpxml(
+            &p,
+            &sync_interchange::FcpXmlExportOptions::from_project(&p),
+        )
+        .unwrap();
+        let rf = sync_interchange::parse_fcpxml(&fcpxml).unwrap();
+        assert_eq!(rf.timeline_metadata.width, Some(w));
+        assert_eq!(rf.timeline_metadata.height, Some(h));
+        assert_eq!(rf.timeline_metadata.drop_frame, Some(df));
+        assert_eq!(rf.timeline_metadata.audio_sample_rate, Some(44_100));
+        assert_eq!(rf.timeline_fps, fps);
+        assert!(
+            (rf.timeline_metadata.start_timecode_seconds.unwrap() - start_tc).abs() < 0.05,
+            "fcpxml start TC drift for {w}x{h}"
+        );
+
+        let otio = sync_interchange::export_otio(
+            &p,
+            &sync_interchange::OtioExportOptions::from_project(&p),
+        )
+        .unwrap();
+        let ro = sync_interchange::parse_otio(&otio).unwrap();
+        assert_eq!(ro.timeline_metadata.width, Some(w));
+        assert_eq!(ro.timeline_metadata.height, Some(h));
+        assert_eq!(ro.timeline_metadata.drop_frame, Some(df));
+        assert_eq!(ro.timeline_metadata.audio_sample_rate, Some(44_100));
+        assert_eq!(ro.timeline_fps, fps);
+        assert!(
+            (ro.timeline_metadata.start_timecode_seconds.unwrap() - start_tc).abs() < 0.05,
+            "otio start TC drift for {w}x{h}"
+        );
+    }
+}
+
+#[test]
+fn v091_preserves_trims_multiple_instances_44k_and_multichannel_audio() {
+    let mut p = Project::new("Multichannel & Trims", FrameRate::Fps24);
+    p.timeline_metadata.audio_sample_rate = Some(44_100);
+    let t_cam = p.add_track("Cam A", TrackKind::Camera);
+    let t_aud4 = p.add_track("Recorder 4ch", TrackKind::ExternalAudio);
+    let t_aud6 = p.add_track("Recorder 6ch", TrackKind::ExternalAudio);
+    let t_aud8 = p.add_track("Recorder 8ch", TrackKind::ExternalAudio);
+
+    let shared_path = PathBuf::from("/Volumes/Media/Shared.mov");
+    let c1 = p.add_clip(
+        t_cam,
+        "Shared_Part1",
+        MediaMetadata {
+            path: shared_path.clone(),
+            file_size: 1000,
+            sample_rate: 44_100,
+            channels: 2,
+            duration_seconds: 120.0,
+            frame_rate: Some(FrameRate::Fps24),
+            ..Default::default()
+        },
+        "shared".into(),
+    );
+    p.clips[c1.0 as usize].source_in_seconds = 10.0;
+    p.clips[c1.0 as usize].source_duration_seconds = Some(15.0);
+    p.clips[c1.0 as usize].timeline_offset_seconds = 0.0;
+
+    let c2 = p.add_clip(
+        t_cam,
+        "Shared_Part2",
+        MediaMetadata {
+            path: shared_path,
+            file_size: 1000,
+            sample_rate: 44_100,
+            channels: 2,
+            duration_seconds: 120.0,
+            frame_rate: Some(FrameRate::Fps24),
+            ..Default::default()
+        },
+        "shared".into(),
+    );
+    p.clips[c2.0 as usize].source_in_seconds = 45.0;
+    p.clips[c2.0 as usize].source_duration_seconds = Some(20.0);
+    p.clips[c2.0 as usize].timeline_offset_seconds = 20.0;
+
+    for (track, name, ch) in [(t_aud4, "ch4.wav", 4u16), (t_aud6, "ch6.wav", 6u16), (t_aud8, "ch8.wav", 8u16)] {
+        let cid = p.add_clip(
+            track,
+            name,
+            MediaMetadata {
+                path: PathBuf::from(format!("/Volumes/Audio/{name}")),
+                file_size: 2000,
+                sample_rate: 44_100,
+                channels: ch,
+                duration_seconds: 60.0,
+                frame_rate: None,
+                ..Default::default()
+            },
+            format!("h_{name}"),
+        );
+        p.clips[cid.0 as usize].timeline_offset_seconds = 0.0;
+    }
+
+    // XMEML round-trip
+    let xmeml = sync_interchange::export_xmeml(&p, &sync_interchange::XmemlExportOptions::from_project(&p)).unwrap();
+    let rx = sync_interchange::parse_xmeml(&xmeml).unwrap();
+    assert_eq!(rx.clips.len(), 5);
+    assert!((rx.clips[0].source_in_seconds - 10.0).abs() < 0.05);
+    assert!((rx.clips[0].active_duration_seconds() - 15.0).abs() < 0.05);
+    assert!((rx.clips[1].source_in_seconds - 45.0).abs() < 0.05);
+    assert!((rx.clips[1].active_duration_seconds() - 20.0).abs() < 0.05);
+    assert!((rx.clips[0].media.duration_seconds - 120.0).abs() < 0.1);
+    assert!(rx.clips.iter().all(|c| c.media.sample_rate == 44_100));
+    let mut rx_ch: Vec<u16> = rx.clips.iter().map(|c| c.media.channels).collect();
+    rx_ch.sort();
+    assert_eq!(rx_ch, vec![2, 2, 4, 6, 8]);
+
+    // OTIO round-trip
+    let otio = sync_interchange::export_otio(&p, &sync_interchange::OtioExportOptions::from_project(&p)).unwrap();
+    let ro = sync_interchange::parse_otio(&otio).unwrap();
+    assert_eq!(ro.clips.len(), 5);
+    assert!(ro.clips.iter().all(|c| c.media.sample_rate == 44_100));
+    let mut ro_ch: Vec<u16> = ro.clips.iter().map(|c| c.media.channels).collect();
+    ro_ch.sort();
+    assert_eq!(ro_ch, vec![2, 2, 4, 6, 8]);
+
+    // FCPXML round-trip
+    let fcpxml = sync_interchange::export_fcpxml(&p, &sync_interchange::FcpXmlExportOptions::from_project(&p)).unwrap();
+    let rf = sync_interchange::parse_fcpxml(&fcpxml).unwrap();
+    assert_eq!(rf.clips.len(), 5);
+    assert!(rf.clips.iter().all(|c| c.media.sample_rate == 44_100));
+}
+
+#[test]
+fn v091_overlapping_clips_keep_exact_positions_without_silent_shift() {
+    let mut p = Project::new("Overlap Guard", FrameRate::Fps24);
+    let t = p.add_track("Cam A", TrackKind::Camera);
+    let c0 = p.add_clip(
+        t,
+        "Clip1.mov",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/Clip1.mov"),
+            file_size: 100,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 10.0,
+            frame_rate: Some(FrameRate::Fps24),
+            ..Default::default()
+        },
+        "ov1".into(),
+    );
+    let c1 = p.add_clip(
+        t,
+        "Clip2.mov",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/Clip2.mov"),
+            file_size: 100,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 10.0,
+            frame_rate: Some(FrameRate::Fps24),
+            ..Default::default()
+        },
+        "ov2".into(),
+    );
+    p.clips[c0.0 as usize].timeline_offset_seconds = 0.0;
+    p.clips[c1.0 as usize].timeline_offset_seconds = 4.0; // overlaps Clip1 [0..10]
+
+    // OTIO must preserve 4.0s by placing Clip2 on an overflow track
+    let otio = sync_interchange::export_otio(&p, &sync_interchange::OtioExportOptions::from_project(&p)).unwrap();
+    let ro = sync_interchange::parse_otio(&otio).unwrap();
+    assert_eq!(ro.clips.len(), 2);
+    let mut offs: Vec<f64> = ro.clips.iter().map(|c| c.timeline_offset_seconds).collect();
+    offs.sort_by(|a, b| a.total_cmp(b));
+    assert!((offs[0] - 0.0).abs() < 1e-4);
+    assert!((offs[1] - 4.0).abs() < 1e-4, "expected 4.0s preserved, got {}", offs[1]);
+
+    // XMEML must preserve 4.0s without pushing to 10.0s
+    let xmeml = sync_interchange::export_xmeml(&p, &sync_interchange::XmemlExportOptions::from_project(&p)).unwrap();
+    let rx = sync_interchange::parse_xmeml(&xmeml).unwrap();
+    assert_eq!(rx.clips.len(), 2);
+    let mut xoffs: Vec<f64> = rx.clips.iter().map(|c| c.timeline_offset_seconds).collect();
+    xoffs.sort_by(|a, b| a.total_cmp(b));
+    assert!((xoffs[1] - 4.0).abs() < 0.05, "xmeml silently shifted overlap to {}", xoffs[1]);
+
+    // FCPXML must preserve 4.0s via overflow lane
+    let fcpxml = sync_interchange::export_fcpxml(&p, &sync_interchange::FcpXmlExportOptions::from_project(&p)).unwrap();
+    let rf = sync_interchange::parse_fcpxml(&fcpxml).unwrap();
+    assert_eq!(rf.clips.len(), 2);
+    let mut foffs: Vec<f64> = rf.clips.iter().map(|c| c.timeline_offset_seconds).collect();
+    foffs.sort_by(|a, b| a.total_cmp(b));
+    assert!((foffs[1] - 4.0).abs() < 0.05, "fcpxml silently shifted overlap to {}", foffs[1]);
+}
+
+#[test]
+fn v091_mixed_fps_matrix_preserves_independent_source_and_timeline_rates() {
+    let pairs = [
+        (FrameRate::Fps59_94, FrameRate::Fps23_976),
+        (FrameRate::Fps59_94, FrameRate::Fps24),
+        (FrameRate::Fps59_94, FrameRate::Fps29_97),
+        (FrameRate::Fps59_94, FrameRate::Fps30),
+        (FrameRate::Fps60, FrameRate::Fps23_976),
+        (FrameRate::Fps60, FrameRate::Fps24),
+        (FrameRate::Fps60, FrameRate::Fps29_97),
+        (FrameRate::Fps60, FrameRate::Fps30),
+        (FrameRate::Fps23_976, FrameRate::Fps24),
+        (FrameRate::Fps24, FrameRate::Fps23_976),
+        (FrameRate::Fps25, FrameRate::Fps24),
+        (FrameRate::Fps50, FrameRate::Fps25),
+        (FrameRate::Fps119_88, FrameRate::Fps23_976),
+        (FrameRate::Fps120, FrameRate::Fps24),
+    ];
+
+    for (src_fps, tl_fps) in pairs {
+        let mut p = Project::new("Mixed FPS", tl_fps);
+        let t = p.add_track("Cam A", TrackKind::Camera);
+        p.add_clip(
+            t,
+            "HFR.mov",
+            MediaMetadata {
+                path: PathBuf::from("/Volumes/Media/HFR.mov"),
+                file_size: 4096,
+                sample_rate: 48_000,
+                channels: 2,
+                duration_seconds: 10.0,
+                frame_rate: Some(src_fps),
+                ..Default::default()
+            },
+            "hfr".into(),
+        );
+        let xml = sync_interchange::export_xmeml(&p, &sync_interchange::XmemlExportOptions::from_project(&p)).unwrap();
+        let reparsed = sync_interchange::parse_xmeml(&xml).unwrap();
+        assert_eq!(reparsed.timeline_fps, tl_fps);
+        assert_eq!(
+            reparsed.clips[0].media.frame_rate,
+            Some(src_fps),
+            "source FPS lost for {src_fps:?} -> {tl_fps:?}"
+        );
+        assert_eq!(
+            reparsed.clips[0].retiming_kind,
+            sync_model::RetimingKind::MixedRateNormalSpeed,
+            "expected MixedRateNormalSpeed for {src_fps:?} -> {tl_fps:?}"
+        );
+    }
+}
+
+#[test]
+fn v091_fcpxml_versions_1_9_through_1_14_and_atomic_write_safety() {
+    use sync_interchange::fcpxml::FcpXmlVersion;
+    use sync_interchange::validate::{atomic_write_string, validate_exported_output, ExportFormatKind};
+
+    let versions = [
+        (FcpXmlVersion::V1_9, "1.9"),
+        (FcpXmlVersion::V1_10, "1.10"),
+        (FcpXmlVersion::V1_11, "1.11"),
+        (FcpXmlVersion::V1_12, "1.12"),
+        (FcpXmlVersion::V1_13, "1.13"),
+        (FcpXmlVersion::V1_14, "1.14"),
+    ];
+    let mut p = Project::new("Versions", FrameRate::Fps23_976);
+    let t = p.add_track("Cam A", TrackKind::Camera);
+    p.add_clip(
+        t,
+        "A.mov",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/A.mov"),
+            file_size: 100,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 10.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            ..Default::default()
+        },
+        "hv".into(),
+    );
+
+    for (ver, expected) in versions {
+        let mut opts = sync_interchange::FcpXmlExportOptions::from_project(&p);
+        opts.version = ver;
+        let xml = sync_interchange::export_fcpxml(&p, &opts).unwrap();
+        assert!(xml.contains(&format!("version=\"{expected}\"")));
+        let report = validate_exported_output(ExportFormatKind::Fcpxml, &xml, &p);
+        assert!(!report.has_errors(), "validation errors for FCPXML {expected}: {:?}", report.issues);
+        let parsed = sync_interchange::parse_fcpxml(&xml).unwrap();
+        assert_eq!(parsed.timeline_metadata.imported_format_version.as_deref(), Some(expected));
+    }
+
+    // Verify atomic_write_string replaces cleanly and leaves no .tmp residue
+    let tmp_dir = std::env::temp_dir().join(format!("resolvesync_atomic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let dest = tmp_dir.join("out.xml");
+    std::fs::write(&dest, "ORIGINAL_GOOD_CONTENT").unwrap();
+    atomic_write_string(&dest, "UPDATED_CONTENT").unwrap();
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "UPDATED_CONTENT");
+    let entries: Vec<_> = std::fs::read_dir(&tmp_dir).unwrap().collect();
+    assert_eq!(entries.len(), 1, "expected no stray temp files");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+

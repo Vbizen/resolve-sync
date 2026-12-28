@@ -28,7 +28,7 @@ public struct DiagnosticReport: Codable, Sendable {
 public enum DiagnosticExporter {
     @MainActor
     public static func buildReport(from vm: SyncWorkspaceViewModel) -> DiagnosticReport {
-        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.0"
+        let appVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.9.1"
         let osVer = ProcessInfo.processInfo.operatingSystemVersionString
         #if arch(arm64)
         let arch = "arm64"

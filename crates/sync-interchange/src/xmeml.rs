@@ -5,7 +5,10 @@ use quick_xml::{Reader, Writer};
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::PathBuf;
-use sync_model::{ClipId, FrameRate, MediaMetadata, Project, TrackKind, UnmatchedExportMode};
+use sync_model::{
+    ClipId, FrameRate, ImportedTimelineFormat, MediaMetadata, MetadataProvenance, Project,
+    RationalTime, RetimingKind, TrackKind, UnmatchedExportMode,
+};
 
 /// Options for exporting a DaVinci Resolve & Adobe Premiere Pro compatible Final Cut Pro 7 XML (`<xmeml version="5">`).
 #[derive(Debug, Clone)]
@@ -32,6 +35,21 @@ impl Default for XmemlExportOptions {
     }
 }
 
+impl XmemlExportOptions {
+    /// Populate defaults from the project's original imported `timeline_metadata` before falling back.
+    pub fn from_project(project: &Project) -> Self {
+        let tm = &project.timeline_metadata;
+        Self {
+            width: tm.width.filter(|&w| w > 0).unwrap_or(1920),
+            height: tm.height.filter(|&h| h > 0).unwrap_or(1080),
+            start_timecode_seconds: tm.start_timecode_seconds.unwrap_or(3600.0),
+            drop_frame: tm.drop_frame.unwrap_or(false) && project.timeline_fps.is_drop_frame_capable(),
+            include_markers: true,
+            unmatched_mode: UnmatchedExportMode::KeepOnTrack,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct XmemlFileDef {
     name: String,
@@ -41,6 +59,12 @@ struct XmemlFileDef {
     ntsc: Option<bool>,
     sample_rate: Option<u32>,
     channels: Option<u16>,
+    channel_layout: Option<String>,
+    tc_frame: Option<i64>,
+    tc_timebase: Option<u32>,
+    tc_ntsc: Option<bool>,
+    tc_drop_frame: Option<bool>,
+    is_interlaced: bool,
     has_video: bool,
 }
 
@@ -61,16 +85,27 @@ struct XmemlClipItem {
 }
 
 /// Parse a DaVinci Resolve / Premiere Pro Final Cut Pro 7 XML (`<xmeml version="4|5">`)
-/// timeline into a `Project`, preserving every camera layer (`V1`, `V2`, ...) and standalone
-/// external audio track (`A1`, `A2`, ...) while automatically deduplicating camera-linked
-/// scratch audio and stereo L/R track pairs.
+/// timeline into a `Project`, preserving original resolution, start timecode, DF/NDF,
+/// source In/Out trims, native source frame rate, sample rate, multichannel counts,
+/// camera layers (`V1`, `V2`, ...), and standalone external audio tracks (`A1`, `A2`, ...).
 pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
 
+    let mut xmeml_version: Option<String> = None;
     let mut seq_name = String::from("Imported Resolve Timeline");
     let mut seq_timebase: u32 = 24;
     let mut seq_ntsc: bool = true;
+    let mut seq_has_rate = false;
+    let mut seq_width: Option<u32> = None;
+    let mut seq_height: Option<u32> = None;
+    let mut seq_par: Option<String> = None;
+    let mut seq_interlaced: Option<bool> = None;
+    let mut seq_audio_sr: Option<u32> = None;
+    let mut seq_tc_frame: Option<i64> = None;
+    let mut seq_tc_timebase: Option<u32> = None;
+    let mut seq_tc_ntsc: Option<bool> = None;
+    let mut seq_tc_drop_frame: Option<bool> = None;
 
     let mut files: HashMap<String, XmemlFileDef> = HashMap::new();
     let mut video_tracks: Vec<Vec<XmemlClipItem>> = Vec::new();
@@ -79,6 +114,8 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
     // Traversal stack of XML tag names
     let mut path_stack: Vec<String> = Vec::new();
     let mut in_sequence = false;
+    let mut in_seq_timecode = false;
+    let mut in_file_timecode = false;
     let mut section: Option<&'static str> = None; // Some("video") | Some("audio") inside sequence/media
     let mut current_track_clips: Option<Vec<XmemlClipItem>> = None;
     let mut current_clip: Option<XmemlClipItem> = None;
@@ -92,15 +129,21 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                 let tag = String::from_utf8_lossy(e.name().as_ref()).into_owned();
                 let attrs = collect_attrs(e)?;
                 let parent = path_stack.last().map(|s| s.as_str()).unwrap_or("");
-                let grandparent = if path_stack.len() >= 2 {
-                    path_stack[path_stack.len() - 2].as_str()
-                } else {
-                    ""
-                };
 
                 match tag.as_str() {
+                    "xmeml" => {
+                        if let Some(v) = attrs.get("version") {
+                            xmeml_version = Some(v.clone());
+                        }
+                    }
                     "sequence" => {
                         in_sequence = true;
+                    }
+                    "timecode" if current_file_id.is_some() => {
+                        in_file_timecode = true;
+                    }
+                    "timecode" if in_sequence && current_clip.is_none() && parent == "sequence" => {
+                        in_seq_timecode = true;
                     }
                     "video" if in_sequence && parent == "media" && current_file_id.is_none() => {
                         section = Some("video");
@@ -136,9 +179,7 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                         files.entry(fid.clone()).or_default();
                         current_file_id = Some(fid);
                     }
-                    _ => {
-                        let _ = grandparent;
-                    }
+                    _ => {}
                 }
 
                 path_stack.push(tag);
@@ -186,37 +227,69 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
 
                 if let Some(ref fid) = current_file_id {
                     if let Some(fdef) = files.get_mut(fid) {
-                        match tag.as_str() {
-                            "name" if parent == "file" && !val.is_empty() => {
-                                fdef.name = val.clone();
-                            }
-                            "pathurl" if !val.is_empty() => {
-                                fdef.path = Some(file_uri_to_path(&val));
-                            }
-                            "duration" if parent == "file" => {
-                                if let Ok(d) = val.parse::<f64>() {
-                                    fdef.duration_frames = Some(d);
+                        if in_file_timecode {
+                            match tag.as_str() {
+                                "frame" if parent == "timecode" => {
+                                    if let Ok(fr) = val.parse::<i64>() {
+                                        fdef.tc_frame = Some(fr.max(0));
+                                    }
                                 }
-                            }
-                            "timebase" if parent == "rate" && grandparent == "file" => {
-                                if let Ok(tb) = val.parse::<u32>() {
-                                    fdef.timebase = Some(tb);
+                                "timebase" if parent == "rate" && grandparent == "timecode" => {
+                                    if let Ok(tb) = val.parse::<u32>() {
+                                        fdef.tc_timebase = Some(tb);
+                                    }
                                 }
-                            }
-                            "ntsc" if parent == "rate" && grandparent == "file" => {
-                                fdef.ntsc = Some(val.eq_ignore_ascii_case("true"));
-                            }
-                            "samplerate" => {
-                                if let Ok(sr) = val.parse::<u32>() {
-                                    fdef.sample_rate = Some(sr);
+                                "ntsc" if parent == "rate" && grandparent == "timecode" => {
+                                    fdef.tc_ntsc = Some(val.eq_ignore_ascii_case("true"));
                                 }
-                            }
-                            "channelcount" => {
-                                if let Ok(ch) = val.parse::<u16>() {
-                                    fdef.channels = Some(ch);
+                                "displayformat" if parent == "timecode" => {
+                                    fdef.tc_drop_frame = Some(val.eq_ignore_ascii_case("DF"));
                                 }
+                                _ => {}
                             }
-                            _ => {}
+                        } else {
+                            match tag.as_str() {
+                                "name" if parent == "file" && !val.is_empty() => {
+                                    fdef.name = val.clone();
+                                }
+                                "pathurl" if !val.is_empty() => {
+                                    fdef.path = Some(file_uri_to_path(&val));
+                                }
+                                "duration" if parent == "file" => {
+                                    if let Ok(d) = val.parse::<f64>() {
+                                        fdef.duration_frames = Some(d);
+                                    }
+                                }
+                                "timebase" if parent == "rate" && grandparent == "file" => {
+                                    if let Ok(tb) = val.parse::<u32>() {
+                                        fdef.timebase = Some(tb);
+                                    }
+                                }
+                                "ntsc" if parent == "rate" && grandparent == "file" => {
+                                    fdef.ntsc = Some(val.eq_ignore_ascii_case("true"));
+                                }
+                                "samplerate" => {
+                                    if let Ok(sr) = val.parse::<u32>() {
+                                        if sr > 0 {
+                                            fdef.sample_rate = Some(sr);
+                                        }
+                                    }
+                                }
+                                "channelcount" => {
+                                    if let Ok(ch) = val.parse::<u16>() {
+                                        if ch > 0 {
+                                            fdef.channels = Some(ch);
+                                        }
+                                    }
+                                }
+                                "layout" if parent == "audio" && !val.is_empty() => {
+                                    fdef.channel_layout = Some(val.to_ascii_lowercase());
+                                }
+                                "fielddominance" if !val.is_empty() => {
+                                    fdef.is_interlaced = !val.eq_ignore_ascii_case("none");
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 } else if let Some(ref mut clip) = current_clip {
@@ -265,6 +338,26 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                         }
                         _ => {}
                     }
+                } else if in_seq_timecode {
+                    match tag.as_str() {
+                        "frame" if parent == "timecode" => {
+                            if let Ok(fr) = val.parse::<i64>() {
+                                seq_tc_frame = Some(fr.max(0));
+                            }
+                        }
+                        "timebase" if parent == "rate" && grandparent == "timecode" => {
+                            if let Ok(tb) = val.parse::<u32>() {
+                                seq_tc_timebase = Some(tb);
+                            }
+                        }
+                        "ntsc" if parent == "rate" && grandparent == "timecode" => {
+                            seq_tc_ntsc = Some(val.eq_ignore_ascii_case("true"));
+                        }
+                        "displayformat" if parent == "timecode" => {
+                            seq_tc_drop_frame = Some(val.eq_ignore_ascii_case("DF"));
+                        }
+                        _ => {}
+                    }
                 } else if in_sequence {
                     match tag.as_str() {
                         "name" if parent == "sequence" && !val.is_empty() => {
@@ -273,10 +366,60 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                         "timebase" if parent == "rate" && grandparent == "sequence" => {
                             if let Ok(tb) = val.parse::<u32>() {
                                 seq_timebase = tb;
+                                seq_has_rate = true;
                             }
                         }
                         "ntsc" if parent == "rate" && grandparent == "sequence" => {
                             seq_ntsc = val.eq_ignore_ascii_case("true");
+                        }
+                        "width"
+                            if current_track_clips.is_none()
+                                && section == Some("video")
+                                && parent == "samplecharacteristics" =>
+                        {
+                            if let Ok(w) = val.parse::<u32>() {
+                                if w > 0 {
+                                    seq_width = Some(w);
+                                }
+                            }
+                        }
+                        "height"
+                            if current_track_clips.is_none()
+                                && section == Some("video")
+                                && parent == "samplecharacteristics" =>
+                        {
+                            if let Ok(h) = val.parse::<u32>() {
+                                if h > 0 {
+                                    seq_height = Some(h);
+                                }
+                            }
+                        }
+                        "pixelaspectratio"
+                            if current_track_clips.is_none()
+                                && section == Some("video")
+                                && parent == "samplecharacteristics"
+                                && !val.is_empty() =>
+                        {
+                            seq_par = Some(val.clone());
+                        }
+                        "fielddominance"
+                            if current_track_clips.is_none()
+                                && section == Some("video")
+                                && parent == "samplecharacteristics"
+                                && !val.is_empty() =>
+                        {
+                            seq_interlaced = Some(!val.eq_ignore_ascii_case("none"));
+                        }
+                        "samplerate"
+                            if current_track_clips.is_none()
+                                && section == Some("audio")
+                                && parent == "samplecharacteristics" =>
+                        {
+                            if let Ok(sr) = val.parse::<u32>() {
+                                if sr > 0 {
+                                    seq_audio_sr = Some(sr);
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -284,6 +427,12 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
 
                 // Close containers
                 match tag.as_str() {
+                    "timecode" if in_file_timecode => {
+                        in_file_timecode = false;
+                    }
+                    "timecode" if in_seq_timecode => {
+                        in_seq_timecode = false;
+                    }
                     "file" => {
                         current_file_id = None;
                     }
@@ -333,9 +482,33 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
         ));
     }
 
-    let timeline_fps = xmeml_rate_to_fps(seq_timebase, seq_ntsc);
+    let timeline_fps = if seq_has_rate {
+        xmeml_rate_to_fps(seq_timebase, seq_ntsc)
+    } else {
+        FrameRate::Fps23_976
+    };
     let seq_fps_f64 = timeline_fps.as_f64();
     let mut project = Project::new(seq_name, timeline_fps);
+
+    // Preserve original sequence timeline metadata
+    project.timeline_metadata.width = seq_width;
+    project.timeline_metadata.height = seq_height;
+    project.timeline_metadata.pixel_aspect_ratio = seq_par;
+    project.timeline_metadata.is_interlaced = seq_interlaced;
+    project.timeline_metadata.audio_sample_rate = seq_audio_sr;
+    project.timeline_metadata.drop_frame = seq_tc_drop_frame;
+    project.timeline_metadata.imported_format = Some(ImportedTimelineFormat::Xmeml);
+    project.timeline_metadata.imported_format_version = xmeml_version;
+    project.timeline_metadata.metadata_source = Some("XMEML sequence header".to_string());
+    if let Some(fr) = seq_tc_frame {
+        let tc_fps = match (seq_tc_timebase, seq_tc_ntsc) {
+            (Some(tb), Some(nt)) => xmeml_rate_to_fps(tb, nt),
+            (Some(tb), None) => xmeml_rate_to_fps(tb, seq_ntsc),
+            _ => timeline_fps,
+        };
+        project.timeline_metadata.start_timecode_seconds =
+            Some(RationalTime::from_frame_index(fr, tc_fps).to_seconds());
+    }
 
     // Track linked audio clip IDs and (file_id, start_round, end_round) already covered by video tracks
     let mut linked_to_video_ids: HashSet<String> = HashSet::new();
@@ -360,18 +533,61 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
             let end_f = item.end_frames.unwrap_or(start_f);
             video_clip_keys.insert((fid.clone(), start_f.round() as i64, end_f.round() as i64));
 
-            let item_fps = xmeml_rate_to_fps(
-                item.timebase.unwrap_or(seq_timebase),
-                item.ntsc.unwrap_or(seq_ntsc),
-            )
-            .as_f64();
-            let offset_sec = start_f / seq_fps_f64;
-            let dur_frames = if end_f > start_f {
-                end_f - start_f
+            // Preserve source/file frame rate independently from timeline FPS!
+            let (source_fps, fps_prov) = if let Some(tb) = fdef.timebase {
+                let nt = fdef.ntsc.unwrap_or(false);
+                (xmeml_rate_to_fps(tb, nt), MetadataProvenance::TimelineDeclared)
+            } else if let Some(tb) = item.timebase {
+                let nt = item.ntsc.unwrap_or(false);
+                (xmeml_rate_to_fps(tb, nt), MetadataProvenance::TimelineDeclared)
             } else {
-                fdef.duration_frames.unwrap_or(0.0)
+                (timeline_fps, MetadataProvenance::Inferred)
             };
-            let dur_sec = (dur_frames / item_fps).max(0.0);
+            let item_fps = item
+                .timebase
+                .map(|tb| xmeml_rate_to_fps(tb, item.ntsc.unwrap_or(false)))
+                .unwrap_or(timeline_fps);
+            let item_fps_f64 = item_fps.as_f64();
+            let offset_sec = RationalTime::from_frame_index(start_f.round() as i64, timeline_fps).to_seconds();
+
+            let active_dur_frames = if end_f > start_f {
+                Some(end_f - start_f)
+            } else if let (Some(in_f), Some(out_f)) = (item.in_frames, item.out_frames) {
+                if out_f > in_f {
+                    Some(out_f - in_f)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let active_dur_sec = active_dur_frames.map(|d| (d / item_fps_f64).max(0.0));
+            let full_dur_sec = fdef
+                .duration_frames
+                .filter(|&d| d > 0.0)
+                .map(|d| d / source_fps.as_f64())
+                .or(active_dur_sec)
+                .unwrap_or(0.0)
+                .max(active_dur_sec.unwrap_or(0.0));
+
+            // Preserve source In / Out trims separately from full source duration
+            let source_in_sec = item
+                .in_frames
+                .filter(|&v| v.is_finite() && v > 0.0)
+                .map(|v| v / item_fps_f64)
+                .unwrap_or(0.0);
+            let source_dur_sec = active_dur_sec.filter(|&ad| {
+                source_in_sec > 1e-4 || (full_dur_sec > 0.0 && ad + 0.02 < full_dur_sec)
+            });
+
+            let start_tc = fdef.tc_frame.map(|fr| {
+                let tc_fps = match (fdef.tc_timebase, fdef.tc_ntsc) {
+                    (Some(tb), Some(nt)) => xmeml_rate_to_fps(tb, nt),
+                    (Some(tb), None) => xmeml_rate_to_fps(tb, source_fps.is_ntsc()),
+                    _ => source_fps,
+                };
+                RationalTime::from_frame_index(fr, tc_fps)
+            });
 
             let path = fdef
                 .path
@@ -390,20 +606,37 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
                 .to_hex()
                 .to_string();
 
+            let (fps_n, fps_d) = source_fps.as_rational();
             let meta = MediaMetadata {
                 path,
                 file_size: 0,
-                sample_rate: fdef.sample_rate.unwrap_or(48_000),
+                sample_rate: fdef.sample_rate.or(seq_audio_sr).unwrap_or(48_000),
                 channels: fdef.channels.unwrap_or(2),
-                duration_seconds: dur_sec,
-                frame_rate: Some(timeline_fps),
-                start_timecode: None,
+                duration_seconds: full_dur_sec,
+                frame_rate: Some(source_fps),
+                start_timecode: start_tc,
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                source_fps_num: Some(fps_n as u32),
+                source_fps_den: Some(fps_d as u32),
+                source_fps_provenance: fps_prov,
+                start_timecode_drop_frame: fdef.tc_drop_frame,
+                is_interlaced: fdef.is_interlaced,
+                audio_stream_count: None,
+                channel_layout: fdef.channel_layout.clone(),
             };
             let cid: ClipId = project.add_clip(tid, clip_name, meta, content_hash);
-            project.clips[cid.0 as usize].timeline_offset_seconds = offset_sec;
+            let c = &mut project.clips[cid.0 as usize];
+            c.timeline_offset_seconds = offset_sec;
+            c.original_timeline_offset_seconds = Some(offset_sec);
+            c.source_in_seconds = source_in_sec;
+            c.source_duration_seconds = source_dur_sec;
+            c.original_clip_id = if item.id.is_empty() { None } else { Some(item.id.clone()) };
+            if source_fps != timeline_fps {
+                c.retiming_kind = RetimingKind::MixedRateNormalSpeed;
+                c.playback_speed_percent = Some(100.0);
+            }
         }
     }
 
@@ -452,18 +685,55 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
             };
             let start_f = item.start_frames.unwrap_or(0.0).max(0.0);
             let end_f = item.end_frames.unwrap_or(start_f);
-            let item_fps = xmeml_rate_to_fps(
-                item.timebase.unwrap_or(seq_timebase),
-                item.ntsc.unwrap_or(seq_ntsc),
-            )
-            .as_f64();
-            let offset_sec = start_f / seq_fps_f64;
-            let dur_frames = if end_f > start_f {
-                end_f - start_f
+            let item_fps = item
+                .timebase
+                .map(|tb| xmeml_rate_to_fps(tb, item.ntsc.unwrap_or(false)))
+                .unwrap_or(timeline_fps);
+            let item_fps_f64 = item_fps.as_f64();
+            let offset_sec = RationalTime::from_frame_index(start_f.round() as i64, timeline_fps).to_seconds();
+
+            let active_dur_frames = if end_f > start_f {
+                Some(end_f - start_f)
+            } else if let (Some(in_f), Some(out_f)) = (item.in_frames, item.out_frames) {
+                if out_f > in_f {
+                    Some(out_f - in_f)
+                } else {
+                    None
+                }
             } else {
-                fdef.duration_frames.unwrap_or(0.0)
+                None
             };
-            let dur_sec = (dur_frames / item_fps).max(0.0);
+            let active_dur_sec = active_dur_frames.map(|d| (d / item_fps_f64).max(0.0));
+            let file_fps_f64 = fdef
+                .timebase
+                .map(|tb| xmeml_rate_to_fps(tb, fdef.ntsc.unwrap_or(false)).as_f64())
+                .unwrap_or(seq_fps_f64);
+            let full_dur_sec = fdef
+                .duration_frames
+                .filter(|&d| d > 0.0)
+                .map(|d| d / file_fps_f64)
+                .or(active_dur_sec)
+                .unwrap_or(0.0)
+                .max(active_dur_sec.unwrap_or(0.0));
+
+            let source_in_sec = item
+                .in_frames
+                .filter(|&v| v.is_finite() && v > 0.0)
+                .map(|v| v / item_fps_f64)
+                .unwrap_or(0.0);
+            let source_dur_sec = active_dur_sec.filter(|&ad| {
+                source_in_sec > 1e-4 || (full_dur_sec > 0.0 && ad + 0.02 < full_dur_sec)
+            });
+
+            let sr = fdef.sample_rate.or(seq_audio_sr).unwrap_or(48_000);
+            let start_tc = fdef.tc_frame.map(|fr| {
+                let tc_fps = match (fdef.tc_timebase, fdef.tc_ntsc) {
+                    (Some(tb), Some(nt)) => xmeml_rate_to_fps(tb, nt),
+                    (Some(tb), None) => xmeml_rate_to_fps(tb, seq_ntsc),
+                    _ => timeline_fps,
+                };
+                RationalTime::from_frame_index(fr, tc_fps)
+            });
 
             let path = fdef
                 .path
@@ -485,17 +755,29 @@ pub fn parse_xmeml(xml: &str) -> Result<Project, InterchangeError> {
             let meta = MediaMetadata {
                 path,
                 file_size: 0,
-                sample_rate: fdef.sample_rate.unwrap_or(48_000),
+                sample_rate: sr,
                 channels: fdef.channels.unwrap_or(2),
-                duration_seconds: dur_sec,
+                duration_seconds: full_dur_sec,
                 frame_rate: None,
-                start_timecode: None,
+                start_timecode: start_tc,
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                source_fps_num: None,
+                source_fps_den: None,
+                source_fps_provenance: MetadataProvenance::Unknown,
+                start_timecode_drop_frame: fdef.tc_drop_frame,
+                is_interlaced: false,
+                audio_stream_count: None,
+                channel_layout: fdef.channel_layout.clone(),
             };
             let cid: ClipId = project.add_clip(tid, clip_name, meta, content_hash);
-            project.clips[cid.0 as usize].timeline_offset_seconds = offset_sec;
+            let c = &mut project.clips[cid.0 as usize];
+            c.timeline_offset_seconds = offset_sec;
+            c.original_timeline_offset_seconds = Some(offset_sec);
+            c.source_in_seconds = source_in_sec;
+            c.source_duration_seconds = source_dur_sec;
+            c.original_clip_id = if item.id.is_empty() { None } else { Some(item.id.clone()) };
         }
     }
 
@@ -520,16 +802,33 @@ pub fn export_xmeml(
     root.push_attribute(("version", "5"));
     writer.write_event(Event::Start(root))?;
 
-    let (timebase, is_ntsc) = fps_to_xmeml_rate(project.timeline_fps);
-    let fps_f64 = project.timeline_fps.as_f64();
+    let tl_fps = project.timeline_fps;
+    let (timebase, is_ntsc) = fps_to_xmeml_rate(tl_fps);
+    let effective_df = opts.drop_frame && tl_fps.is_drop_frame_capable();
     let total_sec = project
         .clips
         .iter()
         .map(|c| c.timeline_end_seconds())
         .fold(0.0f64, f64::max)
         .max(1.0);
-    let total_frames = (total_sec * fps_f64).ceil() as i64;
-    let tc_start_frames = (opts.start_timecode_seconds * fps_f64).round() as i64;
+    let total_frames = RationalTime::snap_to_frame(total_sec, tl_fps)
+        .to_frame_index_nearest(tl_fps)
+        .max(1);
+    let tc_start_frames =
+        RationalTime::snap_to_frame(opts.start_timecode_seconds, tl_fps).to_frame_index_nearest(tl_fps);
+
+    let seq_audio_sr = project
+        .timeline_metadata
+        .audio_sample_rate
+        .filter(|&sr| sr > 0)
+        .or_else(|| {
+            project
+                .clips
+                .iter()
+                .map(|c| c.media.sample_rate)
+                .find(|&sr| sr > 0)
+        })
+        .unwrap_or(48_000);
 
     let mut seq = BytesStart::new("sequence");
     seq.push_attribute(("id", "sequence-1"));
@@ -545,7 +844,7 @@ pub fn export_xmeml(
     write_text_el(
         &mut writer,
         "displayformat",
-        if opts.drop_frame { "DF" } else { "NDF" },
+        if effective_df { "DF" } else { "NDF" },
     )?;
     writer.write_event(Event::End(BytesEnd::new("timecode")))?;
 
@@ -564,21 +863,43 @@ pub fn export_xmeml(
 
     writer.write_event(Event::Start(BytesStart::new("media")))?;
 
-    // <video> tracks (one track per Camera)
-    let camera_tracks: Vec<&sync_model::Track> = project
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Camera)
-        .collect();
-    let audio_tracks: Vec<&sync_model::Track> = project
+    // Partition camera and external audio tracks into non-overlapping lanes so synchronized
+    // overlapping clips are NEVER silently moved or stacked illegally on a single XMEML track.
+    let mut cam_lanes: Vec<(&sync_model::Track, Vec<usize>)> = Vec::new();
+    for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Camera) {
+        let mut indices: Vec<usize> = project
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.track_id == track.id)
+            .map(|(i, _)| i)
+            .collect();
+        for lane in partition_non_overlapping_indices(project, &mut indices, tl_fps) {
+            cam_lanes.push((track, lane));
+        }
+    }
+
+    let mut ext_audio_lanes: Vec<(&sync_model::Track, Vec<usize>)> = Vec::new();
+    for track in project
         .tracks
         .iter()
         .filter(|t| t.kind == TrackKind::ExternalAudio)
-        .collect();
+    {
+        let mut indices: Vec<usize> = project
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.track_id == track.id)
+            .map(|(i, _)| i)
+            .collect();
+        for lane in partition_non_overlapping_indices(project, &mut indices, tl_fps) {
+            ext_audio_lanes.push((track, lane));
+        }
+    }
 
     let mut clipitem_counter = 1usize;
-    // Map clip_idx -> (video_clipitem_id, linked_audio_clipitem_id)
-    let mut linked_pairs: HashMap<usize, (String, String)> = HashMap::new();
+    // Map clip_idx -> (video_clipitem_id, linked_audio_clipitem_id, track_index_1based, clip_index_1based)
+    let mut linked_pairs: HashMap<usize, (String, String, usize, usize)> = HashMap::new();
 
     writer.write_event(Event::Start(BytesStart::new("video")))?;
     writer.write_event(Event::Start(BytesStart::new("format")))?;
@@ -586,35 +907,35 @@ pub fn export_xmeml(
     write_rate(&mut writer, timebase, is_ntsc)?;
     write_text_el(&mut writer, "width", &opts.width.to_string())?;
     write_text_el(&mut writer, "height", &opts.height.to_string())?;
+    if let Some(ref par) = project.timeline_metadata.pixel_aspect_ratio {
+        if !par.is_empty() {
+            write_text_el(&mut writer, "pixelaspectratio", par)?;
+        }
+    }
+    if let Some(interlaced) = project.timeline_metadata.is_interlaced {
+        write_text_el(
+            &mut writer,
+            "fielddominance",
+            if interlaced { "upper" } else { "none" },
+        )?;
+    }
     writer.write_event(Event::End(BytesEnd::new("samplecharacteristics")))?;
     writer.write_event(Event::End(BytesEnd::new("format")))?;
 
-    for (track_idx, track) in camera_tracks.iter().enumerate() {
+    for (lane_idx, (_track, clip_indices)) in cam_lanes.iter().enumerate() {
         writer.write_event(Event::Start(BytesStart::new("track")))?;
-        let mut clips: Vec<(usize, &sync_model::Clip)> = project
-            .clips
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.track_id == track.id)
-            .collect();
-        clips.sort_by(|a, b| {
-            a.1.timeline_offset_seconds
-                .total_cmp(&b.1.timeline_offset_seconds)
-        });
-
-        for (clip_idx, clip) in clips {
+        for (pos_idx, &clip_idx) in clip_indices.iter().enumerate() {
+            let clip = &project.clips[clip_idx];
             let v_id = format!("clipitem-{clipitem_counter}");
             clipitem_counter += 1;
             let a_id = format!("clipitem-{clipitem_counter}");
             clipitem_counter += 1;
-            linked_pairs.insert(clip_idx, (v_id.clone(), a_id.clone()));
+            let trk_1 = lane_idx + 1;
+            let clip_1 = pos_idx + 1;
+            linked_pairs.insert(clip_idx, (v_id.clone(), a_id.clone(), trk_1, clip_1));
 
-            let start_f = (clip.timeline_offset_seconds * fps_f64).round() as i64;
-            let dur_f = (clip.active_duration_seconds() * fps_f64).round().max(1.0) as i64;
-            let full_dur_f = (clip.media.duration_seconds * fps_f64).round().max(dur_f as f64) as i64;
-            let in_f = (clip.source_in_seconds.max(0.0) * fps_f64).round() as i64;
-            let out_f = in_f + dur_f;
-            let end_f = start_f + dur_f;
+            let (start_f, end_f, dur_f, in_f, out_f, full_dur_f) =
+                compute_xmeml_boundaries(clip, tl_fps);
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
 
@@ -630,6 +951,7 @@ pub fn export_xmeml(
             write_text_el(&mut writer, "in", &in_f.to_string())?;
             write_text_el(&mut writer, "out", &out_f.to_string())?;
 
+            let _ = dur_f;
             write_xmeml_file_ref(
                 &mut writer,
                 fid,
@@ -637,12 +959,12 @@ pub fn export_xmeml(
                 true,
                 timebase,
                 is_ntsc,
-                full_dur_f,
+                seq_audio_sr,
                 &mut defined_files,
             )?;
 
-            write_link(&mut writer, &v_id, "video", track_idx + 1, 1)?;
-            write_link(&mut writer, &a_id, "audio", track_idx + 1, 1)?;
+            write_link(&mut writer, &v_id, "video", trk_1, clip_1)?;
+            write_link(&mut writer, &a_id, "audio", trk_1, clip_1)?;
 
             writer.write_event(Event::End(BytesEnd::new("clipitem")))?;
         }
@@ -653,13 +975,13 @@ pub fn export_xmeml(
     }
     writer.write_event(Event::End(BytesEnd::new("video")))?;
 
-    // <audio> tracks: Stereo-safe bus header + camera scratch audio + ExternalAudio masters.
+    // <audio> tracks: sequence bus preserves actual sample rate + camera scratch audio + ExternalAudio masters.
     writer.write_event(Event::Start(BytesStart::new("audio")))?;
     write_text_el(&mut writer, "numOutputChannels", "2")?;
     writer.write_event(Event::Start(BytesStart::new("format")))?;
     writer.write_event(Event::Start(BytesStart::new("samplecharacteristics")))?;
     write_text_el(&mut writer, "depth", "24")?;
-    write_text_el(&mut writer, "samplerate", "48000")?;
+    write_text_el(&mut writer, "samplerate", &seq_audio_sr.to_string())?;
     writer.write_event(Event::End(BytesEnd::new("samplecharacteristics")))?;
     writer.write_event(Event::End(BytesEnd::new("format")))?;
     writer.write_event(Event::Start(BytesStart::new("outputs")))?;
@@ -676,43 +998,27 @@ pub fn export_xmeml(
     writer.write_event(Event::End(BytesEnd::new("group")))?;
     writer.write_event(Event::End(BytesEnd::new("outputs")))?;
 
-    for (track_idx, track) in camera_tracks.iter().enumerate() {
-        let mut clips: Vec<(usize, &sync_model::Clip)> = project
-            .clips
+    for (track, clip_indices) in &cam_lanes {
+        let max_ch = clip_indices
             .iter()
-            .enumerate()
-            .filter(|(_, c)| c.track_id == track.id)
-            .collect();
-        clips.sort_by(|a, b| {
-            a.1.timeline_offset_seconds
-                .total_cmp(&b.1.timeline_offset_seconds)
-        });
-        let track_is_stereo = clips.iter().any(|(_, c)| c.media.channels >= 2);
+            .map(|&idx| project.clips[idx].media.channels)
+            .max()
+            .unwrap_or(2);
         let mut tr = BytesStart::new("track");
-        tr.push_attribute((
-            "premiereTrackType",
-            if track_is_stereo { "Stereo" } else { "Mono" },
-        ));
+        tr.push_attribute(("premiereTrackType", xmeml_track_type(max_ch)));
         writer.write_event(Event::Start(tr))?;
 
-        for (clip_idx, clip) in clips {
-            let (v_id, a_id) = &linked_pairs[&clip_idx];
-            let start_f = (clip.timeline_offset_seconds * fps_f64).round() as i64;
-            let dur_f = (clip.active_duration_seconds() * fps_f64).round().max(1.0) as i64;
-            let full_dur_f = (clip.media.duration_seconds * fps_f64).round().max(dur_f as f64) as i64;
-            let in_f = (clip.source_in_seconds.max(0.0) * fps_f64).round() as i64;
-            let out_f = in_f + dur_f;
-            let end_f = start_f + dur_f;
+        for &clip_idx in clip_indices {
+            let clip = &project.clips[clip_idx];
+            let (v_id, a_id, trk_1, clip_1) = &linked_pairs[&clip_idx];
+            let (start_f, end_f, _dur_f, in_f, out_f, full_dur_f) =
+                compute_xmeml_boundaries(clip, tl_fps);
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
-            let is_stereo = clip.media.channels >= 2;
 
             let mut ci = BytesStart::new("clipitem");
             ci.push_attribute(("id", a_id.as_str()));
-            ci.push_attribute((
-                "premiereChannelType",
-                if is_stereo { "stereo" } else { "mono" },
-            ));
+            ci.push_attribute(("premiereChannelType", xmeml_channel_type(clip.media.channels)));
             writer.write_event(Event::Start(ci))?;
             write_text_el(&mut writer, "name", &clip.name)?;
             write_text_el(
@@ -737,12 +1043,12 @@ pub fn export_xmeml(
                 true,
                 timebase,
                 is_ntsc,
-                full_dur_f,
+                seq_audio_sr,
                 &mut defined_files,
             )?;
             write_sourcetrack(&mut writer, "audio", 1)?;
-            write_link(&mut writer, v_id, "video", track_idx + 1, 1)?;
-            write_link(&mut writer, a_id, "audio", track_idx + 1, 1)?;
+            write_link(&mut writer, v_id, "video", *trk_1, *clip_1)?;
+            write_link(&mut writer, a_id, "audio", *trk_1, *clip_1)?;
             writer.write_event(Event::End(BytesEnd::new("clipitem")))?;
         }
 
@@ -760,43 +1066,28 @@ pub fn export_xmeml(
         writer.write_event(Event::End(BytesEnd::new("track")))?;
     }
 
-    for track in &audio_tracks {
-        let mut clips: Vec<&sync_model::Clip> = project
-            .clips
+    for (_track, clip_indices) in &ext_audio_lanes {
+        let max_ch = clip_indices
             .iter()
-            .filter(|c| c.track_id == track.id)
-            .collect();
-        clips.sort_by(|a, b| {
-            a.timeline_offset_seconds
-                .total_cmp(&b.timeline_offset_seconds)
-        });
-        let track_is_stereo = clips.iter().any(|c| c.media.channels >= 2);
+            .map(|&idx| project.clips[idx].media.channels)
+            .max()
+            .unwrap_or(2);
         let mut tr = BytesStart::new("track");
-        tr.push_attribute((
-            "premiereTrackType",
-            if track_is_stereo { "Stereo" } else { "Mono" },
-        ));
+        tr.push_attribute(("premiereTrackType", xmeml_track_type(max_ch)));
         writer.write_event(Event::Start(tr))?;
 
-        for clip in clips {
+        for &clip_idx in clip_indices {
+            let clip = &project.clips[clip_idx];
             let a_id = format!("clipitem-{clipitem_counter}");
             clipitem_counter += 1;
-            let start_f = (clip.timeline_offset_seconds * fps_f64).round() as i64;
-            let dur_f = (clip.active_duration_seconds() * fps_f64).round().max(1.0) as i64;
-            let full_dur_f = (clip.media.duration_seconds * fps_f64).round().max(dur_f as f64) as i64;
-            let in_f = (clip.source_in_seconds.max(0.0) * fps_f64).round() as i64;
-            let out_f = in_f + dur_f;
-            let end_f = start_f + dur_f;
+            let (start_f, end_f, _dur_f, in_f, out_f, full_dur_f) =
+                compute_xmeml_boundaries(clip, tl_fps);
             let key = (clip.media.path.clone(), clip.content_hash.clone());
             let fid = &file_ids[&key];
-            let is_stereo = clip.media.channels >= 2;
 
             let mut ci = BytesStart::new("clipitem");
             ci.push_attribute(("id", a_id.as_str()));
-            ci.push_attribute((
-                "premiereChannelType",
-                if is_stereo { "stereo" } else { "mono" },
-            ));
+            ci.push_attribute(("premiereChannelType", xmeml_channel_type(clip.media.channels)));
             writer.write_event(Event::Start(ci))?;
             write_text_el(&mut writer, "name", &clip.name)?;
             write_text_el(&mut writer, "enabled", "TRUE")?;
@@ -813,7 +1104,7 @@ pub fn export_xmeml(
                 false,
                 timebase,
                 is_ntsc,
-                full_dur_f,
+                seq_audio_sr,
                 &mut defined_files,
             )?;
             write_sourcetrack(&mut writer, "audio", 1)?;
@@ -830,12 +1121,14 @@ pub fn export_xmeml(
 
     if opts.include_markers {
         for island in &project.islands {
-            let frame = (island.start_seconds * fps_f64).round() as i64;
+            let frame =
+                RationalTime::snap_to_frame(island.start_seconds, tl_fps).to_frame_index_nearest(tl_fps);
             write_marker(&mut writer, &island.name, "Sync Group", frame)?;
         }
         for clip in &project.clips {
             if let Some(dw) = clip.drift_warning {
-                let frame = (clip.timeline_offset_seconds * fps_f64).round() as i64;
+                let frame = RationalTime::snap_to_frame(clip.timeline_offset_seconds, tl_fps)
+                    .to_frame_index_nearest(tl_fps);
                 let comment = format!(
                     "DRIFT: {} ({:+.1} ppm / ~{:.2}f)",
                     clip.name, dw.ppm, dw.estimated_slip_frames
@@ -850,6 +1143,83 @@ pub fn export_xmeml(
 
     let bytes = writer.into_inner().into_inner();
     Ok(String::from_utf8(bytes)?)
+}
+
+fn compute_xmeml_boundaries(clip: &sync_model::Clip, tl_fps: FrameRate) -> (i64, i64, i64, i64, i64, i64) {
+    let start_f = RationalTime::snap_to_frame(clip.timeline_offset_seconds.max(0.0), tl_fps)
+        .to_frame_index_nearest(tl_fps);
+    let end_f = RationalTime::snap_to_frame(clip.timeline_end_seconds().max(0.0), tl_fps)
+        .to_frame_index_nearest(tl_fps)
+        .max(start_f + 1);
+    let dur_f = end_f - start_f;
+    let in_f = RationalTime::snap_to_frame(clip.source_in_seconds.max(0.0), tl_fps)
+        .to_frame_index_nearest(tl_fps);
+    let out_f = in_f + dur_f;
+    let full_dur_f = RationalTime::snap_to_frame(clip.media.duration_seconds.max(0.0), tl_fps)
+        .to_frame_index_nearest(tl_fps)
+        .max(out_f);
+    (start_f, end_f, dur_f, in_f, out_f, full_dur_f)
+}
+
+fn partition_non_overlapping_indices(
+    project: &Project,
+    indices: &mut [usize],
+    tl_fps: FrameRate,
+) -> Vec<Vec<usize>> {
+    if indices.is_empty() {
+        return vec![Vec::new()];
+    }
+    indices.sort_by(|&a, &b| {
+        project.clips[a]
+            .timeline_offset_seconds
+            .total_cmp(&project.clips[b].timeline_offset_seconds)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut lanes: Vec<(i64 /*last_end_f*/, Vec<usize>)> = Vec::new();
+    for &idx in indices.iter() {
+        let clip = &project.clips[idx];
+        let (start_f, end_f, _, _, _, _) = compute_xmeml_boundaries(clip, tl_fps);
+        if let Some(lane) = lanes.iter_mut().find(|(last_end, _)| start_f >= *last_end) {
+            lane.0 = end_f;
+            lane.1.push(idx);
+        } else {
+            lanes.push((end_f, vec![idx]));
+        }
+    }
+    lanes.into_iter().map(|(_, v)| v).collect()
+}
+
+fn xmeml_track_type(channels: u16) -> &'static str {
+    match channels {
+        0 | 1 => "Mono",
+        2 => "Stereo",
+        _ => "Multichannel",
+    }
+}
+
+fn xmeml_channel_type(channels: u16) -> &'static str {
+    match channels {
+        0 | 1 => "mono",
+        2 => "stereo",
+        _ => "multichannel",
+    }
+}
+
+fn xmeml_audio_layout(channels: u16, explicit: Option<&str>) -> &'static str {
+    if let Some(ex) = explicit {
+        if ex == "mono" || ex == "stereo" || ex == "discrete" {
+            return match ex {
+                "mono" => "mono",
+                "stereo" => "stereo",
+                _ => "discrete",
+            };
+        }
+    }
+    match channels {
+        0 | 1 => "mono",
+        2 => "stereo",
+        _ => "discrete",
+    }
 }
 
 fn write_text_el(
@@ -881,9 +1251,9 @@ fn write_xmeml_file_ref(
     fid: &str,
     clip: &sync_model::Clip,
     has_video: bool,
-    timebase: u32,
-    is_ntsc: bool,
-    dur_frames: i64,
+    seq_timebase: u32,
+    seq_is_ntsc: bool,
+    seq_audio_sr: u32,
     defined_files: &mut HashSet<String>,
 ) -> Result<(), InterchangeError> {
     let mut f = BytesStart::new("file");
@@ -893,46 +1263,59 @@ fn write_xmeml_file_ref(
         return Ok(());
     }
     defined_files.insert(fid.to_string());
+
+    let file_fps = clip
+        .media
+        .frame_rate
+        .unwrap_or_else(|| xmeml_rate_to_fps(seq_timebase, seq_is_ntsc));
+    let (file_tb, file_ntsc) = fps_to_xmeml_rate(file_fps);
+    let file_dur_frames = RationalTime::snap_to_frame(clip.media.duration_seconds.max(0.0), file_fps)
+        .to_frame_index_nearest(file_fps)
+        .max(1);
+
     writer.write_event(Event::Start(f))?;
     write_text_el(writer, "name", &clip.name)?;
     let uri = path_to_file_uri(&clip.media.path);
     write_text_el(writer, "pathurl", &uri)?;
-    write_rate(writer, timebase, is_ntsc)?;
-    write_text_el(writer, "duration", &dur_frames.to_string())?;
+    write_rate(writer, file_tb, file_ntsc)?;
+    write_text_el(writer, "duration", &file_dur_frames.to_string())?;
     if let Some(tc) = clip.media.start_timecode {
-        let clip_fps = clip
-            .media
-            .frame_rate
-            .unwrap_or_else(|| xmeml_rate_to_fps(timebase, is_ntsc));
-        let (tc_tb, tc_ntsc) = fps_to_xmeml_rate(clip_fps);
-        let tc_frames = (tc.to_seconds() * clip_fps.as_f64()).round().max(0.0) as i64;
+        let tc_frames = tc.to_frame_index_nearest(file_fps).max(0);
+        let tc_df = clip.media.start_timecode_drop_frame.unwrap_or(false)
+            && file_fps.is_drop_frame_capable();
         writer.write_event(Event::Start(BytesStart::new("timecode")))?;
-        write_rate(writer, tc_tb, tc_ntsc)?;
+        write_rate(writer, file_tb, file_ntsc)?;
         write_text_el(writer, "frame", &tc_frames.to_string())?;
-        write_text_el(writer, "displayformat", "NDF")?;
+        write_text_el(writer, "displayformat", if tc_df { "DF" } else { "NDF" })?;
         writer.write_event(Event::End(BytesEnd::new("timecode")))?;
     }
 
     writer.write_event(Event::Start(BytesStart::new("media")))?;
     if has_video {
         writer.write_event(Event::Start(BytesStart::new("video")))?;
-        write_text_el(writer, "duration", &dur_frames.to_string())?;
+        write_text_el(writer, "duration", &file_dur_frames.to_string())?;
+        if clip.media.is_interlaced {
+            writer.write_event(Event::Start(BytesStart::new("samplecharacteristics")))?;
+            write_text_el(writer, "fielddominance", "upper")?;
+            writer.write_event(Event::End(BytesEnd::new("samplecharacteristics")))?;
+        }
         writer.write_event(Event::End(BytesEnd::new("video")))?;
     }
+    let ch_count = clip.media.channels.max(1);
+    let sr = if clip.media.sample_rate > 0 {
+        clip.media.sample_rate
+    } else {
+        seq_audio_sr
+    };
     writer.write_event(Event::Start(BytesStart::new("audio")))?;
     writer.write_event(Event::Start(BytesStart::new("samplecharacteristics")))?;
-    write_text_el(
-        writer,
-        "samplerate",
-        &clip.media.sample_rate.max(48_000).to_string(),
-    )?;
+    write_text_el(writer, "samplerate", &sr.to_string())?;
     writer.write_event(Event::End(BytesEnd::new("samplecharacteristics")))?;
-    let ch_count = clip.media.channels.max(1);
     write_text_el(writer, "channelcount", &ch_count.to_string())?;
     write_text_el(
         writer,
         "layout",
-        if ch_count >= 2 { "stereo" } else { "mono" },
+        xmeml_audio_layout(ch_count, clip.media.channel_layout.as_deref()),
     )?;
     writer.write_event(Event::End(BytesEnd::new("audio")))?;
     writer.write_event(Event::End(BytesEnd::new("media")))?;
@@ -985,16 +1368,7 @@ fn write_marker(
 }
 
 fn fps_to_xmeml_rate(fps: FrameRate) -> (u32, bool) {
-    match fps {
-        FrameRate::Fps23_976 => (24, true),
-        FrameRate::Fps24 => (24, false),
-        FrameRate::Fps25 => (25, false),
-        FrameRate::Fps29_97 => (30, true),
-        FrameRate::Fps30 => (30, false),
-        FrameRate::Fps50 => (50, false),
-        FrameRate::Fps59_94 => (60, true),
-        FrameRate::Fps60 => (60, false),
-    }
+    (fps.nominal_int(), fps.is_ntsc())
 }
 
 fn xmeml_rate_to_fps(timebase: u32, ntsc: bool) -> FrameRate {
@@ -1004,9 +1378,14 @@ fn xmeml_rate_to_fps(timebase: u32, ntsc: bool) -> FrameRate {
         (25, _) => FrameRate::Fps25,
         (30, true) => FrameRate::Fps29_97,
         (30, false) => FrameRate::Fps30,
+        (48, true) => FrameRate::Fps47_952,
+        (48, false) => FrameRate::Fps48,
         (50, _) => FrameRate::Fps50,
         (60, true) => FrameRate::Fps59_94,
         (60, false) => FrameRate::Fps60,
+        (100, _) => FrameRate::Fps100,
+        (120, true) => FrameRate::Fps119_88,
+        (120, false) => FrameRate::Fps120,
         _ => FrameRate::from_approx_fps(timebase as f64).unwrap_or(FrameRate::Fps23_976),
     }
 }

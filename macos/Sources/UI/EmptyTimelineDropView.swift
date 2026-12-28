@@ -14,23 +14,23 @@ struct EmptyTimelineDropView: View {
                     .foregroundStyle(DesignTokens.Colors.syncAccent)
                     .accessibilityHidden(true)
 
-                Text("Drop a Timeline to Synchronize")
+                Text("Drop a timeline to begin")
                     .font(DesignTokens.Typography.title)
 
-                Text("Export your stacked camera & recorder timeline from DaVinci Resolve, Premiere Pro, Final Cut Pro, or Avid — drop it here, click Synchronize, and export back cleanly.")
+                Text("XML, FCPXML, OTIO or AAF")
                     .font(DesignTokens.Typography.control)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 460)
 
                 HStack(spacing: DesignTokens.Space.sm) {
-                    formatBadge(".otio")
+                    formatBadge(".xml")
                     formatBadge(".fcpxml / .fcpxmld")
-                    formatBadge(".xml (FCP7)")
+                    formatBadge(".otio")
                     formatBadge(".aaf")
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Supported formats: OpenTimelineIO, FCPXML, FCP7 XML, and Linked-Media AAF")
+                .accessibilityLabel("Supported formats: XML, FCPXML, OpenTimelineIO, and Linked-Media AAF")
 
                 HStack(spacing: DesignTokens.Space.sm) {
                     Button {

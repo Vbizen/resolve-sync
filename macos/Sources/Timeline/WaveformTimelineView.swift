@@ -643,10 +643,32 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         timelineFps: .fps23976,
         tracks: [],
         clips: [],
-        islands: []
+        islands: [],
+        width: nil,
+        height: nil,
+        startTimecodeSeconds: nil,
+        dropFrame: nil,
+        audioSampleRate: nil,
+        pixelAspectRatio: nil,
+        importedFormat: nil,
+        importedFormatVersion: nil
     )
     var derived: WorkspaceDerivedStats = WorkspaceDerivedStats.compute(
-        snapshot: FfiProjectSnapshot(name: "", timelineFps: .fps23976, tracks: [], clips: [], islands: []),
+        snapshot: FfiProjectSnapshot(
+            name: "",
+            timelineFps: .fps23976,
+            tracks: [],
+            clips: [],
+            islands: [],
+            width: nil,
+            height: nil,
+            startTimecodeSeconds: nil,
+            dropFrame: nil,
+            audioSampleRate: nil,
+            pixelAspectRatio: nil,
+            importedFormat: nil,
+            importedFormatVersion: nil
+        ),
         offlineClipIds: [],
         totalMediaBytes: 0,
         videoTrackHeight: TrackHeightPreset.medium.videoHeight,

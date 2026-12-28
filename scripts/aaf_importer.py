@@ -189,6 +189,7 @@ def import_aaf_to_plan(aaf_path: Path) -> Dict[str, Any]:
 
         timeline_name = str(getattr(comp, "name", None) or aaf_path.stem)
         seq_edit_rate = {"numerator": 24000, "denominator": 1001}
+        has_seq_rate = False
         start_tc_frames = 0
         drop_frame = False
         tracks_out: List[Dict[str, Any]] = []
@@ -198,6 +199,7 @@ def import_aaf_to_plan(aaf_path: Path) -> Dict[str, Any]:
             seg = getattr(slot, "segment", None)
             if seg is not None and seg.__class__.__name__ == "Timecode":
                 seq_edit_rate = _fraction_to_edit_rate(getattr(slot, "edit_rate", None))
+                has_seq_rate = True
                 start_tc_frames = int(getattr(seg, "start", 0) or 0)
                 drop_frame = bool(getattr(seg, "drop", False))
                 break
@@ -219,8 +221,9 @@ def import_aaf_to_plan(aaf_path: Path) -> Dict[str, Any]:
                 continue
 
             slot_rate = _fraction_to_edit_rate(getattr(slot, "edit_rate", None))
-            if is_video and seq_edit_rate == {"numerator": 24000, "denominator": 1001}:
+            if is_video and not has_seq_rate:
                 seq_edit_rate = slot_rate
+                has_seq_rate = True
 
             components = _flatten_components(seg)
             segments_out: List[Dict[str, Any]] = []

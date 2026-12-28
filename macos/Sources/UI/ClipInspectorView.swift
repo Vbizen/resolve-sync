@@ -6,6 +6,9 @@ import SwiftUI
 /// color-coded Sync Group pill, semantic sync status card, and technical metadata.
 struct ClipInspectorView: View {
     let vm: SyncWorkspaceViewModel
+    @State private var showTiming = true
+    @State private var showAudio = true
+    @State private var showDiagnostics = false
 
     var body: some View {
         Group {
@@ -69,9 +72,15 @@ struct ClipInspectorView: View {
                                 .foregroundStyle(DesignTokens.Colors.errorRed)
                         }
 
+                        if clip.needsReview, let reason = clip.reviewReason, !reason.isEmpty {
+                            Label("Needs review: \(reason)", systemImage: "exclamationmark.circle.fill")
+                                .font(DesignTokens.Typography.caption.weight(.medium))
+                                .foregroundStyle(DesignTokens.Colors.warningOrange)
+                        }
+
                         Divider()
 
-                        // Structured Technical Metadata
+                        // 1. Synchronization & Group Summary (visible by default)
                         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                             if let islId = clip.islandId {
                                 let grpTint = DesignTokens.Colors.islandSwiftUIColor(islandId: islId)
@@ -91,10 +100,11 @@ struct ClipInspectorView: View {
                             }
 
                             metadataRow(
-                                "Offset",
+                                "Timeline Pos",
                                 FrameRateFormatting.formatTimecode(
                                     seconds: clip.timelineOffsetSeconds,
-                                    fps: vm.snapshot.timelineFps
+                                    fps: vm.snapshot.timelineFps,
+                                    dropFrame: vm.snapshot.dropFrame ?? false
                                 )
                             )
                             metadataRow(
@@ -102,41 +112,81 @@ struct ClipInspectorView: View {
                                 FrameRateFormatting.formatShortDuration(clip.activeDurationSeconds)
                             )
                             if clip.sourceInSeconds > 0.001 {
-                                metadataRow("Source Trim In", String(format: "%.2fs", clip.sourceInSeconds))
-                            }
-                            metadataRow("Compound Clips", "0 Compound Clips")
-                            if let fps = clip.media.frameRate {
-                                metadataRow("Clip FPS", "\(FrameRateFormatting.label(for: fps)) fps")
-                            }
-                            if let tc = clip.media.startTimecodeSeconds {
-                                metadataRow(
-                                    "Source Start TC",
-                                    FrameRateFormatting.formatTimecode(
-                                        seconds: tc,
-                                        fps: clip.media.frameRate ?? vm.snapshot.timelineFps
-                                    )
-                                )
-                            }
-                            if let ltc = clip.media.audioLtcSeconds {
-                                metadataRow(
-                                    "Audio LTC",
-                                    FrameRateFormatting.formatTimecode(
-                                        seconds: ltc,
-                                        fps: vm.snapshot.timelineFps
-                                    )
-                                )
-                            }
-                            metadataRow("Audio", "\(clip.media.sampleRate) Hz • \(clip.media.channels) ch")
-                            if let dw = clip.driftWarning {
-                                metadataRow(
-                                    "Clock Drift",
-                                    String(format: "%+.1f ppm (~%.2f fr)", dw.ppm, dw.estimatedSlipFrames)
-                                )
+                                metadataRow("Source Trim In", String(format: "%.3fs", clip.sourceInSeconds))
                             }
                         }
 
                         Divider()
 
+                        // 2. Timing & Frame Rates
+                        DisclosureGroup("Timing & Frame Rates", isExpanded: $showTiming) {
+                            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                                if let srcFps = clip.media.frameRate {
+                                    metadataRow("Source FPS", "\(FrameRateFormatting.label(for: srcFps)) fps")
+                                }
+                                metadataRow("Timeline FPS", "\(FrameRateFormatting.label(for: vm.snapshot.timelineFps)) fps")
+                                if let speed = clip.playbackSpeedPercent {
+                                    metadataRow("Playback Speed", String(format: "%.2f%%", speed))
+                                }
+                                if clip.retimingKind != .normal {
+                                    metadataRow("Timing Mode", retimingLabel(clip.retimingKind))
+                                }
+                                if let tc = clip.media.startTimecodeSeconds {
+                                    metadataRow(
+                                        "Source Start TC",
+                                        FrameRateFormatting.formatTimecode(
+                                            seconds: tc,
+                                            fps: clip.media.frameRate ?? vm.snapshot.timelineFps,
+                                            dropFrame: false
+                                        )
+                                    )
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.semibold))
+
+                        // 3. Audio Channels
+                        DisclosureGroup("Audio Channels", isExpanded: $showAudio) {
+                            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                                metadataRow("Sample Rate", "\(clip.media.sampleRate) Hz")
+                                metadataRow("Channels", "\(clip.media.channels) ch")
+                                if let ltc = clip.media.audioLtcSeconds {
+                                    metadataRow(
+                                        "Audio LTC",
+                                        FrameRateFormatting.formatTimecode(
+                                            seconds: ltc,
+                                            fps: vm.snapshot.timelineFps,
+                                            dropFrame: vm.snapshot.dropFrame ?? false
+                                        )
+                                    )
+                                }
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.semibold))
+
+                        // 4. Diagnostics (collapsed by default)
+                        DisclosureGroup("Diagnostics", isExpanded: $showDiagnostics) {
+                            VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                                if let dw = clip.driftWarning {
+                                    metadataRow(
+                                        "Clock Drift",
+                                        String(format: "%+.1f ppm (~%.2f fr)", dw.ppm, dw.estimatedSlipFrames)
+                                    )
+                                }
+                                if let origOff = clip.originalTimelineOffsetSeconds {
+                                    metadataRow("Imported Pos", String(format: "%.3fs", origOff))
+                                }
+                                metadataRow("Compound Clips", "0")
+                            }
+                            .padding(.top, 4)
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.semibold))
+
+                        Divider()
+
+                        // 5. Original Media Location
                         Text(clip.media.path)
                             .font(DesignTokens.Typography.monoCode)
                             .foregroundStyle(.secondary)
@@ -201,6 +251,22 @@ struct ClipInspectorView: View {
             green: min(1.0, rgb.g * 0.55 + 0.45),
             blue: min(1.0, rgb.b * 0.55 + 0.45)
         )
+    }
+
+    private func retimingLabel(_ kind: FfiRetimingKind) -> String {
+        switch kind {
+        case .normal: return "Normal"
+        case .mixedRateNormalSpeed: return "Mixed FPS (100%)"
+        case .rateConformed: return "Rate Conformed"
+        case .interpreted: return "Interpreted"
+        case .constantSpeed: return "Constant Speed"
+        case .variableSpeedRamp: return "Speed Ramp"
+        case .reverse: return "Reverse"
+        case .freezeFrame: return "Freeze Frame"
+        case .variableFrameRate: return "Variable FPS"
+        case .highSpeedNoAudio: return "High Speed (No Audio)"
+        case .unknown: return "Unknown"
+        }
     }
 }
 

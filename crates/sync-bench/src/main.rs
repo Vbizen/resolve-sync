@@ -241,6 +241,7 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
             creation_timestamp_unix: Some(island.wall_time_unix),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
         };
         let cid_a = project.add_clip(
             rec_a,
@@ -281,6 +282,7 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
             creation_timestamp_unix: Some(island.wall_time_unix + rec_b_start as i64),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
         };
         let cid_b = project.add_clip(
             rec_b,
@@ -331,6 +333,7 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
                     creation_timestamp_unix: Some(island.wall_time_unix + start as i64 + clock_bias),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
                 };
                 let cid = project.add_clip(
                     cam_tracks[cam_idx],
@@ -367,6 +370,7 @@ fn run_scenario(title: &str, spec: ScenarioSpec) {
             creation_timestamp_unix: Some(1_750_060_000 + u as i64 * 30),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
         };
         let cid = project.add_clip(
             cam_tracks[cam_idx],
@@ -533,6 +537,7 @@ fn run_lock_and_cache_scenario() {
             creation_timestamp_unix: Some(1_750_000_000 + start as i64),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
         };
         project.add_clip(
             track,

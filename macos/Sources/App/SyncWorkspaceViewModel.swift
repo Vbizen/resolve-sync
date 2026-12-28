@@ -68,6 +68,9 @@ public struct WorkspaceDerivedStats: Sendable {
     public let unmatchedClips: [FfiClip]
     public let driftedClips: [FfiClip]
     public let vfrClips: [FfiClip]
+    public let mixedFpsClips: [FfiClip]
+    public let retimedClips: [FfiClip]
+    public let reviewClips: [FfiClip]
     public let lowConfidenceClips: [FfiClip]
     public let issueClips: [FfiClip]
     public let issueCount: Int
@@ -98,6 +101,9 @@ public struct WorkspaceDerivedStats: Sendable {
         var unmatched: [FfiClip] = []
         var drifted: [FfiClip] = []
         var vfr: [FfiClip] = []
+        var mixedFps: [FfiClip] = []
+        var retimed: [FfiClip] = []
+        var review: [FfiClip] = []
         var lowConf: [FfiClip] = []
         var issues: [FfiClip] = []
 
@@ -115,6 +121,16 @@ public struct WorkspaceDerivedStats: Sendable {
             }
             if clip.media.isVfr {
                 vfr.append(clip)
+                isIssue = true
+            }
+            if let srcFps = clip.media.frameRate, srcFps != snapshot.timelineFps {
+                mixedFps.append(clip)
+            }
+            if clip.retimingKind != .normal && clip.retimingKind != .mixedRateNormalSpeed {
+                retimed.append(clip)
+            }
+            if clip.needsReview {
+                review.append(clip)
                 isIssue = true
             }
 
@@ -165,6 +181,9 @@ public struct WorkspaceDerivedStats: Sendable {
             unmatchedClips: unmatched,
             driftedClips: drifted,
             vfrClips: vfr,
+            mixedFpsClips: mixedFps,
+            retimedClips: retimed,
+            reviewClips: review,
             lowConfidenceClips: lowConf,
             issueClips: issues,
             issueCount: issues.count,
@@ -825,8 +844,8 @@ public final class SyncWorkspaceViewModel {
         let activeSession = session
         let ver = exportConfig.fcpxmlVersion
         let cleanup = exportConfig.cleanupOptions
-        let fps = snapshot.timelineFps
-        let timelineName = "\(snapshot.name) (Synced)"
+        let currentSnap = snapshot
+        let timelineName = "\(currentSnap.name) (Synced)"
 
         Task {
             defer {
@@ -845,7 +864,7 @@ public final class SyncWorkspaceViewModel {
                                 session: activeSession,
                                 to: tmp,
                                 version: ver,
-                                fps: fps,
+                                snapshot: currentSnap,
                                 cleanup: cleanup
                             )
                             continuation.resume()
@@ -866,101 +885,154 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
+    public func validateExportPreflight(format: ExportFormat) -> FfiExportValidationReport {
+        let key: String
+        switch format {
+        case .xmeml: key = "xmeml"
+        case .fcpxml: key = "fcpxml"
+        case .otio: key = "otio"
+        case .aaf: key = "aaf"
+        case .auto, .allCompatible: key = "otio"
+        }
+        return session.validateExportPreflight(format: key)
+    }
+
     /// Exports directly to `exportConfig.outputURL` off `@MainActor` so long WAV-baking
-    /// or AAF conversions never freeze the UI.
-    public func performConfiguredExportAsync() async throws -> URL {
-        let dest = exportConfig.outputURL(fallbackTimelineName: snapshot.name)
-        let format = exportConfig.format
+    /// or AAF conversions never freeze the UI. Returns all successfully written URLs.
+    public func performConfiguredExportAsync() async throws -> [URL] {
+        let selectedFormat = exportConfig.format
+        let targets: [ExportFormat] = selectedFormat == .allCompatible
+            ? [.xmeml, .fcpxml, .otio, .aaf]
+            : [exportConfig.resolvedSingleFormat]
         let ver = exportConfig.fcpxmlVersion
         let cleanup = exportConfig.cleanupOptions
-        let fps = snapshot.timelineFps
+        let currentSnap = snapshot
         let activeSession = session
         let aafSvc = aafService
+        let destPairs: [(ExportFormat, URL)] = targets.map { fmt in
+            (fmt, exportConfig.outputURL(fallbackTimelineName: currentSnap.name, overrideFormat: fmt))
+        }
 
         progress.isExporting = true
         defer { progress.isExporting = false }
 
-        let bannerMsg: String = try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
-                    try FileManager.default.createDirectory(
-                        at: dest.deletingLastPathComponent(),
-                        withIntermediateDirectories: true
-                    )
-                    let msg: String
-                    switch format {
-                    case .otio:
-                        try activeSession.exportOtioToFile(
-                            outPath: dest.path,
-                            startTimecodeSeconds: 3600.0,
-                            includeMarkers: true,
-                            cleanup: cleanup
-                        )
-                        msg = "Exported \(dest.lastPathComponent) (OpenTimelineIO)"
-                    case .fcpxml:
-                        try Self.writeFcpxml(
-                            session: activeSession,
-                            to: dest,
-                            version: ver,
-                            fps: fps,
-                            cleanup: cleanup
-                        )
-                        msg = "Exported \(dest.lastPathComponent) (FCPXML v\(ExportConfiguration.fcpxmlVersionLabel(ver)))"
-                    case .xmeml:
-                        try activeSession.exportXmemlToFile(
-                            outPath: dest.path,
-                            width: 1920,
-                            height: 1080,
-                            dropFrame: FrameRateFormatting.isDropFrameCapable(fps),
-                            cleanup: cleanup
-                        )
-                        msg = "Exported \(dest.lastPathComponent) (FCP7 XML Stereo-Fixed)"
-                    case .aaf:
-                        if activeSession.hasAmwaAafSdk() {
-                            try activeSession.exportLinkedAafToFile(
-                                outPath: dest.path,
-                                includeVideo: true,
-                                cleanup: cleanup
+        let (exportedURLs, succeededFormats, bannerMsg, firstError): ([URL], [ExportFormat], String, Error?) =
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var okURLs: [URL] = []
+                    var okFormats: [ExportFormat] = []
+                    var failures: [String] = []
+                    var firstErr: Error? = nil
+
+                    let width = currentSnap.width ?? 1920
+                    let height = currentSnap.height ?? 1080
+                    let startTc = currentSnap.startTimecodeSeconds ?? 3600.0
+                    let dropFrame = currentSnap.dropFrame ?? false
+
+                    for (fmt, dest) in destPairs {
+                        do {
+                            try FileManager.default.createDirectory(
+                                at: dest.deletingLastPathComponent(),
+                                withIntermediateDirectories: true
                             )
-                            msg = "Exported \(dest.lastPathComponent) (Linked-Media AAF)"
-                        } else {
-                            let tmpPlan = FileManager.default.temporaryDirectory
-                                .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
-                            defer { try? FileManager.default.removeItem(at: tmpPlan) }
-                            try activeSession.exportAafPlanToFile(
-                                outPath: tmpPlan.path,
-                                includeVideo: true,
-                                cleanup: cleanup
-                            )
-                            let summary = try aafSvc.exportLinkedAaf(fromPlanFile: tmpPlan, to: dest)
-                            msg = "Exported \(dest.lastPathComponent) (\(summary.tracks) tracks, \(summary.clips) clips)"
+                            switch fmt {
+                            case .otio:
+                                try activeSession.exportOtioToFile(
+                                    outPath: dest.path,
+                                    startTimecodeSeconds: startTc,
+                                    includeMarkers: true,
+                                    cleanup: cleanup
+                                )
+                            case .fcpxml:
+                                try Self.writeFcpxml(
+                                    session: activeSession,
+                                    to: dest,
+                                    version: ver,
+                                    snapshot: currentSnap,
+                                    cleanup: cleanup
+                                )
+                            case .xmeml:
+                                try activeSession.exportXmemlToFile(
+                                    outPath: dest.path,
+                                    width: width,
+                                    height: height,
+                                    startTimecodeSeconds: startTc,
+                                    dropFrame: dropFrame,
+                                    cleanup: cleanup
+                                )
+                            case .aaf:
+                                if activeSession.hasAmwaAafSdk() {
+                                    try activeSession.exportLinkedAafToFile(
+                                        outPath: dest.path,
+                                        includeVideo: true,
+                                        cleanup: cleanup
+                                    )
+                                } else {
+                                    let tmpPlan = FileManager.default.temporaryDirectory
+                                        .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
+                                    defer { try? FileManager.default.removeItem(at: tmpPlan) }
+                                    try activeSession.exportAafPlanToFile(
+                                        outPath: tmpPlan.path,
+                                        includeVideo: true,
+                                        cleanup: cleanup
+                                    )
+                                    _ = try aafSvc.exportLinkedAaf(fromPlanFile: tmpPlan, to: dest)
+                                }
+                            case .auto, .allCompatible:
+                                continue
+                            }
+                            okURLs.append(dest)
+                            okFormats.append(fmt)
+                        } catch {
+                            if firstErr == nil { firstErr = error }
+                            failures.append("\(fmt.fileExtension.uppercased()): \(error.localizedDescription)")
                         }
                     }
-                    continuation.resume(returning: msg)
-                } catch {
-                    continuation.resume(throwing: error)
+
+                    let msg: String
+                    if okURLs.count == 1 && failures.isEmpty {
+                        let f = okFormats[0]
+                        if f == .fcpxml {
+                            msg = "Exported \(okURLs[0].lastPathComponent) (FCPXML v\(ExportConfiguration.fcpxmlVersionLabel(ver)))"
+                        } else {
+                            msg = "Exported \(okURLs[0].lastPathComponent)"
+                        }
+                    } else if failures.isEmpty {
+                        msg = "Exported \(okURLs.count) formats: \(okFormats.map { $0.fileExtension.uppercased() }.joined(separator: ", "))"
+                    } else if okURLs.isEmpty {
+                        msg = "Export failed — \(failures.joined(separator: "; "))"
+                    } else {
+                        msg = "Exported \(okURLs.count) format(s); failed: \(failures.joined(separator: "; "))"
+                    }
+                    continuation.resume(returning: (okURLs, okFormats, msg, firstErr))
                 }
             }
-        }
 
+        // Save export format preference ONLY after a successful single-format export.
+        if selectedFormat != .allCompatible, let firstOk = succeededFormats.first {
+            exportConfig.recordSuccessfulExport(format: firstOk)
+        }
         statusBanner = bannerMsg
-        return dest
+        if exportedURLs.isEmpty, let err = firstError {
+            throw err
+        }
+        return exportedURLs
     }
 
     private nonisolated static func writeFcpxml(
         session: SyncSession,
         to url: URL,
         version: FfiFcpXmlVersion,
-        fps: FfiFrameRate,
+        snapshot: FfiProjectSnapshot,
         cleanup: FfiExportCleanupOptions
     ) throws {
         let opts = FfiFcpXmlExportOptions(
             version: version,
-            eventName: "Synced Multicam",
-            width: 1920,
-            height: 1080,
-            startTimecodeSeconds: 3600.0,
-            dropFrame: FrameRateFormatting.isDropFrameCapable(fps),
+            eventName: snapshot.name.isEmpty ? "Synced Multicam" : snapshot.name,
+            width: snapshot.width ?? 1920,
+            height: snapshot.height ?? 1080,
+            startTimecodeSeconds: snapshot.startTimecodeSeconds ?? 3600.0,
+            dropFrame: snapshot.dropFrame ?? false,
             timelineMode: .stackedTimeline,
             applyDriftCorrection: false,
             includeIslandMarkers: true,
@@ -1171,7 +1243,12 @@ public final class SyncWorkspaceViewModel {
         }
         customTrackHeights.removeAll()
         preSyncClipOffsets = nil
-        exportConfig.prefill(from: sourceURL ?? projectURL, timelineName: nextSnapshot.name)
+        exportConfig.prefill(
+            from: sourceURL ?? projectURL,
+            timelineName: nextSnapshot.name,
+            importedFormat: nextSnapshot.importedFormat,
+            importedFormatVersion: nextSnapshot.importedFormatVersion
+        )
         rebuildDerivedStats()
         if !nextSnapshot.clips.isEmpty {
             zoomToFitTimeline()

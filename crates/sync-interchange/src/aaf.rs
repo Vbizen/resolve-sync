@@ -3,7 +3,10 @@ use crate::uri::path_to_file_uri;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
-use sync_model::{FrameRate, Project, TrackId, TrackKind, UnmatchedExportMode};
+use sync_model::{
+    FrameRate, ImportedTimelineFormat, MetadataProvenance, Project, RationalTime, TrackId,
+    TrackKind, UnmatchedExportMode,
+};
 
 /// Rational edit rate as represented in AAF (`aafRational_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,13 +95,28 @@ impl Default for AafExportOptions {
     }
 }
 
+impl AafExportOptions {
+    pub fn from_project(project: &Project) -> Self {
+        let tm = &project.timeline_metadata;
+        Self {
+            start_timecode_seconds: tm.start_timecode_seconds.unwrap_or(3600.0),
+            drop_frame: tm.drop_frame.unwrap_or(false) && project.timeline_fps.is_drop_frame_capable(),
+            include_video_tracks: true,
+            unmatched_mode: UnmatchedExportMode::KeepOnTrack,
+        }
+    }
+}
+
 /// Build a deterministic, gap-free AAF track/sequence plan (alternating `Filler` and `Clip`
 /// segments with deterministic SMPTE Basic UMIDs and RFC 8089 `file://` NetworkLocators).
+/// Overlapping clips are placed onto overflow tracks so no clip is silently relocated.
 pub fn build_aaf_export_plan(project: &Project, opts: &AafExportOptions) -> AafExportPlan {
     let prepared = project.prepared_for_export(opts.unmatched_mode);
     let project = &prepared;
     let seq_rate = AafEditRate::from_frame_rate(project.timeline_fps);
-    let start_tc_frames = (opts.start_timecode_seconds * seq_rate.units_per_second()).round() as i64;
+    let start_tc_frames = RationalTime::snap_to_frame(opts.start_timecode_seconds, project.timeline_fps)
+        .to_frame_index_nearest(project.timeline_fps);
+    let effective_df = opts.drop_frame && project.timeline_fps.is_drop_frame_capable();
 
     let mut clips_by_track: HashMap<TrackId, Vec<usize>> = HashMap::new();
     for (idx, clip) in project.clips.iter().enumerate() {
@@ -117,16 +135,23 @@ pub fn build_aaf_export_plan(project: &Project, opts: &AafExportOptions) -> AafE
             let Some(indices) = clips_by_track.get(&track.id) else {
                 continue;
             };
-            let segments = build_track_segments(project, indices, seq_rate, false);
-            if !segments.is_empty() {
-                tracks_out.push(AafTrackPlan {
-                    slot_id: next_slot_id,
-                    name: format!("V - {}", track.name),
-                    is_video: true,
-                    edit_rate: seq_rate,
-                    segments,
-                });
-                next_slot_id += 1;
+            let lanes = build_track_lanes(project, indices, seq_rate, false);
+            for (lane_idx, segments) in lanes.into_iter().enumerate() {
+                if !segments.is_empty() {
+                    let name = if lane_idx == 0 {
+                        format!("V - {}", track.name)
+                    } else {
+                        format!("V - {} (Overlap {})", track.name, lane_idx + 1)
+                    };
+                    tracks_out.push(AafTrackPlan {
+                        slot_id: next_slot_id,
+                        name,
+                        is_video: true,
+                        edit_rate: seq_rate,
+                        segments,
+                    });
+                    next_slot_id += 1;
+                }
             }
         }
     }
@@ -136,18 +161,30 @@ pub fn build_aaf_export_plan(project: &Project, opts: &AafExportOptions) -> AafE
         let Some(indices) = clips_by_track.get(&track.id) else {
             continue;
         };
-        let audio_rate = AafEditRate::from_sample_rate(48_000);
-        let segments =
-            build_track_segments(project, indices, audio_rate, track.mute_scratch_audio_on_export);
-        if !segments.is_empty() {
-            tracks_out.push(AafTrackPlan {
-                slot_id: next_slot_id,
-                name: format!("A - {}", track.name),
-                is_video: false,
-                edit_rate: audio_rate,
-                segments,
-            });
-            next_slot_id += 1;
+        let track_sr = indices
+            .iter()
+            .map(|&idx| project.clips[idx].media.sample_rate)
+            .find(|&sr| sr > 0)
+            .or(project.timeline_metadata.audio_sample_rate)
+            .unwrap_or(48_000);
+        let audio_rate = AafEditRate::from_sample_rate(track_sr);
+        let lanes = build_track_lanes(project, indices, audio_rate, track.mute_scratch_audio_on_export);
+        for (lane_idx, segments) in lanes.into_iter().enumerate() {
+            if !segments.is_empty() {
+                let name = if lane_idx == 0 {
+                    format!("A - {}", track.name)
+                } else {
+                    format!("A - {} (Overlap {})", track.name, lane_idx + 1)
+                };
+                tracks_out.push(AafTrackPlan {
+                    slot_id: next_slot_id,
+                    name,
+                    is_video: false,
+                    edit_rate: audio_rate,
+                    segments,
+                });
+                next_slot_id += 1;
+            }
         }
     }
 
@@ -155,49 +192,58 @@ pub fn build_aaf_export_plan(project: &Project, opts: &AafExportOptions) -> AafE
         timeline_name: project.name.clone(),
         edit_rate: seq_rate,
         start_tc_frames,
-        drop_frame: opts.drop_frame,
+        drop_frame: effective_df,
         tracks: tracks_out,
     }
 }
 
 impl AafExportPlan {
-    /// Save the structured AAF composition plan as JSON for diagnostics, golden tests,
+    /// Save the structured AAF composition plan as JSON atomically for diagnostics, golden tests,
     /// or passing to an out-of-process AMWA AAF SDK exporter.
     pub fn write_plan_json(&self, path: &Path) -> Result<(), InterchangeError> {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| InterchangeError::Aaf(e.to_string()))?;
-        std::fs::write(path, json)?;
-        Ok(())
+        crate::validate::atomic_write_string(path, &json)
     }
 }
 
-fn build_track_segments(
+fn build_track_lanes(
     project: &Project,
     clip_indices: &[usize],
     edit_rate: AafEditRate,
     muted: bool,
-) -> Vec<AafSegment> {
+) -> Vec<Vec<AafSegment>> {
     let mut sorted = clip_indices.to_vec();
     sorted.sort_by(|&a, &b| {
         project.clips[a]
             .timeline_offset_seconds
             .total_cmp(&project.clips[b].timeline_offset_seconds)
+            .then_with(|| a.cmp(&b))
     });
 
     let ups = edit_rate.units_per_second();
-    let mut cursor_units = 0i64;
-    let mut segments = Vec::new();
+    // Each lane tracks its current cursor in edit_rate units and accumulated segments
+    let mut lanes: Vec<(i64, Vec<AafSegment>)> = Vec::new();
 
     for idx in sorted {
         let clip = &project.clips[idx];
-        let active_dur_sec = clip.active_duration_seconds();
-        let start_units = (clip.timeline_offset_seconds * ups).round() as i64;
-        let len_units = (active_dur_sec * ups).round().max(1.0) as i64;
+        let start_units = (clip.timeline_offset_seconds.max(0.0) * ups).round() as i64;
+        let end_units = ((clip.timeline_end_seconds().max(0.0)) * ups).round() as i64;
+        let len_units = (end_units - start_units).max(1);
 
-        let effective_start = start_units.max(cursor_units);
-        if effective_start > cursor_units {
-            segments.push(AafSegment::Filler {
-                length_units: effective_start - cursor_units,
+        let lane = if let Some(existing) = lanes
+            .iter_mut()
+            .find(|(cursor, _)| start_units >= *cursor)
+        {
+            existing
+        } else {
+            lanes.push((0, Vec::new()));
+            lanes.last_mut().unwrap()
+        };
+
+        if start_units > lane.0 {
+            lane.1.push(AafSegment::Filler {
+                length_units: start_units - lane.0,
             });
         }
 
@@ -207,31 +253,36 @@ fn build_track_segments(
             .map(|rt| (rt.to_seconds() * ups).round() as i64)
             .unwrap_or(0);
         let src_start_units = base_tc_units + (clip.source_in_seconds.max(0.0) * ups).round() as i64;
+        let clip_sr = if clip.media.sample_rate > 0 {
+            clip.media.sample_rate
+        } else {
+            48_000
+        };
 
-        segments.push(AafSegment::Clip {
+        lane.1.push(AafSegment::Clip {
             length_units: len_units,
             source_start_units: src_start_units,
             clip_name: clip.name.clone(),
             media_uri: path_to_file_uri(&clip.media.path),
             umid_hex: smpte_basic_umid_hex(&clip.content_hash, &clip.media.path),
-            sample_rate: clip.media.sample_rate.max(48_000),
+            sample_rate: clip_sr,
             channels: clip.media.channels.max(1),
             muted,
         });
-        cursor_units = effective_start + len_units;
+        lane.0 = start_units + len_units;
     }
 
-    segments
+    lanes.into_iter().map(|(_, segs)| segs).collect()
 }
 
 /// Convert an `AafExportPlan` JSON (produced by `scripts/aaf_importer.py` when reading
-/// an NLE-exported binary `.aaf` file) into a `Project`, automatically deduplicating
-/// camera-linked scratch audio slots.
+/// an NLE-exported binary `.aaf` file) into a `Project`, preserving sample rates, channels,
+/// start timecode, DF/NDF, and deduplicating camera-linked scratch audio slots.
 pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, InterchangeError> {
     let plan: AafExportPlan = serde_json::from_str(json_str)
         .map_err(|e| InterchangeError::Aaf(format!("Invalid AAF import JSON: {e}")))?;
 
-    let tl_fps = FrameRate::from_approx_fps(plan.edit_rate.units_per_second())
+    let tl_fps = FrameRate::from_rational(plan.edit_rate.numerator as i64, plan.edit_rate.denominator as i64)
         .unwrap_or(FrameRate::Fps23_976);
     let mut project = Project::new(
         if plan.timeline_name.is_empty() {
@@ -241,6 +292,12 @@ pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, Interchan
         },
         tl_fps,
     );
+    project.timeline_metadata.imported_format = Some(ImportedTimelineFormat::Aaf);
+    project.timeline_metadata.imported_format_version = Some("ST 377-1".to_string());
+    project.timeline_metadata.drop_frame = Some(plan.drop_frame);
+    project.timeline_metadata.start_timecode_seconds =
+        Some(RationalTime::from_frame_index(plan.start_tc_frames, tl_fps).to_seconds());
+    project.timeline_metadata.metadata_source = Some("AAF CompositionMob".to_string());
 
     let mut video_clip_keys: Vec<(std::path::PathBuf, f64)> = Vec::new();
 
@@ -304,13 +361,14 @@ pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, Interchan
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_else(|| "AAF Clip".to_string())
                         };
+                        let sr = if *sample_rate > 0 { *sample_rate } else { 48_000 };
                         clips_on_track.push(PendingAafClip {
                             name,
                             path,
                             offset_sec,
                             dur_sec,
                             src_start_sec,
-                            sample_rate: (*sample_rate).max(48_000),
+                            sample_rate: sr,
                             channels: (*channels).max(1),
                         });
                     }
@@ -346,15 +404,21 @@ pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, Interchan
                     .to_string();
                 let start_tc = if pc.src_start_sec > 0.001 {
                     if want_video {
-                        Some(sync_model::RationalTime::snap_to_frame(pc.src_start_sec, tl_fps))
+                        Some(RationalTime::snap_to_frame(pc.src_start_sec, tl_fps))
                     } else {
-                        Some(sync_model::RationalTime::from_seconds_quantized(
+                        Some(RationalTime::from_seconds_quantized(
                             pc.src_start_sec,
                             pc.sample_rate as i64,
                         ))
                     }
                 } else {
                     None
+                };
+                let (fps_n, fps_d) = if want_video {
+                    let (n, d) = tl_fps.as_rational();
+                    (Some(n as u32), Some(d as u32))
+                } else {
+                    (None, None)
                 };
                 let meta = sync_model::MediaMetadata {
                     path: pc.path,
@@ -367,9 +431,22 @@ pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, Interchan
                     creation_timestamp_unix: None,
                     audio_ltc_seconds: None,
                     is_vfr: false,
+                    source_fps_num: fps_n,
+                    source_fps_den: fps_d,
+                    source_fps_provenance: if want_video {
+                        MetadataProvenance::TimelineDeclared
+                    } else {
+                        MetadataProvenance::Unknown
+                    },
+                    start_timecode_drop_frame: Some(plan.drop_frame),
+                    is_interlaced: false,
+                    audio_stream_count: None,
+                    channel_layout: None,
                 };
                 let cid = project.add_clip(tid, pc.name, meta, hash);
-                project.clips[cid.0 as usize].timeline_offset_seconds = pc.offset_sec;
+                let c = &mut project.clips[cid.0 as usize];
+                c.timeline_offset_seconds = pc.offset_sec;
+                c.original_timeline_offset_seconds = Some(pc.offset_sec);
             }
         }
     }
@@ -428,6 +505,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "ha".into(),
         );
@@ -445,6 +523,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hz".into(),
         );

@@ -39,6 +39,56 @@ pub struct Track {
     pub mute_scratch_audio_on_export: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MetadataProvenance {
+    PhysicalMedia,
+    ContainerHeader,
+    TimelineDeclared,
+    Inferred,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportedTimelineFormat {
+    Xmeml,
+    Fcpxml,
+    FcpxmldBundle,
+    Otio,
+    Aaf,
+    DirectMedia,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RetimingKind {
+    #[default]
+    Normal,
+    MixedRateNormalSpeed,
+    RateConformed,
+    Interpreted,
+    ConstantSpeed,
+    VariableSpeedRamp,
+    Reverse,
+    FreezeFrame,
+    VariableFrameRate,
+    HighSpeedNoAudio,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TimelineMetadata {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub pixel_aspect_ratio: Option<String>,
+    pub start_timecode_seconds: Option<f64>,
+    pub drop_frame: Option<bool>,
+    pub audio_sample_rate: Option<u32>,
+    pub imported_format: Option<ImportedTimelineFormat>,
+    pub imported_format_version: Option<String>,
+    pub metadata_source: Option<String>,
+    pub is_interlaced: Option<bool>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MediaMetadata {
     pub path: PathBuf,
@@ -57,6 +107,22 @@ pub struct MediaMetadata {
     /// True if variable frame rate (VFR) was detected (e.g. iPhone / screen recording / DJI).
     #[serde(default)]
     pub is_vfr: bool,
+    /// Exact rational FPS numerator/denominator from physical media or container metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fps_den: Option<u32>,
+    /// Provenance of `frame_rate` so guessed/timeline-derived rates never override physical media.
+    #[serde(default)]
+    pub source_fps_provenance: MetadataProvenance,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_timecode_drop_frame: Option<bool>,
+    #[serde(default)]
+    pub is_interlaced: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_stream_count: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_layout: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +180,22 @@ pub struct Clip {
     /// Human-readable Sync Log diagnostic note (e.g. "GCC-PHAT lock", "4-Band Reverb Rescue", "No audio track").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_note: Option<String>,
+    /// Classified timing/retiming behavior for mixed-FPS, slow-motion, and VFR protection.
+    #[serde(default)]
+    pub retiming_kind: RetimingKind,
+    /// Playback speed percentage (e.g., 100.0 for real-time, 40.0 for 60p interpreted at 24p).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_speed_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interpreted_fps: Option<FrameRate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_timeline_offset_seconds: Option<f64>,
+    #[serde(default)]
+    pub needs_review: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_clip_id: Option<String>,
 }
 
 impl Clip {
@@ -134,10 +216,12 @@ impl Clip {
         if is_video_track {
             RationalTime::snap_to_frame(self.timeline_offset_seconds, timeline_fps)
         } else {
-            RationalTime::from_seconds_quantized(
-                self.timeline_offset_seconds,
-                self.media.sample_rate.max(48_000) as i64,
-            )
+            let sr = if self.media.sample_rate > 0 {
+                self.media.sample_rate
+            } else {
+                48_000
+            };
+            RationalTime::from_seconds_quantized(self.timeline_offset_seconds, sr as i64)
         }
     }
 }
@@ -319,6 +403,9 @@ pub struct Project {
     /// muted/soloed preview state, zoom, playhead, multicam grid mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_state_json: Option<String>,
+    /// Original imported timeline properties (resolution, start TC, DF/NDF, format, version).
+    #[serde(default)]
+    pub timeline_metadata: TimelineMetadata,
 }
 
 impl Project {
@@ -332,6 +419,7 @@ impl Project {
             clips: Vec::new(),
             islands: Vec::new(),
             ui_state_json: None,
+            timeline_metadata: TimelineMetadata::default(),
         }
     }
 
@@ -368,6 +456,13 @@ impl Project {
             locked: false,
             drift_warning: None,
             sync_note: None,
+            retiming_kind: RetimingKind::Normal,
+            playback_speed_percent: None,
+            interpreted_fps: None,
+            original_timeline_offset_seconds: None,
+            needs_review: false,
+            review_reason: None,
+            original_clip_id: None,
         });
         id
     }
@@ -866,19 +961,39 @@ impl Project {
 
     pub fn save_to_file(&self, path: &Path) -> Result<(), ModelError> {
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        let stem = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("project.syncproj");
+        let tmp_path = parent.join(format!(".{stem}.{}.tmp", std::process::id()));
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&tmp_path)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+        }
+        if let Err(err) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
         Ok(())
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, ModelError> {
         let text = std::fs::read_to_string(path)?;
-        let project: Project = serde_json::from_str(&text)?;
-        if project.schema_version != PROJECT_SCHEMA_VERSION {
+        let mut project: Project = serde_json::from_str(&text)?;
+        if project.schema_version == 0 || project.schema_version > PROJECT_SCHEMA_VERSION {
             return Err(ModelError::UnsupportedSchemaVersion {
                 found: project.schema_version,
                 supported: PROJECT_SCHEMA_VERSION,
             });
         }
+        project.schema_version = PROJECT_SCHEMA_VERSION;
         Ok(project)
     }
 }
@@ -897,14 +1012,15 @@ mod tests {
             MediaMetadata {
                 path: PathBuf::from("/Volumes/CardA/C0001.MP4"),
                 file_size: 1_024_000,
-                sample_rate: 48_000,
-                channels: 2,
+                sample_rate: 44_100,
+                channels: 6,
                 duration_seconds: 120.5,
                 frame_rate: Some(FrameRate::Fps23_976),
                 start_timecode: None,
                 creation_timestamp_unix: Some(1_700_000_000),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "deadbeef".to_string(),
         );
@@ -913,6 +1029,61 @@ mod tests {
         assert_eq!(restored.clips.len(), 1);
         assert_eq!(restored.tracks.len(), 1);
         assert_eq!(restored.timeline_fps, FrameRate::Fps23_976);
+        assert_eq!(restored.clips[0].media.sample_rate, 44_100);
+        assert_eq!(restored.clips[0].media.channels, 6);
+    }
+
+    #[test]
+    fn loads_legacy_v090_project_json_without_new_fields() {
+        let legacy_json = r#"{
+          "schema_version": 1,
+          "name": "Legacy Shoot",
+          "timeline_fps": "Fps23_976",
+          "config": {
+            "analysis_sample_rate": 8000,
+            "min_gcc_zscore": 9.0,
+            "min_gcc_psr": 1.55,
+            "min_drift_overlap_seconds": 60.0,
+            "drift_warning_ppm": 15.0,
+            "drift_warning_frames": 0.5,
+            "max_cycle_residual_seconds": 0.035,
+            "island_gap_seconds": 5.0,
+            "max_candidates_per_clip": 10,
+            "min_landmark_votes": 3,
+            "track_overlap_tolerance_seconds": 0.15
+          },
+          "tracks": [{"id": 0, "name": "Cam A", "kind": "Camera", "mute_scratch_audio_on_export": false}],
+          "clips": [{
+            "id": 0,
+            "track_id": 0,
+            "name": "A001.MOV",
+            "media": {
+              "path": "/Volumes/Card/A001.MOV",
+              "file_size": 1024,
+              "sample_rate": 44100,
+              "channels": 4,
+              "duration_seconds": 30.0,
+              "frame_rate": "Fps23_976",
+              "start_timecode": null,
+              "creation_timestamp_unix": null
+            },
+            "content_hash": "abc123",
+            "timeline_offset_seconds": 1.5,
+            "island_id": null,
+            "status": "Pending",
+            "locked": false,
+            "drift_warning": null
+          }],
+          "islands": []
+        }"#;
+        let p: Project = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(p.name, "Legacy Shoot");
+        assert_eq!(p.clips[0].media.sample_rate, 44_100);
+        assert_eq!(p.clips[0].media.channels, 4);
+        assert_eq!(p.clips[0].export_start_time(p.timeline_fps, false), RationalTime::from_seconds_quantized(1.5, 44_100));
+        assert_eq!(p.timeline_metadata.width, None);
+        assert_eq!(p.clips[0].retiming_kind, RetimingKind::Normal);
+        assert!(!p.clips[0].needs_review);
     }
 
     #[test]
@@ -930,8 +1101,9 @@ mod tests {
             frame_rate: None,
             start_timecode: None,
             creation_timestamp_unix: None,
-                audio_ltc_seconds: None,
-                is_vfr: false,
+            audio_ltc_seconds: None,
+            is_vfr: false,
+            ..Default::default()
         };
         let c0 = p.add_clip(t0, "A1", mk_meta("a1.mov"), "h0".into());
         let c1 = p.add_clip(t1, "B1", mk_meta("b1.mov"), "h1".into());
@@ -985,8 +1157,9 @@ mod tests {
             frame_rate: Some(FrameRate::Fps25),
             start_timecode: None,
             creation_timestamp_unix: Some(ts),
-                audio_ltc_seconds: None,
-                is_vfr: false,
+            audio_ltc_seconds: None,
+            is_vfr: false,
+            ..Default::default()
         };
         let c_late = p.add_clip(cam_a, "C002.MP4", mk_meta("c2.mp4", 12.0, 200), "h2".into());
         let c_early = p.add_clip(cam_a, "C001.MP4", mk_meta("c1.mp4", 10.0, 100), "h1".into());

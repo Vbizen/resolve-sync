@@ -69,8 +69,8 @@ struct SyncSettingsView: View {
                         .font(DesignTokens.Typography.caption)
                         .foregroundStyle(.secondary)
                     Picker("Unsynced Clips Placement", selection: $exportConfig.unmatchedExportMode) {
+                        Text("Keep on Original Track (Default)").tag(FfiUnmatchedExportMode.keepOnTrack)
                         Text("Chronological on Track").tag(FfiUnmatchedExportMode.chronologicalInPlace)
-                        Text("Keep at Track Tail").tag(FfiUnmatchedExportMode.keepOnTrack)
                         Text("Separate B-Roll Track").tag(FfiUnmatchedExportMode.separateBRollTrack)
                         Text("Exclude from Export").tag(FfiUnmatchedExportMode.exclude)
                     }
@@ -79,6 +79,9 @@ struct SyncSettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
+                    Text("Optional Timeline Cleanup")
+                        .font(DesignTokens.Typography.caption)
+                        .foregroundStyle(.secondary)
                     Toggle("Remove Common Gaps (> 2s → 1s)", isOn: $exportConfig.removeCommonGaps)
                         .font(DesignTokens.Typography.control)
                     Toggle("Cut Lone Recorder Audio (±2s handles)", isOn: $exportConfig.cutLoneRecorderAudio)
@@ -128,10 +131,10 @@ struct SyncSettingsView: View {
     }
 
     private var cleanupSection: some View {
-        Section("Export Timeline Cleanup") {
+        Section("Optional Export Timeline Cleanup") {
             Picker("Unsynced Clips", selection: $exportConfig.unmatchedExportMode) {
+                Text("Keep on Original Track (Default)").tag(FfiUnmatchedExportMode.keepOnTrack)
                 Text("Chronological on Track").tag(FfiUnmatchedExportMode.chronologicalInPlace)
-                Text("Keep at Track Tail").tag(FfiUnmatchedExportMode.keepOnTrack)
                 Text("Separate B-Roll Track").tag(FfiUnmatchedExportMode.separateBRollTrack)
                 Text("Exclude from Export").tag(FfiUnmatchedExportMode.exclude)
             }

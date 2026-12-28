@@ -212,6 +212,7 @@ impl MediaDecoder for SymphoniaMediaDecoder {
             creation_timestamp_unix,
             audio_ltc_seconds: None,
             is_vfr: false,
+            ..Default::default()
         })
     }
 
@@ -542,6 +543,7 @@ impl MediaDecoder for WavMediaDecoder {
             creation_timestamp_unix,
             audio_ltc_seconds: None,
             is_vfr: false,
+            ..Default::default()
         })
     }
 

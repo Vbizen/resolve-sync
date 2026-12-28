@@ -6,7 +6,7 @@ set -euo pipefail
 # plus a Sparkle 2 appcast.xml for GitHub Releases.
 #
 # Usage:
-#   ./macos/scripts/package_dmg.sh 0.9.0
+#   ./macos/scripts/package_dmg.sh 0.9.1
 # Optional environment variables for Developer ID signing, notarization, and Sparkle EdDSA:
 #   DEVELOPER_ID_APP="Developer ID Application: Your Name (TEAMID)"
 #   APPLE_ID="you@example.com"
@@ -14,7 +14,7 @@ set -euo pipefail
 #   APPLE_TEAM_ID="TEAMID"
 #   SPARKLE_ED_SIGNATURE="base64-ed25519-signature-of-dmg"
 
-VERSION="${1:-0.9.0}"
+VERSION="${1:-0.9.1}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 mkdir -p "$DIST_DIR"
