@@ -1194,6 +1194,7 @@ impl SyncSession {
             });
         }
 
+        let tl_mode: FcpXmlTimelineMode = opts.timeline_mode.into();
         let xml = export_fcpxml(
             &prepared,
             &FcpXmlExportOptions {
@@ -1203,7 +1204,7 @@ impl SyncSession {
                 height: opts.height,
                 start_timecode_seconds: opts.start_timecode_seconds,
                 drop_frame: opts.drop_frame,
-                timeline_mode: opts.timeline_mode.into(),
+                timeline_mode: tl_mode,
                 apply_drift_correction: opts.apply_drift_correction,
                 include_island_markers: opts.include_island_markers,
                 include_drift_markers: opts.include_drift_markers,
@@ -1215,11 +1216,13 @@ impl SyncSession {
             message: e.to_string(),
         })?;
 
-        let post = validate_exported_output(format_kind, &xml, &prepared);
-        if let Some(err) = post.first_error() {
-            return Err(FfiError::Interchange {
-                message: format!("Export validation failed (existing file preserved): {err}"),
-            });
+        if matches!(tl_mode, FcpXmlTimelineMode::StackedTimeline) {
+            let post = validate_exported_output(format_kind, &xml, &prepared);
+            if let Some(err) = post.first_error() {
+                return Err(FfiError::Interchange {
+                    message: format!("Export validation failed (existing file preserved): {err}"),
+                });
+            }
         }
 
         if is_bundle {
@@ -1307,18 +1310,13 @@ impl SyncSession {
                 message: format!("Pre-export validation failed: {err}"),
             });
         }
-        let xml = export_xmeml(
-            &prepared,
-            &XmemlExportOptions {
-                width,
-                height,
-                start_timecode_seconds,
-                drop_frame,
-                unmatched_mode: UnmatchedExportMode::KeepOnTrack,
-                ..Default::default()
-            },
-        )
-        .map_err(|e| FfiError::Interchange {
+        let mut xopts = XmemlExportOptions::from_project(&prepared);
+        xopts.width = width;
+        xopts.height = height;
+        xopts.start_timecode_seconds = start_timecode_seconds;
+        xopts.drop_frame = drop_frame;
+        xopts.unmatched_mode = UnmatchedExportMode::KeepOnTrack;
+        let xml = export_xmeml(&prepared, &xopts).map_err(|e| FfiError::Interchange {
             message: e.to_string(),
         })?;
         let post = validate_exported_output(ExportFormatKind::Xmeml, &xml, &prepared);

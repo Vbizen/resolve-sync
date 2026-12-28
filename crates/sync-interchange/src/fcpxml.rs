@@ -218,10 +218,10 @@ pub fn export_fcpxml(
             .unwrap_or(false);
         if is_video {
             if let Some(clip_fps) = clip.media.frame_rate {
-                if !format_ids.contains_key(&clip_fps) {
+                if let std::collections::hash_map::Entry::Vacant(e) = format_ids.entry(clip_fps) {
                     let fid = format!("r{next_res_num}");
                     next_res_num += 1;
-                    format_ids.insert(clip_fps, fid.clone());
+                    e.insert(fid.clone());
                     extra_formats.push((fid, clip_fps));
                 }
             }
@@ -234,10 +234,10 @@ pub fn export_fcpxml(
 
     for (idx, clip) in project.clips.iter().enumerate() {
         let key = (clip.media.path.clone(), clip.content_hash.clone());
-        if !asset_ids.contains_key(&key) {
+        if let std::collections::hash_map::Entry::Vacant(e) = asset_ids.entry(key) {
             let rid = format!("r{next_res_num}");
             next_res_num += 1;
-            asset_ids.insert(key, rid.clone());
+            e.insert(rid.clone());
             ordered_assets.push((rid, idx));
         }
     }

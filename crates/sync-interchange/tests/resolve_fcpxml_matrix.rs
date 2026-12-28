@@ -400,7 +400,7 @@ fn v091_preserves_resolutions_start_tc_and_drop_frame_across_formats() {
     ];
 
     for (w, h, fps, df, start_tc) in cases {
-        let mut p = Project::new(&format!("Res {w}x{h}"), fps);
+        let mut p = Project::new(format!("Res {w}x{h}"), fps);
         p.timeline_metadata.width = Some(w);
         p.timeline_metadata.height = Some(h);
         p.timeline_metadata.start_timecode_seconds = Some(start_tc);

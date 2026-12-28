@@ -684,14 +684,14 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func exportLinkedAafToFile(outPath: String, includeVideo: Bool, cleanup: FfiExportCleanupOptions) throws 
     
     /**
-     * Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline for DaVinci Resolve Free & Studio.
+     * Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline with validation & atomic write.
      */
     func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includeMarkers: Bool, cleanup: FfiExportCleanupOptions) throws 
     
     /**
-     * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`, stereo-fixed) for Premiere Pro & DaVinci Resolve.
+     * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) with validation & atomic write.
      */
-    func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool, cleanup: FfiExportCleanupOptions) throws 
+    func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, cleanup: FfiExportCleanupOptions) throws 
     
     func getClipOrderPolicy()  -> FfiClipOrderPolicy
     
@@ -704,7 +704,7 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func hasAmwaAafSdk()  -> Bool
     
     /**
-     * Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
+     * Lay out every track's clips side-by-side chronologically.
      */
     func layoutTracksChronologically(gapSeconds: Double) 
     
@@ -769,6 +769,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func snapshot()  -> FfiProjectSnapshot
     
     func swapTracks(trackA: UInt32, trackB: UInt32) throws 
+    
+    /**
+     * Run centralized pre-export validation checks for the target format (`"xmeml"`, `"fcpxml"`, `"otio"`, `"aaf"`).
+     */
+    func validateExportPreflight(format: String)  -> FfiExportValidationReport
     
 }
 /**
@@ -974,7 +979,7 @@ open func exportLinkedAafToFile(outPath: String, includeVideo: Bool, cleanup: Ff
 }
     
     /**
-     * Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline for DaVinci Resolve Free & Studio.
+     * Export an OpenTimelineIO (`.otio`, `Timeline.1` / `Clip.2`) timeline with validation & atomic write.
      */
 open func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includeMarkers: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -989,15 +994,16 @@ open func exportOtioToFile(outPath: String, startTimecodeSeconds: Double, includ
 }
     
     /**
-     * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`, stereo-fixed) for Premiere Pro & DaVinci Resolve.
+     * Export a Final Cut Pro 7 XML (`<xmeml version="5">`, `.xml`) with validation & atomic write.
      */
-open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, dropFrame: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+open func exportXmemlToFile(outPath: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, cleanup: FfiExportCleanupOptions)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_export_xmeml_to_file(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(outPath),
         FfiConverterUInt32.lower(width),
         FfiConverterUInt32.lower(height),
+        FfiConverterDouble.lower(startTimecodeSeconds),
         FfiConverterBool.lower(dropFrame),
         FfiConverterTypeFfiExportCleanupOptions_lower(cleanup),uniffiCallStatus
     )
@@ -1050,7 +1056,7 @@ open func hasAmwaAafSdk() -> Bool  {
 }
     
     /**
-     * Lay out every track's clips side-by-side chronologically (for PluralEyes-style folder import).
+     * Lay out every track's clips side-by-side chronologically.
      */
 open func layoutTracksChronologically(gapSeconds: Double)  {try! rustCall() {
         uniffiCallStatus in
@@ -1304,6 +1310,19 @@ open func swapTracks(trackA: UInt32, trackB: UInt32)throws   {try rustCallWithEr
 }
 }
     
+    /**
+     * Run centralized pre-export validation checks for the target format (`"xmeml"`, `"fcpxml"`, `"otio"`, `"aaf"`).
+     */
+open func validateExportPreflight(format: String) -> FfiExportValidationReport  {
+    return try!  FfiConverterTypeFfiExportValidationReport_lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_validate_export_preflight(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(format),uniffiCallStatus
+    )
+})
+}
+    
 
     
 }
@@ -1482,10 +1501,15 @@ public struct FfiClip: Equatable, Hashable {
     public var locked: Bool
     public var driftWarning: FfiDriftWarning?
     public var syncNote: String?
+    public var retimingKind: FfiRetimingKind
+    public var playbackSpeedPercent: Double?
+    public var needsReview: Bool
+    public var reviewReason: String?
+    public var originalTimelineOffsetSeconds: Double?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: UInt32, trackId: UInt32, name: String, media: FfiMediaMetadata, contentHash: String, timelineOffsetSeconds: Double, sourceInSeconds: Double, activeDurationSeconds: Double, islandId: UInt32?, status: FfiSyncStatus, locked: Bool, driftWarning: FfiDriftWarning?, syncNote: String?) {
+    public init(id: UInt32, trackId: UInt32, name: String, media: FfiMediaMetadata, contentHash: String, timelineOffsetSeconds: Double, sourceInSeconds: Double, activeDurationSeconds: Double, islandId: UInt32?, status: FfiSyncStatus, locked: Bool, driftWarning: FfiDriftWarning?, syncNote: String?, retimingKind: FfiRetimingKind, playbackSpeedPercent: Double?, needsReview: Bool, reviewReason: String?, originalTimelineOffsetSeconds: Double?) {
         self.id = id
         self.trackId = trackId
         self.name = name
@@ -1499,6 +1523,11 @@ public struct FfiClip: Equatable, Hashable {
         self.locked = locked
         self.driftWarning = driftWarning
         self.syncNote = syncNote
+        self.retimingKind = retimingKind
+        self.playbackSpeedPercent = playbackSpeedPercent
+        self.needsReview = needsReview
+        self.reviewReason = reviewReason
+        self.originalTimelineOffsetSeconds = originalTimelineOffsetSeconds
     }
 
     
@@ -1529,7 +1558,12 @@ public struct FfiConverterTypeFfiClip: FfiConverterRustBuffer {
                 status: FfiConverterTypeFfiSyncStatus.read(from: &buf), 
                 locked: FfiConverterBool.read(from: &buf), 
                 driftWarning: FfiConverterOptionTypeFfiDriftWarning.read(from: &buf), 
-                syncNote: FfiConverterOptionString.read(from: &buf)
+                syncNote: FfiConverterOptionString.read(from: &buf), 
+                retimingKind: FfiConverterTypeFfiRetimingKind.read(from: &buf), 
+                playbackSpeedPercent: FfiConverterOptionDouble.read(from: &buf), 
+                needsReview: FfiConverterBool.read(from: &buf), 
+                reviewReason: FfiConverterOptionString.read(from: &buf), 
+                originalTimelineOffsetSeconds: FfiConverterOptionDouble.read(from: &buf)
         )
     }
 
@@ -1547,6 +1581,11 @@ public struct FfiConverterTypeFfiClip: FfiConverterRustBuffer {
         FfiConverterBool.write(value.locked, into: &buf)
         FfiConverterOptionTypeFfiDriftWarning.write(value.driftWarning, into: &buf)
         FfiConverterOptionString.write(value.syncNote, into: &buf)
+        FfiConverterTypeFfiRetimingKind.write(value.retimingKind, into: &buf)
+        FfiConverterOptionDouble.write(value.playbackSpeedPercent, into: &buf)
+        FfiConverterBool.write(value.needsReview, into: &buf)
+        FfiConverterOptionString.write(value.reviewReason, into: &buf)
+        FfiConverterOptionDouble.write(value.originalTimelineOffsetSeconds, into: &buf)
     }
 }
 
@@ -1687,6 +1726,72 @@ public func FfiConverterTypeFfiExportCleanupOptions_lift(_ buf: RustBuffer) thro
 #endif
 @Sendable public func FfiConverterTypeFfiExportCleanupOptions_lower(_ value: FfiExportCleanupOptions) -> RustBuffer {
     return FfiConverterTypeFfiExportCleanupOptions.lower(value)
+}
+
+
+public struct FfiExportValidationReport: Equatable, Hashable {
+    public var hasErrors: Bool
+    public var errorCount: UInt32
+    public var warningCount: UInt32
+    public var summary: String
+    public var issues: [FfiValidationIssue]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(hasErrors: Bool, errorCount: UInt32, warningCount: UInt32, summary: String, issues: [FfiValidationIssue]) {
+        self.hasErrors = hasErrors
+        self.errorCount = errorCount
+        self.warningCount = warningCount
+        self.summary = summary
+        self.issues = issues
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiExportValidationReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiExportValidationReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiExportValidationReport {
+        return
+            try FfiExportValidationReport(
+                hasErrors: FfiConverterBool.read(from: &buf), 
+                errorCount: FfiConverterUInt32.read(from: &buf), 
+                warningCount: FfiConverterUInt32.read(from: &buf), 
+                summary: FfiConverterString.read(from: &buf), 
+                issues: FfiConverterSequenceTypeFfiValidationIssue.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiExportValidationReport, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.hasErrors, into: &buf)
+        FfiConverterUInt32.write(value.errorCount, into: &buf)
+        FfiConverterUInt32.write(value.warningCount, into: &buf)
+        FfiConverterString.write(value.summary, into: &buf)
+        FfiConverterSequenceTypeFfiValidationIssue.write(value.issues, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiExportValidationReport_lift(_ buf: RustBuffer) throws -> FfiExportValidationReport {
+    return try FfiConverterTypeFfiExportValidationReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiExportValidationReport_lower(_ value: FfiExportValidationReport) -> RustBuffer {
+    return FfiConverterTypeFfiExportValidationReport.lower(value)
 }
 
 
@@ -1876,15 +1981,31 @@ public struct FfiProjectSnapshot: Equatable, Hashable {
     public var tracks: [FfiTrack]
     public var clips: [FfiClip]
     public var islands: [FfiSyncIsland]
+    public var width: UInt32?
+    public var height: UInt32?
+    public var startTimecodeSeconds: Double?
+    public var dropFrame: Bool?
+    public var audioSampleRate: UInt32?
+    public var pixelAspectRatio: String?
+    public var importedFormat: FfiImportedTimelineFormat?
+    public var importedFormatVersion: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, timelineFps: FfiFrameRate, tracks: [FfiTrack], clips: [FfiClip], islands: [FfiSyncIsland]) {
+    public init(name: String, timelineFps: FfiFrameRate, tracks: [FfiTrack], clips: [FfiClip], islands: [FfiSyncIsland], width: UInt32?, height: UInt32?, startTimecodeSeconds: Double?, dropFrame: Bool?, audioSampleRate: UInt32?, pixelAspectRatio: String?, importedFormat: FfiImportedTimelineFormat?, importedFormatVersion: String?) {
         self.name = name
         self.timelineFps = timelineFps
         self.tracks = tracks
         self.clips = clips
         self.islands = islands
+        self.width = width
+        self.height = height
+        self.startTimecodeSeconds = startTimecodeSeconds
+        self.dropFrame = dropFrame
+        self.audioSampleRate = audioSampleRate
+        self.pixelAspectRatio = pixelAspectRatio
+        self.importedFormat = importedFormat
+        self.importedFormatVersion = importedFormatVersion
     }
 
     
@@ -1907,7 +2028,15 @@ public struct FfiConverterTypeFfiProjectSnapshot: FfiConverterRustBuffer {
                 timelineFps: FfiConverterTypeFfiFrameRate.read(from: &buf), 
                 tracks: FfiConverterSequenceTypeFfiTrack.read(from: &buf), 
                 clips: FfiConverterSequenceTypeFfiClip.read(from: &buf), 
-                islands: FfiConverterSequenceTypeFfiSyncIsland.read(from: &buf)
+                islands: FfiConverterSequenceTypeFfiSyncIsland.read(from: &buf), 
+                width: FfiConverterOptionUInt32.read(from: &buf), 
+                height: FfiConverterOptionUInt32.read(from: &buf), 
+                startTimecodeSeconds: FfiConverterOptionDouble.read(from: &buf), 
+                dropFrame: FfiConverterOptionBool.read(from: &buf), 
+                audioSampleRate: FfiConverterOptionUInt32.read(from: &buf), 
+                pixelAspectRatio: FfiConverterOptionString.read(from: &buf), 
+                importedFormat: FfiConverterOptionTypeFfiImportedTimelineFormat.read(from: &buf), 
+                importedFormatVersion: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1917,6 +2046,14 @@ public struct FfiConverterTypeFfiProjectSnapshot: FfiConverterRustBuffer {
         FfiConverterSequenceTypeFfiTrack.write(value.tracks, into: &buf)
         FfiConverterSequenceTypeFfiClip.write(value.clips, into: &buf)
         FfiConverterSequenceTypeFfiSyncIsland.write(value.islands, into: &buf)
+        FfiConverterOptionUInt32.write(value.width, into: &buf)
+        FfiConverterOptionUInt32.write(value.height, into: &buf)
+        FfiConverterOptionDouble.write(value.startTimecodeSeconds, into: &buf)
+        FfiConverterOptionBool.write(value.dropFrame, into: &buf)
+        FfiConverterOptionUInt32.write(value.audioSampleRate, into: &buf)
+        FfiConverterOptionString.write(value.pixelAspectRatio, into: &buf)
+        FfiConverterOptionTypeFfiImportedTimelineFormat.write(value.importedFormat, into: &buf)
+        FfiConverterOptionString.write(value.importedFormatVersion, into: &buf)
     }
 }
 
@@ -2221,6 +2358,64 @@ public func FfiConverterTypeFfiTrack_lift(_ buf: RustBuffer) throws -> FfiTrack 
 #endif
 @Sendable public func FfiConverterTypeFfiTrack_lower(_ value: FfiTrack) -> RustBuffer {
     return FfiConverterTypeFfiTrack.lower(value)
+}
+
+
+public struct FfiValidationIssue: Equatable, Hashable {
+    public var severity: FfiValidationSeverity
+    public var code: String
+    public var message: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(severity: FfiValidationSeverity, code: String, message: String) {
+        self.severity = severity
+        self.code = code
+        self.message = message
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiValidationIssue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiValidationIssue: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiValidationIssue {
+        return
+            try FfiValidationIssue(
+                severity: FfiConverterTypeFfiValidationSeverity.read(from: &buf), 
+                code: FfiConverterString.read(from: &buf), 
+                message: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiValidationIssue, into buf: inout [UInt8]) {
+        FfiConverterTypeFfiValidationSeverity.write(value.severity, into: &buf)
+        FfiConverterString.write(value.code, into: &buf)
+        FfiConverterString.write(value.message, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiValidationIssue_lift(_ buf: RustBuffer) throws -> FfiValidationIssue {
+    return try FfiConverterTypeFfiValidationIssue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiValidationIssue_lower(_ value: FfiValidationIssue) -> RustBuffer {
+    return FfiConverterTypeFfiValidationIssue.lower(value)
 }
 
 
@@ -2689,7 +2884,9 @@ public enum FfiFcpXmlVersion: Equatable, Hashable {
     case v19
     case v110
     case v111
+    case v112
     case v113
+    case v114
 
 
 
@@ -2717,7 +2914,11 @@ public struct FfiConverterTypeFfiFcpXmlVersion: FfiConverterRustBuffer {
         
         case 3: return .v111
         
-        case 4: return .v113
+        case 4: return .v112
+        
+        case 5: return .v113
+        
+        case 6: return .v114
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -2739,8 +2940,16 @@ public struct FfiConverterTypeFfiFcpXmlVersion: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .v113:
+        case .v112:
             writeInt(&buf, Int32(4))
+        
+        
+        case .v113:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .v114:
+            writeInt(&buf, Int32(6))
         
         }
     }
@@ -2771,9 +2980,14 @@ public enum FfiFrameRate: Equatable, Hashable {
     case fps25
     case fps2997
     case fps30
+    case fps47952
+    case fps48
     case fps50
     case fps5994
     case fps60
+    case fps100
+    case fps11988
+    case fps120
 
 
 
@@ -2805,11 +3019,21 @@ public struct FfiConverterTypeFfiFrameRate: FfiConverterRustBuffer {
         
         case 5: return .fps30
         
-        case 6: return .fps50
+        case 6: return .fps47952
         
-        case 7: return .fps5994
+        case 7: return .fps48
         
-        case 8: return .fps60
+        case 8: return .fps50
+        
+        case 9: return .fps5994
+        
+        case 10: return .fps60
+        
+        case 11: return .fps100
+        
+        case 12: return .fps11988
+        
+        case 13: return .fps120
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -2839,16 +3063,36 @@ public struct FfiConverterTypeFfiFrameRate: FfiConverterRustBuffer {
             writeInt(&buf, Int32(5))
         
         
-        case .fps50:
+        case .fps47952:
             writeInt(&buf, Int32(6))
         
         
-        case .fps5994:
+        case .fps48:
             writeInt(&buf, Int32(7))
         
         
-        case .fps60:
+        case .fps50:
             writeInt(&buf, Int32(8))
+        
+        
+        case .fps5994:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .fps60:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .fps100:
+            writeInt(&buf, Int32(11))
+        
+        
+        case .fps11988:
+            writeInt(&buf, Int32(12))
+        
+        
+        case .fps120:
+            writeInt(&buf, Int32(13))
         
         }
     }
@@ -2867,6 +3111,229 @@ public func FfiConverterTypeFfiFrameRate_lift(_ buf: RustBuffer) throws -> FfiFr
 #endif
 @Sendable public func FfiConverterTypeFfiFrameRate_lower(_ value: FfiFrameRate) -> RustBuffer {
     return FfiConverterTypeFfiFrameRate.lower(value)
+}
+
+
+
+
+public enum FfiImportedTimelineFormat: Equatable, Hashable {
+    
+    case xmeml
+    case fcpxml
+    case fcpxmldBundle
+    case otio
+    case aaf
+    case directMedia
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiImportedTimelineFormat: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiImportedTimelineFormat: FfiConverterRustBuffer {
+    typealias SwiftType = FfiImportedTimelineFormat
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiImportedTimelineFormat {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .xmeml
+        
+        case 2: return .fcpxml
+        
+        case 3: return .fcpxmldBundle
+        
+        case 4: return .otio
+        
+        case 5: return .aaf
+        
+        case 6: return .directMedia
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiImportedTimelineFormat, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .xmeml:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .fcpxml:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .fcpxmldBundle:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .otio:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .aaf:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .directMedia:
+            writeInt(&buf, Int32(6))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiImportedTimelineFormat_lift(_ buf: RustBuffer) throws -> FfiImportedTimelineFormat {
+    return try FfiConverterTypeFfiImportedTimelineFormat.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiImportedTimelineFormat_lower(_ value: FfiImportedTimelineFormat) -> RustBuffer {
+    return FfiConverterTypeFfiImportedTimelineFormat.lower(value)
+}
+
+
+
+
+public enum FfiRetimingKind: Equatable, Hashable {
+    
+    case normal
+    case mixedRateNormalSpeed
+    case rateConformed
+    case interpreted
+    case constantSpeed
+    case variableSpeedRamp
+    case reverse
+    case freezeFrame
+    case variableFrameRate
+    case highSpeedNoAudio
+    case unknown
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiRetimingKind: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiRetimingKind: FfiConverterRustBuffer {
+    typealias SwiftType = FfiRetimingKind
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiRetimingKind {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .normal
+        
+        case 2: return .mixedRateNormalSpeed
+        
+        case 3: return .rateConformed
+        
+        case 4: return .interpreted
+        
+        case 5: return .constantSpeed
+        
+        case 6: return .variableSpeedRamp
+        
+        case 7: return .reverse
+        
+        case 8: return .freezeFrame
+        
+        case 9: return .variableFrameRate
+        
+        case 10: return .highSpeedNoAudio
+        
+        case 11: return .unknown
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiRetimingKind, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .normal:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .mixedRateNormalSpeed:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .rateConformed:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .interpreted:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .constantSpeed:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .variableSpeedRamp:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .reverse:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .freezeFrame:
+            writeInt(&buf, Int32(8))
+        
+        
+        case .variableFrameRate:
+            writeInt(&buf, Int32(9))
+        
+        
+        case .highSpeedNoAudio:
+            writeInt(&buf, Int32(10))
+        
+        
+        case .unknown:
+            writeInt(&buf, Int32(11))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiRetimingKind_lift(_ buf: RustBuffer) throws -> FfiRetimingKind {
+    return try FfiConverterTypeFfiRetimingKind.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiRetimingKind_lower(_ value: FfiRetimingKind) -> RustBuffer {
+    return FfiConverterTypeFfiRetimingKind.lower(value)
 }
 
 
@@ -3408,6 +3875,79 @@ public func FfiConverterTypeFfiUnmatchedExportMode_lift(_ buf: RustBuffer) throw
 
 
 
+public enum FfiValidationSeverity: Equatable, Hashable {
+    
+    case info
+    case warning
+    case error
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension FfiValidationSeverity: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiValidationSeverity: FfiConverterRustBuffer {
+    typealias SwiftType = FfiValidationSeverity
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiValidationSeverity {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .info
+        
+        case 2: return .warning
+        
+        case 3: return .error
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: FfiValidationSeverity, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .info:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .warning:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .error:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiValidationSeverity_lift(_ buf: RustBuffer) throws -> FfiValidationSeverity {
+    return try FfiConverterTypeFfiValidationSeverity.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiValidationSeverity_lower(_ value: FfiValidationSeverity) -> RustBuffer {
+    return FfiConverterTypeFfiValidationSeverity.lower(value)
+}
+
+
+
+
 
 /**
  * Callback implemented in Swift via `AVFoundation` / `CoreAudio` on macOS.
@@ -3793,6 +4333,30 @@ fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionBool: FfiConverterRustBuffer {
+    typealias SwiftType = Bool?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterBool.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterBool.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     typealias SwiftType = String?
 
@@ -3905,6 +4469,30 @@ fileprivate struct FfiConverterOptionTypeFfiFrameRate: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeFfiFrameRate.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeFfiImportedTimelineFormat: FfiConverterRustBuffer {
+    typealias SwiftType = FfiImportedTimelineFormat?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeFfiImportedTimelineFormat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeFfiImportedTimelineFormat.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -4062,6 +4650,31 @@ fileprivate struct FfiConverterSequenceTypeFfiTrack: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFfiValidationIssue: FfiConverterRustBuffer {
+    typealias SwiftType = [FfiValidationIssue]
+
+    public static func write(_ value: [FfiValidationIssue], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFfiValidationIssue.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FfiValidationIssue] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FfiValidationIssue]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFfiValidationIssue.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFfiWaveformLevel: FfiConverterRustBuffer {
     typealias SwiftType = [FfiWaveformLevel]
 
@@ -4169,10 +4782,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_export_linked_aaf_to_file() != 16092) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_otio_to_file() != 49016) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_otio_to_file() != 58174) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 31199) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_export_xmeml_to_file() != 63393) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_get_clip_order_policy() != 1764) {
@@ -4190,7 +4803,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_has_amwa_aaf_sdk() != 65) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_layout_tracks_chronologically() != 65336) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_layout_tracks_chronologically() != 19592) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_load_cached_pcm() != 59775) {
@@ -4263,6 +4876,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_swap_tracks() != 63598) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_validate_export_preflight() != 28224) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_constructor_syncsession_import_aaf_json() != 46347) {

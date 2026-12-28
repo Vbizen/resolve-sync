@@ -92,6 +92,7 @@ public final class ExportConfiguration {
 
     public var format: ExportFormat = .auto
     public var detectedSourceFormat: ExportFormat? = nil
+    public var detectedIsFcpxmldBundle: Bool = false
     public var detectedSourceVersion: String? = nil
     public var driftExportMode: FfiDriftExportMode = .off
     public var directoryURL: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
@@ -140,7 +141,11 @@ public final class ExportConfiguration {
 
     public var activeExtensionLabel: String {
         if format == .allCompatible { return "multi" }
-        return resolvedSingleFormat.fileExtension
+        let target = resolvedSingleFormat
+        if format == .auto && target == .fcpxml && detectedIsFcpxmldBundle {
+            return "fcpxmld"
+        }
+        return target.fileExtension
     }
 
     public var cleanupOptions: FfiExportCleanupOptions {
@@ -158,7 +163,10 @@ public final class ExportConfiguration {
             .replacingOccurrences(of: "/", with: "-")
         let stem = cleanBase.isEmpty ? "\(fallbackTimelineName)_synced" : cleanBase
         let target = overrideFormat ?? resolvedSingleFormat
-        return directoryURL.appendingPathComponent("\(stem).\(target.fileExtension)")
+        let ext = (format == .auto && overrideFormat == nil && target == .fcpxml && detectedIsFcpxmldBundle)
+            ? "fcpxmld"
+            : (format == .auto && overrideFormat == .fcpxml && detectedIsFcpxmldBundle ? "fcpxmld" : target.fileExtension)
+        return directoryURL.appendingPathComponent("\(stem).\(ext)")
     }
 
     /// Persist last successful format ONLY after an export actually passes validation and finishes.
@@ -174,10 +182,14 @@ public final class ExportConfiguration {
         importedFormatVersion: String? = nil
     ) {
         detectedSourceVersion = importedFormatVersion
+        detectedIsFcpxmldBundle = false
         if let imported = importedFormat {
             switch imported {
             case .xmeml: detectedSourceFormat = .xmeml
-            case .fcpxml, .fcpxmldBundle: detectedSourceFormat = .fcpxml
+            case .fcpxml: detectedSourceFormat = .fcpxml
+            case .fcpxmldBundle:
+                detectedSourceFormat = .fcpxml
+                detectedIsFcpxmldBundle = true
             case .otio: detectedSourceFormat = .otio
             case .aaf: detectedSourceFormat = .aaf
             case .directMedia: detectedSourceFormat = nil
@@ -185,7 +197,10 @@ public final class ExportConfiguration {
         } else if let ext = sourceURL?.pathExtension.lowercased() {
             switch ext {
             case "xml": detectedSourceFormat = .xmeml
-            case "fcpxml", "fcpxmld": detectedSourceFormat = .fcpxml
+            case "fcpxml": detectedSourceFormat = .fcpxml
+            case "fcpxmld":
+                detectedSourceFormat = .fcpxml
+                detectedIsFcpxmldBundle = true
             case "otio": detectedSourceFormat = .otio
             case "aaf": detectedSourceFormat = .aaf
             default: detectedSourceFormat = nil

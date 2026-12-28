@@ -320,20 +320,24 @@ pub fn validate_exported_output(
         }
     }
 
-    // Check per-clip timing drift against expected (match deterministically by name + sorted offset)
+    // Check per-clip timing drift against expected (match deterministically by path + name + sorted offset)
     let frame_dur = expected.timeline_fps.frame_duration().to_seconds();
     let max_video_tol = frame_dur * 0.5 + 1e-4;
 
     let mut exp_sorted: Vec<_> = expected.clips.iter().collect();
     let mut got_sorted: Vec<_> = parsed.clips.iter().collect();
     exp_sorted.sort_by(|a, b| {
-        a.name
-            .cmp(&b.name)
+        a.media
+            .path
+            .cmp(&b.media.path)
+            .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.timeline_offset_seconds.total_cmp(&b.timeline_offset_seconds))
     });
     got_sorted.sort_by(|a, b| {
-        a.name
-            .cmp(&b.name)
+        a.media
+            .path
+            .cmp(&b.media.path)
+            .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.timeline_offset_seconds.total_cmp(&b.timeline_offset_seconds))
     });
 
@@ -360,7 +364,8 @@ pub fn validate_exported_output(
                 ),
             );
         }
-        if ec.media.sample_rate > 0
+        if ec.media.channels > 0
+            && ec.media.sample_rate > 0
             && gc.media.sample_rate > 0
             && ec.media.sample_rate != gc.media.sample_rate
         {

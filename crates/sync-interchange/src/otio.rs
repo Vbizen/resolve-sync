@@ -529,7 +529,7 @@ pub fn parse_otio(json_str: &str) -> Result<Project, InterchangeError> {
                 } else {
                     let sr_hz = explicit_sr
                         .or_else(|| {
-                            rate.filter(|&r| r >= 8_000.0 && r <= 384_000.0)
+                            rate.filter(|r| (8_000.0..=384_000.0).contains(r))
                                 .map(|r| r.round() as u32)
                         })
                         .unwrap_or(48_000);
