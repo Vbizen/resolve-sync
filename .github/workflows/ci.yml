@@ -62,6 +62,13 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Ensure Metal Toolchain is installed (Xcode 26+)
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
+
       - name: Build universal Rust XCFramework & Swift bindings
         run: |
           chmod +x macos/scripts/build_rust_xcframework.sh
