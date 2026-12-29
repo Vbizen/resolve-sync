@@ -26,13 +26,20 @@ xcodebuild \
     -project ResolveSync.xcodeproj \
     -scheme ResolveSync \
     -configuration Release \
+    -destination "generic/platform=macOS" \
     -derivedDataPath build \
+    ARCHS="arm64 x86_64" \
+    ONLY_ACTIVE_ARCH=NO \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$VERSION" \
     CODE_SIGNING_ALLOWED=NO \
     build
 
 APP_PATH="$ROOT_DIR/macos/build/Build/Products/Release/ResolveSync.app"
+ARCHS_INFO="$(lipo -info "$APP_PATH/Contents/MacOS/ResolveSync")"
+echo "==> Verified binary architectures: $ARCHS_INFO"
+echo "$ARCHS_INFO" | grep -q "arm64"
+echo "$ARCHS_INFO" | grep -q "x86_64"
 DMG_PATH="$DIST_DIR/ResolveSync-${VERSION}-universal.dmg"
 ZIP_PATH="$DIST_DIR/ResolveSync-${VERSION}-universal.zip"
 
