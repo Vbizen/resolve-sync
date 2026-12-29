@@ -90,9 +90,11 @@ struct BottomStatusBarView: View {
         }
         .padding(.horizontal, DesignTokens.Space.md)
         .padding(.vertical, 6)
-        .background(.bar)
+        .background(DesignTokens.Colors.studioHeaderSurface)
         .overlay(alignment: .top) {
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.Colors.studioBorder)
+                .frame(height: 1)
         }
     }
 }

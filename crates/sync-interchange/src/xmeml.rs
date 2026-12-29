@@ -863,17 +863,17 @@ pub fn export_xmeml(
 
     writer.write_event(Event::Start(BytesStart::new("media")))?;
 
+    // Pre-group clips by TrackId once in O(n) to avoid O(tracks * clips) scans on large timelines.
+    let mut clips_by_track: HashMap<sync_model::TrackId, Vec<usize>> = HashMap::new();
+    for (idx, clip) in project.clips.iter().enumerate() {
+        clips_by_track.entry(clip.track_id).or_default().push(idx);
+    }
+
     // Partition camera and external audio tracks into non-overlapping lanes so synchronized
     // overlapping clips are NEVER silently moved or stacked illegally on a single XMEML track.
     let mut cam_lanes: Vec<(&sync_model::Track, Vec<usize>)> = Vec::new();
     for track in project.tracks.iter().filter(|t| t.kind == TrackKind::Camera) {
-        let mut indices: Vec<usize> = project
-            .clips
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.track_id == track.id)
-            .map(|(i, _)| i)
-            .collect();
+        let mut indices = clips_by_track.remove(&track.id).unwrap_or_default();
         for lane in partition_non_overlapping_indices(project, &mut indices, tl_fps) {
             cam_lanes.push((track, lane));
         }
@@ -885,13 +885,7 @@ pub fn export_xmeml(
         .iter()
         .filter(|t| t.kind == TrackKind::ExternalAudio)
     {
-        let mut indices: Vec<usize> = project
-            .clips
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.track_id == track.id)
-            .map(|(i, _)| i)
-            .collect();
+        let mut indices = clips_by_track.remove(&track.id).unwrap_or_default();
         for lane in partition_non_overlapping_indices(project, &mut indices, tl_fps) {
             ext_audio_lanes.push((track, lane));
         }

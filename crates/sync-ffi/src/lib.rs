@@ -11,8 +11,9 @@ use sync_interchange::{
     atomic_write_fcpxmld_bundle, atomic_write_string, build_aaf_export_plan, export_fcpxml,
     export_linked_aaf_native, export_otio, export_xmeml, has_amwa_aaf_sdk, parse_timeline_file,
     project_from_aaf_import_json, validate_aaf_plan_native, validate_exported_output,
-    validate_project_for_export, AafExportOptions, ExportFormatKind, FcpXmlExportOptions,
-    FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions, ValidationSeverity, XmemlExportOptions,
+    validate_fcpxml_output, validate_project_for_export, AafExportOptions, ExportFormatKind,
+    FcpXmlExportOptions, FcpXmlTimelineMode, FcpXmlVersion, OtioExportOptions, ValidationSeverity,
+    XmemlExportOptions,
 };
 use sync_model::{
     Clip, ClipOrderPolicy, DriftExportMode, DriftWarning, ExportCleanupOptions, FrameRate,
@@ -710,6 +711,7 @@ impl From<FfiFcpXmlVersion> for FcpXmlVersion {
 pub enum FfiFcpXmlTimelineMode {
     StackedTimeline,
     NativeMulticam,
+    BothTimelineAndMulticam,
 }
 
 impl From<FfiFcpXmlTimelineMode> for FcpXmlTimelineMode {
@@ -717,6 +719,9 @@ impl From<FfiFcpXmlTimelineMode> for FcpXmlTimelineMode {
         match m {
             FfiFcpXmlTimelineMode::StackedTimeline => FcpXmlTimelineMode::StackedTimeline,
             FfiFcpXmlTimelineMode::NativeMulticam => FcpXmlTimelineMode::NativeMulticam,
+            FfiFcpXmlTimelineMode::BothTimelineAndMulticam => {
+                FcpXmlTimelineMode::BothTimelineAndMulticam
+            }
         }
     }
 }
@@ -735,6 +740,8 @@ pub struct FfiFcpXmlExportOptions {
     pub include_drift_markers: bool,
     pub include_unmatched_markers: bool,
     pub cleanup: FfiExportCleanupOptions,
+    pub primary_video_track_id: Option<u32>,
+    pub master_audio_track_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -1195,6 +1202,10 @@ impl SyncSession {
         }
 
         let tl_mode: FcpXmlTimelineMode = opts.timeline_mode.into();
+        // Guarantee drift correction is never applied twice: if AutoSplitAtSilence or AutoBakeWav
+        // already handled drift in `prepare_project_for_export`, disable FCPXML <timeMap> stretch.
+        let effective_timemap_drift =
+            opts.apply_drift_correction && opts.cleanup.drift_export_mode == FfiDriftExportMode::Off;
         let xml = export_fcpxml(
             &prepared,
             &FcpXmlExportOptions {
@@ -1205,24 +1216,24 @@ impl SyncSession {
                 start_timecode_seconds: opts.start_timecode_seconds,
                 drop_frame: opts.drop_frame,
                 timeline_mode: tl_mode,
-                apply_drift_correction: opts.apply_drift_correction,
+                apply_drift_correction: effective_timemap_drift,
                 include_island_markers: opts.include_island_markers,
                 include_drift_markers: opts.include_drift_markers,
                 include_unmatched_markers: opts.include_unmatched_markers,
                 unmatched_mode: UnmatchedExportMode::KeepOnTrack,
+                primary_video_track_id: opts.primary_video_track_id.map(TrackId),
+                master_audio_track_id: opts.master_audio_track_id.map(TrackId),
             },
         )
         .map_err(|e| FfiError::Interchange {
             message: e.to_string(),
         })?;
 
-        if matches!(tl_mode, FcpXmlTimelineMode::StackedTimeline) {
-            let post = validate_exported_output(format_kind, &xml, &prepared);
-            if let Some(err) = post.first_error() {
-                return Err(FfiError::Interchange {
-                    message: format!("Export validation failed (existing file preserved): {err}"),
-                });
-            }
+        let post = validate_fcpxml_output(format_kind, &xml, &prepared, tl_mode);
+        if let Some(err) = post.first_error() {
+            return Err(FfiError::Interchange {
+                message: format!("Export validation failed (existing file preserved): {err}"),
+            });
         }
 
         if is_bundle {
@@ -1588,7 +1599,24 @@ impl SyncSession {
         }))
     }
 
+    /// Lock every already-synchronized clip (`Matched` or `Anchored`) so a follow-up Smart Re-Sync
+    /// preserves verified placements and focuses only on unmatched/unlocked clips.
+    pub fn lock_verified_clips(&self) -> u32 {
+        let mut guard = self.project.lock().unwrap();
+        let mut locked_count = 0u32;
+        for clip in &mut guard.clips {
+            if matches!(clip.status, SyncStatus::Synced { .. } | SyncStatus::Locked) {
+                clip.locked = true;
+                locked_count += 1;
+            }
+        }
+        locked_count
+    }
+
     /// Recursively scan `folder_path` and relink any offline clips whose media file is missing on disk.
+    /// Protects against duplicate filenames across cameras/cards (e.g. multiple Sony `C0001.MP4` files)
+    /// by disambiguating via content hash, exact file size, and matching parent directory names,
+    /// and refusing ambiguous ties instead of silently linking the wrong camera clip.
     pub fn relink_media_folder(&self, folder_path: String) -> Result<u32, FfiError> {
         use std::collections::HashMap;
         let root = Path::new(&folder_path);
@@ -1627,6 +1655,39 @@ impl SyncSession {
             }
         }
 
+        fn trailing_parent_match_score(orig: &Path, cand: &Path) -> u32 {
+            let orig_parts: Vec<String> = orig
+                .parent()
+                .map(|p| {
+                    p.components()
+                        .rev()
+                        .take(3)
+                        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let cand_parts: Vec<String> = cand
+                .parent()
+                .map(|p| {
+                    p.components()
+                        .rev()
+                        .take(3)
+                        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut score = 0u32;
+            for (a, b) in orig_parts.iter().zip(cand_parts.iter()) {
+                if a == b {
+                    score += 1;
+                } else {
+                    break;
+                }
+            }
+            score
+        }
+
+        let mut candidate_hash_cache: HashMap<PathBuf, Option<String>> = HashMap::new();
         let mut relinked = 0u32;
         let mut guard = self.project.lock().unwrap();
         for clip in &mut guard.clips {
@@ -1645,16 +1706,44 @@ impl SyncSession {
             let Some(candidates) = by_name.get(&fname) else {
                 continue;
             };
-            let chosen = if clip.media.file_size > 0 {
-                candidates
-                    .iter()
-                    .find(|(_, sz)| *sz == clip.media.file_size)
-                    .or_else(|| candidates.first())
+
+            let chosen: Option<(&PathBuf, u64)> = if candidates.len() == 1 {
+                let (p, sz) = &candidates[0];
+                Some((p, *sz))
             } else {
-                candidates.first()
+                // Multiple candidates share the exact same filename (e.g. Sony C0001.MP4 across cards).
+                // Score strictly by: (1) content hash match, (2) exact file size, (3) parent folder path match.
+                let mut scored: Vec<(u32, &PathBuf, u64)> = Vec::with_capacity(candidates.len());
+                for (p, sz) in candidates {
+                    let mut score = 0u32;
+                    if !clip.content_hash.is_empty() {
+                        let cand_hash = candidate_hash_cache
+                            .entry(p.clone())
+                            .or_insert_with(|| compute_file_content_hash(p).ok());
+                        if cand_hash.as_deref() == Some(clip.content_hash.as_str()) {
+                            score += 1000;
+                        }
+                    }
+                    if clip.media.file_size > 0 && *sz == clip.media.file_size {
+                        score += 100;
+                    }
+                    score += trailing_parent_match_score(&clip.media.path, p) * 10;
+                    scored.push((score, p, *sz));
+                }
+                scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+                if scored.len() >= 2 && (scored[0].0 == 0 || scored[0].0 == scored[1].0) {
+                    // Ambiguous tie across duplicate filenames — never silently relink the wrong camera!
+                    None
+                } else {
+                    scored.first().map(|(_, p, sz)| (*p, *sz))
+                }
             };
-            if let Some((new_path, _)) = chosen {
+
+            if let Some((new_path, new_size)) = chosen {
                 clip.media.path = new_path.clone();
+                if new_size > 0 {
+                    clip.media.file_size = new_size;
+                }
                 if let Ok(hash) = compute_file_content_hash(new_path) {
                     clip.content_hash = hash;
                 }
@@ -1971,27 +2060,222 @@ mod tests {
         let re_snap = reimported.snapshot();
         assert_eq!(re_snap.clips.len(), 2);
 
-        let fcpxml_path = tmp.join("out.fcpxml");
+        for (fname, mode) in [
+            ("out_stacked.fcpxml", FfiFcpXmlTimelineMode::StackedTimeline),
+            ("out_multicam.fcpxml", FfiFcpXmlTimelineMode::NativeMulticam),
+            (
+                "out_both.fcpxmld",
+                FfiFcpXmlTimelineMode::BothTimelineAndMulticam,
+            ),
+        ] {
+            let out_p = tmp.join(fname);
+            session
+                .export_fcpxml_to_file(
+                    out_p.to_string_lossy().into_owned(),
+                    FfiFcpXmlExportOptions {
+                        version: FfiFcpXmlVersion::V1_10,
+                        event_name: "Wedding".into(),
+                        width: 1920,
+                        height: 1080,
+                        start_timecode_seconds: 3600.0,
+                        drop_frame: false,
+                        timeline_mode: mode,
+                        apply_drift_correction: false,
+                        include_island_markers: true,
+                        include_drift_markers: true,
+                        include_unmatched_markers: true,
+                        cleanup: default_cleanup,
+                        primary_video_track_id: None,
+                        master_audio_track_id: None,
+                    },
+                )
+                .unwrap();
+            if fname.ends_with(".fcpxmld") {
+                assert!(out_p.join("Info.fcpxml").is_file());
+            } else {
+                assert!(out_p.is_file());
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn duplicate_sony_filenames_relink_to_correct_camera_and_refuse_ambiguous_ties() {
+        let tmp = std::env::temp_dir().join(format!(
+            "resolve_sync_relink_dup_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let card_a = tmp.join("CamA").join("CLIP");
+        let card_b = tmp.join("CamB").join("CLIP");
+        std::fs::create_dir_all(&card_a).unwrap();
+        std::fs::create_dir_all(&card_b).unwrap();
+
+        let file_a = card_a.join("C0001.MP4");
+        let file_b = card_b.join("C0001.MP4");
+        std::fs::write(&file_a, vec![1u8; 4096]).unwrap();
+        std::fs::write(&file_b, vec![2u8; 8192]).unwrap();
+
+        let session = SyncSession::new("DupTest".into(), FfiFrameRate::Fps23_976, None).unwrap();
+        let ta = session.add_track("Cam A".into(), FfiTrackKind::Camera);
+        let tb = session.add_track("Cam B".into(), FfiTrackKind::Camera);
+        {
+            let mut g = session.project.lock().unwrap();
+            g.add_clip(
+                TrackId(ta),
+                "C0001.MP4",
+                MediaMetadata {
+                    path: PathBuf::from("/OldDrive/CamA/CLIP/C0001.MP4"),
+                    file_size: 4096,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration_seconds: 10.0,
+                    frame_rate: Some(FrameRate::Fps23_976),
+                    ..Default::default()
+                },
+                "old_hash_a".into(),
+            );
+            g.add_clip(
+                TrackId(tb),
+                "C0001.MP4",
+                MediaMetadata {
+                    path: PathBuf::from("/OldDrive/CamB/CLIP/C0001.MP4"),
+                    file_size: 8192,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration_seconds: 10.0,
+                    frame_rate: Some(FrameRate::Fps23_976),
+                    ..Default::default()
+                },
+                "old_hash_b".into(),
+            );
+            // Ambiguous clip with zero size and unrelated parent folder must NOT guess blindly
+            g.add_clip(
+                TrackId(tb),
+                "C0001.MP4",
+                MediaMetadata {
+                    path: PathBuf::from("/MysteryDrive/UnknownFolder/C0001.MP4"),
+                    file_size: 0,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration_seconds: 10.0,
+                    frame_rate: Some(FrameRate::Fps23_976),
+                    ..Default::default()
+                },
+                String::new(),
+            );
+        }
+
+        let relinked = session
+            .relink_media_folder(tmp.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(relinked, 2, "Expected 2 unambiguous relinks and 1 refused tie");
+        let snap = session.snapshot();
+        assert_eq!(snap.clips[0].media.path, file_a.to_string_lossy());
+        assert_eq!(snap.clips[1].media.path, file_b.to_string_lossy());
+        assert_eq!(
+            snap.clips[2].media.path,
+            "/MysteryDrive/UnknownFolder/C0001.MP4"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn fcpxml_double_drift_guard_and_lock_verified_clips() {
+        let tmp = std::env::temp_dir().join(format!(
+            "resolve_sync_drift_guard_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let session = SyncSession::new("DriftGuard".into(), FfiFrameRate::Fps23_976, None).unwrap();
+        let t1 = session.add_track("Cam A".into(), FfiTrackKind::Camera);
+        let t2 = session.add_track("Zoom".into(), FfiTrackKind::ExternalAudio);
+        {
+            let mut g = session.project.lock().unwrap();
+            let c1 = g.add_clip(
+                TrackId(t1),
+                "CamA.mov",
+                MediaMetadata {
+                    path: PathBuf::from("/Volumes/Media/CamA.mov"),
+                    file_size: 0,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration_seconds: 600.0,
+                    frame_rate: Some(FrameRate::Fps23_976),
+                    ..Default::default()
+                },
+                "h1".into(),
+            );
+            let c2 = g.add_clip(
+                TrackId(t2),
+                "Zoom.wav",
+                MediaMetadata {
+                    path: PathBuf::from("/Volumes/Media/Zoom.wav"),
+                    file_size: 0,
+                    sample_rate: 48_000,
+                    channels: 2,
+                    duration_seconds: 600.0,
+                    frame_rate: None,
+                    ..Default::default()
+                },
+                "h2".into(),
+            );
+            g.clips[c1.0 as usize].status = SyncStatus::Synced {
+                confidence: SyncConfidence::High,
+                z_score: 25.0,
+            };
+            g.clips[c2.0 as usize].status = SyncStatus::Unmatched;
+            g.clips[c2.0 as usize].drift_warning = Some(DriftWarning {
+                ppm: 35.0,
+                estimated_slip_ms: 21.0,
+                estimated_slip_frames: 0.5,
+                reference_clip_id: c1,
+            });
+        }
+
+        // Only the Synced clip is locked by lock_verified_clips; Unmatched stays unlocked for retry
+        assert_eq!(session.lock_verified_clips(), 1);
+        let snap = session.snapshot();
+        assert!(snap.clips[0].locked);
+        assert!(!snap.clips[1].locked);
+
+        // Passing AutoSplitAtSilence + apply_drift_correction=true MUST suppress <timeMap>
+        let out_xml = tmp.join("guarded.fcpxml");
         session
             .export_fcpxml_to_file(
-                fcpxml_path.to_string_lossy().into_owned(),
+                out_xml.to_string_lossy().into_owned(),
                 FfiFcpXmlExportOptions {
                     version: FfiFcpXmlVersion::V1_10,
-                    event_name: "Wedding".into(),
+                    event_name: "Test".into(),
                     width: 1920,
                     height: 1080,
                     start_timecode_seconds: 3600.0,
                     drop_frame: false,
                     timeline_mode: FfiFcpXmlTimelineMode::StackedTimeline,
-                    apply_drift_correction: false,
+                    apply_drift_correction: true,
                     include_island_markers: true,
                     include_drift_markers: true,
                     include_unmatched_markers: true,
-                    cleanup: default_cleanup,
+                    cleanup: FfiExportCleanupOptions {
+                        unmatched_mode: FfiUnmatchedExportMode::KeepOnTrack,
+                        remove_common_gaps: false,
+                        cut_lone_recorder_audio: false,
+                        drift_export_mode: FfiDriftExportMode::AutoSplitAtSilence,
+                    },
+                    primary_video_track_id: None,
+                    master_audio_track_id: None,
                 },
             )
             .unwrap();
-        assert!(fcpxml_path.is_file());
+        let xml = std::fs::read_to_string(&out_xml).unwrap();
+        assert!(
+            !xml.contains("<timeMap>"),
+            "Double-drift guard failed: <timeMap> emitted while AutoSplitAtSilence was active"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

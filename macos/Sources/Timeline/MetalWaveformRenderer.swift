@@ -127,11 +127,12 @@ public final class MetalWaveformRenderer {
             let bucketCount = min(level.mins.count, level.maxs.count)
             guard bucketCount > 0 else { continue }
 
-            let headerInset: Double = row.height >= 48 ? 21.0 : 15.0
-            let waveHeight = max(6.0, Double(row.height) - headerInset - 5.0)
-            let laneTop = rowTop + headerInset - visibleMinY
+            let topStripeInset: Double = 3.0
+            let bottomTitleInset: Double = row.height >= 48 ? 19.0 : 14.0
+            let waveHeight = max(6.0, Double(row.height) - topStripeInset - bottomTitleInset - 2.0)
+            let laneTop = rowTop + topStripeInset + 1.0 - visibleMinY
             let midY = Float(laneTop + waveHeight * 0.5)
-            let halfH = Float(waveHeight * 0.44)
+            let halfH = Float(waveHeight * 0.45)
 
             let color = DesignTokens.Colors.clipWaveformSIMD(for: clip, kind: row.track.kind)
             let bucketSec = Double(level.samplesPerBucket) / Double(mm.sampleRate)

@@ -33,12 +33,12 @@ struct ClipInspectorView: View {
                             accentColor: waveColor
                         )
 
-                        // Sync Status Summary Card
-                        VStack(alignment: .leading, spacing: 6) {
+                        // Sync Status Summary Card + Anchor Lock Toggle
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text("Sync Status")
                                     .font(DesignTokens.Typography.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                                 Spacer()
                                 Text(syncStatusTitle(for: clip, isOffline: isOffline))
                                     .font(DesignTokens.Typography.caption.weight(.semibold))
@@ -48,16 +48,48 @@ struct ClipInspectorView: View {
                             if let note = clip.syncNote, !note.isEmpty {
                                 Text(note)
                                     .font(DesignTokens.Typography.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                                     .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            HStack {
+                                Button {
+                                    vm.toggleClipLock(clipId: clip.id)
+                                } label: {
+                                    Label(
+                                        clip.locked ? "Locked as Sync Anchor" : "Lock as Sync Anchor",
+                                        systemImage: clip.locked ? "lock.fill" : "lock.open"
+                                    )
+                                    .font(DesignTokens.Typography.caption.weight(.medium))
+                                    .foregroundStyle(clip.locked ? .white : DesignTokens.Colors.studioSubtleText)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        clip.locked
+                                            ? DesignTokens.Colors.lockedViolet.opacity(0.35)
+                                            : DesignTokens.Colors.studioElevatedSurface,
+                                        in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                                            .strokeBorder(
+                                                clip.locked ? DesignTokens.Colors.lockedViolet : DesignTokens.Colors.studioBorder,
+                                                lineWidth: 1
+                                            )
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(vm.progress.isSyncing)
+                                .help("Locked clips keep their exact timeline position when re-syncing")
+                                Spacer()
                             }
                         }
                         .padding(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(statusTint.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+                        .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
                         .overlay(
                             RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
-                                .strokeBorder(statusTint.opacity(0.32), lineWidth: 1)
+                                .strokeBorder(statusTint.opacity(0.55), lineWidth: 1)
                         )
 
                         if clip.media.isVfr {
@@ -212,6 +244,8 @@ struct ClipInspectorView: View {
                 )
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.Colors.studioPanelSurface)
     }
 
     private func metadataRow(_ label: String, _ value: String) -> some View {

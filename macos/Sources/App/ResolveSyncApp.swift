@@ -9,19 +9,25 @@ struct ResolveSyncApp: App {
     var body: some Scene {
         WindowGroup {
             SyncWorkspaceView(vm: vm, updater: updater)
-                .frame(minWidth: 820, minHeight: 540)
-                .preferredColorScheme(vm.appearance.colorScheme)
+                .frame(minWidth: 900, minHeight: 560)
+                .preferredColorScheme(.dark)
                 .onOpenURL { url in
                     vm.handleOpenedURL(url)
                 }
         }
-        .windowStyle(.titleBar)
-        .windowToolbarStyle(.unified)
-        .defaultSize(width: 1280, height: 780)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 1320, height: 800)
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates...") {
                     updater.checkForUpdates()
+                }
+            }
+
+            CommandGroup(after: .help) {
+                Divider()
+                Button("Export Diagnostic Report...") {
+                    TimelinePanels.exportDiagnostics(vm: vm)
                 }
             }
 
@@ -150,7 +156,7 @@ struct ResolveSyncApp: App {
 
         Settings {
             SyncSettingsView(vm: vm, exportConfig: vm.exportConfig, isSettingsWindow: true)
-                .preferredColorScheme(vm.appearance.colorScheme)
+                .preferredColorScheme(.dark)
         }
     }
 }

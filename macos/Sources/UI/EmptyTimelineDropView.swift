@@ -78,10 +78,10 @@ struct EmptyTimelineDropView: View {
             .padding(DesignTokens.Space.xxl + DesignTokens.Space.sm)
             .background(
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.panel)
-                    .fill(.regularMaterial)
+                    .fill(DesignTokens.Colors.studioPanelSurface)
                     .overlay(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.panel)
-                            .strokeBorder(.separator, lineWidth: 1)
+                            .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
                     )
             )
 
@@ -89,14 +89,22 @@ struct EmptyTimelineDropView: View {
         }
         .padding(DesignTokens.Space.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.Colors.timelineCanvasSwiftUI)
     }
 
     private func formatBadge(_ label: String) -> some View {
         Text(label)
             .font(DesignTokens.Typography.monoCode)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
             .padding(.horizontal, DesignTokens.Space.sm)
             .padding(.vertical, 3)
-            .background(.quaternary, in: Capsule())
+            .background(
+                DesignTokens.Colors.studioElevatedSurface,
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                    .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
+            )
     }
 }

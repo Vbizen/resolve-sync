@@ -62,12 +62,18 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
         .filter(|t| t.kind == TrackKind::ExternalAudio)
         .collect();
 
+    // Pre-group clips by TrackId once in O(n) to avoid O(tracks * clips) scans on large timelines.
+    let mut clips_by_track: std::collections::HashMap<sync_model::TrackId, Vec<&Clip>> =
+        std::collections::HashMap::new();
+    let cam_track_set: std::collections::HashSet<sync_model::TrackId> =
+        camera_tracks.iter().map(|t| t.id).collect();
+
     // Assign deterministic Resolve_OTIO Link Group IDs for each camera clip (linking V and A)
     let mut link_group_ids: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
     let mut next_link_id = 1u32;
     for clip in &project.clips {
-        let is_cam = camera_tracks.iter().any(|t| t.id == clip.track_id);
-        if is_cam {
+        clips_by_track.entry(clip.track_id).or_default().push(clip);
+        if cam_track_set.contains(&clip.track_id) {
             link_group_ids.insert(clip.id.0, next_link_id);
             next_link_id += 1;
         }
@@ -78,11 +84,10 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
     // 1. Video Tracks (V1..Vn), automatically allocating overflow tracks for overlapping clips
     //    so zero synchronized clips are ever silently shifted!
     for track in &camera_tracks {
-        let clips: Vec<&Clip> = project
-            .clips
-            .iter()
-            .filter(|c| c.track_id == track.id)
-            .collect();
+        let clips: Vec<&Clip> = clips_by_track
+            .get(&track.id)
+            .cloned()
+            .unwrap_or_default();
         let lanes = partition_clips_into_lanes(clips, tl_fps);
         for (lane_idx, lane_clips) in lanes.iter().enumerate() {
             let children = build_track_items(
@@ -116,11 +121,10 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
 
     // 2. Camera Scratch Audio Tracks (A1..An, linked to V1..Vn via Link Group ID)
     for track in &camera_tracks {
-        let clips: Vec<&Clip> = project
-            .clips
-            .iter()
-            .filter(|c| c.track_id == track.id && c.media.channels > 0)
-            .collect();
+        let clips: Vec<&Clip> = clips_by_track
+            .get(&track.id)
+            .map(|v| v.iter().copied().filter(|c| c.media.channels > 0).collect())
+            .unwrap_or_default();
         if clips.is_empty() {
             continue;
         }
@@ -158,11 +162,10 @@ pub fn export_otio(project: &Project, opts: &OtioExportOptions) -> Result<String
 
     // 3. External Audio Master Tracks (Zoom / Sound Devices / Tascam / Tentacle)
     for track in &audio_tracks {
-        let clips: Vec<&Clip> = project
-            .clips
-            .iter()
-            .filter(|c| c.track_id == track.id)
-            .collect();
+        let clips: Vec<&Clip> = clips_by_track
+            .get(&track.id)
+            .cloned()
+            .unwrap_or_default();
         let lanes = partition_clips_into_lanes(clips, tl_fps);
         for (lane_idx, lane_clips) in lanes.iter().enumerate() {
             let children = build_track_items(

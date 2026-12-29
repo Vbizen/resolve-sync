@@ -30,6 +30,19 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Run Rust workspace unit tests
         run: cargo test --workspace
 
@@ -59,6 +72,21 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
+      - name: Cache Cargo registry and macOS universal target artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/aarch64-apple-darwin/release/deps/
+            target/aarch64-apple-darwin/release/build/
+            target/x86_64-apple-darwin/release/deps/
+            target/x86_64-apple-darwin/release/build/
+          key: macos-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-universal-cargo-
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -86,10 +114,18 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Ad-hoc sign and zip universal ResolveSync.app
+      - name: Ad-hoc sign, verify universal binary & bundle smoke test, and zip ResolveSync.app
         run: |
           APP_PATH="macos/build/Build/Products/Release/ResolveSync.app"
           codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          ARCHS="$(lipo -info "$APP_PATH/Contents/MacOS/ResolveSync")"
+          echo "Binary architectures: $ARCHS"
+          echo "$ARCHS" | grep -q "arm64"
+          echo "$ARCHS" | grep -q "x86_64"
+          test -f "$APP_PATH/Contents/Resources/default.metallib"
+          test -d "$APP_PATH/Contents/Resources/aaf_vendor/aaf2"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/ResolveSync-macos-universal.zip
 

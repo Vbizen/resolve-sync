@@ -735,3 +735,339 @@ fn v091_fcpxml_versions_1_9_through_1_14_and_atomic_write_safety() {
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[test]
+fn fcpxml_native_multicam_and_both_modes_pass_structural_validation() {
+    use sync_interchange::{
+        export_fcpxml, validate_fcpxml_output, ExportFormatKind, FcpXmlExportOptions,
+        FcpXmlTimelineMode, FcpXmlVersion,
+    };
+    use sync_model::{IslandId, RationalTime, SyncConfidence, SyncIsland, SyncStatus};
+
+    let mut p = Project::new("Wedding_Ceremony", FrameRate::Fps23_976);
+    p.timeline_metadata.width = Some(3840);
+    p.timeline_metadata.height = Some(2160);
+    p.timeline_metadata.start_timecode_seconds = Some(3600.0);
+    p.timeline_metadata.drop_frame = Some(false);
+    p.timeline_metadata.audio_sample_rate = Some(96_000);
+
+    // Cam 1 starts LATE at 180s; Cam 2 starts at 0s -> smart default MUST pick Cam 2!
+    let cam1 = p.add_track("Cam A (Late)", TrackKind::Camera);
+    let cam2 = p.add_track("Cam B (Early)", TrackKind::Camera);
+    let rec1 = p.add_track("Zoom F6", TrackKind::ExternalAudio);
+    let rec2 = p.add_track("Tascam DR-40X", TrackKind::ExternalAudio);
+    p.tracks[cam1.0 as usize].mute_scratch_audio_on_export = true;
+    p.tracks[cam2.0 as usize].mute_scratch_audio_on_export = true;
+
+    let c1 = p.add_clip(
+        cam1,
+        "A001.MOV",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/CamA/A001.MOV"),
+            file_size: 2048,
+            sample_rate: 48_000,
+            channels: 4,
+            duration_seconds: 120.0,
+            frame_rate: Some(FrameRate::Fps59_94),
+            start_timecode: Some(RationalTime::snap_to_frame(3600.0, FrameRate::Fps59_94)),
+            ..Default::default()
+        },
+        "h_a1".into(),
+    );
+    p.clips[c1.0 as usize].timeline_offset_seconds = 180.0;
+    p.clips[c1.0 as usize].source_in_seconds = 2.0;
+    p.clips[c1.0 as usize].source_duration_seconds = Some(60.0);
+    p.clips[c1.0 as usize].status = SyncStatus::Synced {
+        confidence: SyncConfidence::High,
+        z_score: 22.0,
+    };
+
+    // Overlapping second clip on Cam A at 200.0s (inside 180..240) -> MUST spawn overflow angle, NEVER shift!
+    let c1_ov = p.add_clip(
+        cam1,
+        "A002_Overlap.MOV",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/CamA/A002.MOV"),
+            file_size: 2048,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 30.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            ..Default::default()
+        },
+        "h_a2".into(),
+    );
+    p.clips[c1_ov.0 as usize].timeline_offset_seconds = 200.0;
+    p.clips[c1_ov.0 as usize].status = SyncStatus::Synced {
+        confidence: SyncConfidence::High,
+        z_score: 19.0,
+    };
+
+    // Cam B starts earliest at 0.0s
+    let c2 = p.add_clip(
+        cam2,
+        "B001.MOV",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/CamB/B001.MOV"),
+            file_size: 4096,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: 260.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            ..Default::default()
+        },
+        "h_b1".into(),
+    );
+    p.clips[c2.0 as usize].timeline_offset_seconds = 0.0;
+    p.clips[c2.0 as usize].status = SyncStatus::Synced {
+        confidence: SyncConfidence::High,
+        z_score: 25.0,
+    };
+
+    // Silent B-roll unmatched clip -> goes into dedicated "Unmatched" angle!
+    let c_unmatched = p.add_clip(
+        cam2,
+        "B099_SilentBRoll.MOV",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/CamB/B099.MOV"),
+            file_size: 1024,
+            sample_rate: 48_000,
+            channels: 0,
+            duration_seconds: 15.0,
+            frame_rate: Some(FrameRate::Fps23_976),
+            ..Default::default()
+        },
+        "h_b99".into(),
+    );
+    p.clips[c_unmatched.0 as usize].timeline_offset_seconds = 270.0;
+    p.clips[c_unmatched.0 as usize].status = SyncStatus::Unmatched;
+
+    // External Recorder 1: 96 kHz, 6 channels, starts at 10.5s (verifies 96 kHz gap, NOT 48 kHz!)
+    let r1 = p.add_clip(
+        rec1,
+        "ZOOM_F6.WAV",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/Audio/ZOOM_F6.WAV"),
+            file_size: 8192,
+            sample_rate: 96_000,
+            channels: 6,
+            duration_seconds: 250.0,
+            frame_rate: None,
+            ..Default::default()
+        },
+        "h_r1".into(),
+    );
+    p.clips[r1.0 as usize].timeline_offset_seconds = 10.5;
+    p.clips[r1.0 as usize].status = SyncStatus::Synced {
+        confidence: SyncConfidence::High,
+        z_score: 30.0,
+    };
+
+    // External Recorder 2: 44.1 kHz, 2 channels, starts at 5.25s (verifies 44.1 kHz gap!)
+    let r2 = p.add_clip(
+        rec2,
+        "TASCAM_44K.WAV",
+        MediaMetadata {
+            path: PathBuf::from("/Volumes/Media/Audio/TASCAM_44K.WAV"),
+            file_size: 4096,
+            sample_rate: 44_100,
+            channels: 2,
+            duration_seconds: 255.0,
+            frame_rate: None,
+            ..Default::default()
+        },
+        "h_r2".into(),
+    );
+    p.clips[r2.0 as usize].timeline_offset_seconds = 5.25;
+    p.clips[r2.0 as usize].status = SyncStatus::Synced {
+        confidence: SyncConfidence::High,
+        z_score: 28.0,
+    };
+
+    p.islands.push(SyncIsland {
+        id: IslandId(0),
+        name: "Sync Group 1".into(),
+        start_seconds: 0.0,
+        duration_seconds: 260.0,
+        clip_ids: vec![c1, c1_ov, c2, r1, r2],
+        estimated_wall_time_unix: None,
+    });
+
+    for mode in [
+        FcpXmlTimelineMode::NativeMulticam,
+        FcpXmlTimelineMode::BothTimelineAndMulticam,
+    ] {
+        let mut opts = FcpXmlExportOptions::from_project(&p);
+        opts.version = FcpXmlVersion::V1_13;
+        opts.timeline_mode = mode;
+
+        let xml = export_fcpxml(&p, &opts).unwrap();
+        let report = validate_fcpxml_output(ExportFormatKind::Fcpxml, &xml, &p, mode);
+        assert!(
+            !report.has_errors(),
+            "Multicam validation failed for {mode:?}: {:?}",
+            report.issues
+        );
+
+        // Smart default camera MUST select Cam B (angle_1, starts at 0s) instead of late Cam A (angle_0, starts at 180s)
+        assert!(
+            xml.contains("<mc-source angleID=\"angle_1\" srcEnable=\"video\"/>"),
+            "Expected earliest camera angle_1 as active video source"
+        );
+        // Multi-recorder master audio MUST enable BOTH Zoom F6 (angle_2) and Tascam (angle_3)
+        assert!(
+            xml.contains("<mc-source angleID=\"angle_2\" srcEnable=\"audio\"/>"),
+            "Expected Zoom F6 audio angle enabled"
+        );
+        assert!(
+            xml.contains("<mc-source angleID=\"angle_3\" srcEnable=\"audio\"/>"),
+            "Expected Tascam audio angle enabled"
+        );
+        // Overflow angle created for overlapping Cam A clip (zero silent displacement!)
+        assert!(xml.contains("angle_0_ov2"), "Expected overflow angle for overlapping clip");
+        // Dedicated Unmatched angle created for unmatched B-roll
+        assert!(xml.contains("angleID=\"angle_unmatched\""), "Expected dedicated Unmatched angle");
+        // Exact 96 kHz and 44.1 kHz denominators preserved in audio gaps (not hardcoded 48000!)
+        assert!(xml.contains("audioRate=\"96000\""), "Expected 96 kHz asset audioRate");
+        assert!(xml.contains("audioRate=\"44100\""), "Expected 44.1 kHz asset audioRate");
+        assert!(xml.contains("audioChannels=\"6\""), "Expected 6ch Zoom F6 preserved");
+        assert!(xml.contains("audioChannels=\"4\""), "Expected 4ch Cam A preserved");
+        // Sync group marker preserved
+        assert!(xml.contains("Sync Group 1"), "Expected Sync Group marker preserved");
+    }
+
+    // Explicit user override for Primary Camera (Cam A) and Master Audio (Zoom F6 only)
+    let mut override_opts = FcpXmlExportOptions::from_project(&p);
+    override_opts.timeline_mode = FcpXmlTimelineMode::NativeMulticam;
+    override_opts.primary_video_track_id = Some(cam1);
+    override_opts.master_audio_track_id = Some(rec1);
+    let override_xml = export_fcpxml(&p, &override_opts).unwrap();
+    assert!(override_xml.contains("<mc-source angleID=\"angle_0\" srcEnable=\"video\"/>"));
+    assert!(override_xml.contains("<mc-source angleID=\"angle_2\" srcEnable=\"audio\"/>"));
+    assert!(!override_xml.contains("<mc-source angleID=\"angle_3\" srcEnable=\"audio\"/>"));
+    let override_report = validate_fcpxml_output(
+        ExportFormatKind::Fcpxml,
+        &override_xml,
+        &p,
+        FcpXmlTimelineMode::NativeMulticam,
+    );
+    assert!(!override_report.has_errors(), "{:?}", override_report.issues);
+}
+
+#[test]
+fn stress_1000_clips_all_formats_and_resolutions_validate_cleanly() {
+    use sync_interchange::{
+        build_aaf_export_plan, export_fcpxml, export_otio, export_xmeml, validate_exported_output,
+        validate_fcpxml_output, AafExportOptions, ExportFormatKind, FcpXmlExportOptions,
+        FcpXmlTimelineMode, OtioExportOptions, XmemlExportOptions,
+    };
+    use sync_model::{SyncConfidence, SyncStatus};
+
+    // 1,005 clips across 5 cameras + 2 external recorders, 3 islands, mixed FPS (23.976 + 59.94),
+    // mixed sample rates (44.1 / 48 / 96 / 192 kHz), vertical 1080x1920 resolution, non-zero start TC.
+    let mut p = Project::new("Wedding_1000Clip_Stress", FrameRate::Fps29_97);
+    p.timeline_metadata.width = Some(1080);
+    p.timeline_metadata.height = Some(1920);
+    p.timeline_metadata.start_timecode_seconds = Some(3600.0);
+    p.timeline_metadata.drop_frame = Some(true);
+    p.timeline_metadata.audio_sample_rate = Some(48_000);
+
+    let cam_tracks: Vec<_> = (1..=5)
+        .map(|i| p.add_track(format!("Camera {i}"), TrackKind::Camera))
+        .collect();
+    let rec_tracks: Vec<_> = (1..=2)
+        .map(|i| p.add_track(format!("Recorder {i}"), TrackKind::ExternalAudio))
+        .collect();
+
+    let srs = [44_100u32, 48_000, 96_000, 192_000];
+    for c_idx in 0..1000usize {
+        let cam_i = c_idx % cam_tracks.len();
+        let take = c_idx / cam_tracks.len();
+        let island_offset = (take / 70) as f64 * 1200.0;
+        let start_sec = island_offset + (take as f64) * 14.0 + (cam_i as f64) * 0.25;
+        let fps = if cam_i % 2 == 0 {
+            FrameRate::Fps29_97
+        } else {
+            FrameRate::Fps59_94
+        };
+        let cid = p.add_clip(
+            cam_tracks[cam_i],
+            format!("C{:04}.MP4", take + 1),
+            MediaMetadata {
+                path: PathBuf::from(format!("/Volumes/Shoot/Cam{}/C{:04}.MP4", cam_i + 1, take + 1)),
+                file_size: 100_000 + c_idx as u64,
+                sample_rate: 48_000,
+                channels: 2,
+                duration_seconds: 12.0,
+                frame_rate: Some(fps),
+                ..Default::default()
+            },
+            format!("hash_c_{c_idx}"),
+        );
+        p.clips[cid.0 as usize].timeline_offset_seconds = start_sec;
+        p.clips[cid.0 as usize].source_in_seconds = if c_idx % 5 == 0 { 1.0 } else { 0.0 };
+        p.clips[cid.0 as usize].source_duration_seconds = if c_idx % 5 == 0 { Some(10.0) } else { None };
+        p.clips[cid.0 as usize].status = if c_idx % 50 == 49 {
+            SyncStatus::Unmatched
+        } else {
+            SyncStatus::Synced {
+                confidence: SyncConfidence::High,
+                z_score: 20.0,
+            }
+        };
+    }
+
+    for r_idx in 0..5usize {
+        let rec_t = rec_tracks[r_idx % rec_tracks.len()];
+        let sr = srs[r_idx % srs.len()];
+        let cid = p.add_clip(
+            rec_t,
+            format!("REC_{r_idx}.WAV"),
+            MediaMetadata {
+                path: PathBuf::from(format!("/Volumes/Shoot/Audio/REC_{r_idx}.WAV")),
+                file_size: 500_000 + r_idx as u64,
+                sample_rate: sr,
+                channels: if r_idx % 2 == 0 { 4 } else { 2 },
+                duration_seconds: 600.0,
+                frame_rate: None,
+                ..Default::default()
+            },
+            format!("hash_r_{r_idx}"),
+        );
+        p.clips[cid.0 as usize].timeline_offset_seconds = r_idx as f64 * 700.0 + 0.0125;
+        p.clips[cid.0 as usize].status = SyncStatus::Synced {
+            confidence: SyncConfidence::High,
+            z_score: 24.0,
+        };
+    }
+
+    assert_eq!(p.clips.len(), 1005);
+
+    // 1. FCPXML Stacked, NativeMulticam, Both
+    for mode in [
+        FcpXmlTimelineMode::StackedTimeline,
+        FcpXmlTimelineMode::NativeMulticam,
+        FcpXmlTimelineMode::BothTimelineAndMulticam,
+    ] {
+        let mut fcp_opts = FcpXmlExportOptions::from_project(&p);
+        fcp_opts.timeline_mode = mode;
+        let xml = export_fcpxml(&p, &fcp_opts).unwrap();
+        let report = validate_fcpxml_output(ExportFormatKind::Fcpxml, &xml, &p, mode);
+        assert!(!report.has_errors(), "1005-clip FCPXML {mode:?} errors: {:?}", report.issues);
+    }
+
+    // 2. OTIO
+    let otio_json = export_otio(&p, &OtioExportOptions::from_project(&p)).unwrap();
+    let otio_report = validate_exported_output(ExportFormatKind::Otio, &otio_json, &p);
+    assert!(!otio_report.has_errors(), "1005-clip OTIO errors: {:?}", otio_report.issues);
+
+    // 3. XMEML v5
+    let xmeml = export_xmeml(&p, &XmemlExportOptions::from_project(&p)).unwrap();
+    let xmeml_report = validate_exported_output(ExportFormatKind::Xmeml, &xmeml, &p);
+    assert!(!xmeml_report.has_errors(), "1005-clip XMEML errors: {:?}", xmeml_report.issues);
+
+    // 4. AAF Plan
+    let aaf_plan = build_aaf_export_plan(&p, &AafExportOptions::default());
+    assert!(aaf_plan.tracks.len() >= 7);
+}
+
+

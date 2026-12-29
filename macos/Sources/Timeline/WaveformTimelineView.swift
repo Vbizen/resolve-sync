@@ -5,9 +5,10 @@ import SwiftUI
 public enum TimelineClipContextAction: Sendable {
     case showInfo(UInt32)
     case revealInFinder(UInt32)
+    case toggleLock(UInt32)
 }
 
-/// Pure Read-Only Color-Coded Metal Timeline Map + Synchronized AppKit Track Headers.
+/// DaVinci Studio Flat Dark Metal Timeline Map + Synchronized AppKit Track Headers.
 ///
 /// Architecture:
 /// - Hosts `ReadOnlyTrackHeaderNSView` (left 208 pt) + `NSScrollView` + stationary viewport-sized
@@ -15,12 +16,12 @@ public enum TimelineClipContextAction: Sendable {
 /// - Vertical scrolling synchronizes Track Headers, Canvas, and Metal waveforms synchronously on
 ///   AppKit's main runloop (0 SwiftUI re-renders per scroll frame, 0 `MTKView` backing-store resizes).
 /// - Diff-guarded `updateNSView` ignores unrelated SwiftUI updates (e.g. 4 Hz sync progress ticks).
-/// - Zero playhead, zero scrubbing, zero clip dragging, zero playback M/S clutter.
 public struct WaveformTimelineView: NSViewRepresentable {
     public let snapshot: FfiProjectSnapshot
     public let derived: WorkspaceDerivedStats
     public let mipmaps: [UInt32: FfiWaveformMipmaps]
     public let offlineClipIds: Set<UInt32>
+    public let lockedTrackIds: Set<UInt32>
     public let dataRevision: UInt64
     public let selectionRevision: UInt64
     public let isSyncing: Bool
@@ -36,12 +37,14 @@ public struct WaveformTimelineView: NSViewRepresentable {
     public let onClipContextAction: (TimelineClipContextAction) -> Void
     public let onZoomToFit: () -> Void
     public let onToggleScratchMute: (UInt32) -> Void
+    public let onToggleTrackLock: (UInt32) -> Void
 
     public init(
         snapshot: FfiProjectSnapshot,
         derived: WorkspaceDerivedStats,
         mipmaps: [UInt32: FfiWaveformMipmaps],
         offlineClipIds: Set<UInt32>,
+        lockedTrackIds: Set<UInt32> = [],
         dataRevision: UInt64,
         selectionRevision: UInt64,
         isSyncing: Bool,
@@ -55,12 +58,14 @@ public struct WaveformTimelineView: NSViewRepresentable {
         onViewportWidthChange: @escaping (CGFloat) -> Void = { _ in },
         onClipContextAction: @escaping (TimelineClipContextAction) -> Void = { _ in },
         onZoomToFit: @escaping () -> Void = {},
-        onToggleScratchMute: @escaping (UInt32) -> Void = { _ in }
+        onToggleScratchMute: @escaping (UInt32) -> Void = { _ in },
+        onToggleTrackLock: @escaping (UInt32) -> Void = { _ in }
     ) {
         self.snapshot = snapshot
         self.derived = derived
         self.mipmaps = mipmaps
         self.offlineClipIds = offlineClipIds
+        self.lockedTrackIds = lockedTrackIds
         self.dataRevision = dataRevision
         self.selectionRevision = selectionRevision
         self.isSyncing = isSyncing
@@ -75,6 +80,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         self.onClipContextAction = onClipContextAction
         self.onZoomToFit = onZoomToFit
         self.onToggleScratchMute = onToggleScratchMute
+        self.onToggleTrackLock = onToggleTrackLock
     }
 
     public func makeNSView(context: Context) -> CoordinatedTimelineContainerNSView {
@@ -98,6 +104,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         canvas.onClipContextAction = onClipContextAction
         canvas.onZoomToFit = onZoomToFit
         header.onToggleScratchMute = onToggleScratchMute
+        header.onToggleTrackLock = onToggleTrackLock
         container.onViewportWidthChange = onViewportWidthChange
 
         let dataChanged = force || container.lastDataRevision != dataRevision
@@ -122,6 +129,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
             canvas.offlineClipIds = offlineClipIds
             header.rows = derived.rows
             header.dividerY = derived.dividerY
+            header.lockedTrackIds = lockedTrackIds
         }
 
         if selectionChanged {
@@ -381,7 +389,9 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
     var dividerY: CGFloat? = nil
     var scrollY: CGFloat = 0
     var isSyncing: Bool = false
+    var lockedTrackIds: Set<UInt32> = []
     var onToggleScratchMute: ((UInt32) -> Void)?
+    var onToggleTrackLock: ((UInt32) -> Void)?
     weak var targetScrollView: NSScrollView?
 
     private static let truncatingStyle: NSParagraphStyle = {
@@ -403,19 +413,19 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
 
     private static let badgeAttrs: [NSAttributedString.Key: Any] = [
         .font: DesignTokens.Typography.trackHeaderBadgeFont,
-        .foregroundColor: NSColor.white,
+        .foregroundColor: NSColor(calibratedWhite: 0.94, alpha: 1.0),
         .paragraphStyle: centeredStyle,
     ]
 
     private static let titleAttrs: [NSAttributedString.Key: Any] = [
         .font: DesignTokens.Typography.trackHeaderTitleFont,
-        .foregroundColor: NSColor(calibratedWhite: 0.94, alpha: 1.0),
+        .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 1.0),
         .paragraphStyle: truncatingStyle,
     ]
 
     private static let metaAttrs: [NSAttributedString.Key: Any] = [
         .font: DesignTokens.Typography.trackHeaderMetaFont,
-        .foregroundColor: NSColor(calibratedWhite: 0.60, alpha: 1.0),
+        .foregroundColor: NSColor(calibratedWhite: 0.58, alpha: 1.0),
         .paragraphStyle: truncatingStyle,
     ]
 
@@ -429,22 +439,37 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
     private static let speakerMutedImage = makeSymbol(
         "speaker.slash.fill",
         accessibility: "Camera scratch audio muted on export",
-        color: NSColor(calibratedRed: 0.98, green: 0.60, blue: 0.16, alpha: 1.0)
+        color: NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.20, alpha: 1.0)
     )
     private static let speakerMutedDimImage = makeSymbol(
         "speaker.slash.fill",
         accessibility: "Camera scratch audio muted on export",
-        color: NSColor(calibratedRed: 0.98, green: 0.60, blue: 0.16, alpha: 0.45)
+        color: NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.20, alpha: 0.45)
     )
     private static let speakerActiveImage = makeSymbol(
         "speaker.wave.2",
         accessibility: "Camera scratch audio enabled on export",
-        color: NSColor(calibratedWhite: 0.62, alpha: 0.90)
+        color: NSColor(calibratedWhite: 0.60, alpha: 0.90)
     )
     private static let speakerActiveDimImage = makeSymbol(
         "speaker.wave.2",
         accessibility: "Camera scratch audio enabled on export",
-        color: NSColor(calibratedWhite: 0.62, alpha: 0.35)
+        color: NSColor(calibratedWhite: 0.60, alpha: 0.35)
+    )
+    private static let trackLockedImage = makeSymbol(
+        "lock.fill",
+        accessibility: "Track locked as sync anchor",
+        color: NSColor(calibratedRed: 0.88, green: 0.34, blue: 0.38, alpha: 1.0)
+    )
+    private static let trackUnlockedImage = makeSymbol(
+        "lock.open",
+        accessibility: "Lock all clips on track as sync anchor",
+        color: NSColor(calibratedWhite: 0.48, alpha: 0.85)
+    )
+    private static let trackLockDimImage = makeSymbol(
+        "lock",
+        accessibility: "Track lock disabled while syncing",
+        color: NSColor(calibratedWhite: 0.45, alpha: 0.35)
     )
 
     private var tooltipTag: NSView.ToolTipTag?
@@ -476,7 +501,9 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
         guard !isSyncing else { return }
         let pt = convert(event.locationInWindow, from: nil)
         guard pt.y > TimelineLayout.rulerHeight else { return }
-        if let row = hitTestMuteButtonRow(at: pt) {
+        if let row = hitTestLockButtonRow(at: pt) {
+            onToggleTrackLock?(row.id)
+        } else if let row = hitTestMuteButtonRow(at: pt) {
             onToggleScratchMute?(row.id)
         }
     }
@@ -488,6 +515,11 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
         userData data: UnsafeMutableRawPointer?
     ) -> String {
         guard point.y > TimelineLayout.rulerHeight else { return "" }
+        if let row = hitTestLockButtonRow(at: point) {
+            return lockedTrackIds.contains(row.id)
+                ? "Track locked as sync anchor (click to unlock)"
+                : "Lock track clips as sync anchor"
+        }
         if let row = hitTestMuteButtonRow(at: point) {
             return row.track.muteScratchAudioOnExport
                 ? "Camera scratch audio muted on export (click to unmute)"
@@ -496,20 +528,41 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
         return ""
     }
 
-    private func muteButtonRect(for row: TimelineTrackRow) -> CGRect {
+    private func lockButtonRect(for row: TimelineTrackRow) -> CGRect {
         let rowTop = row.y - scrollY
-        let btnSize: CGFloat = 24
+        let btnSize: CGFloat = 20
+        let rightOffset: CGFloat = row.track.kind == .camera ? 30 : 8
         return CGRect(
-            x: bounds.width - btnSize - 8,
+            x: bounds.width - btnSize - rightOffset,
             y: rowTop + (row.height - btnSize) * 0.5,
             width: btnSize,
             height: btnSize
         )
     }
 
+    private func muteButtonRect(for row: TimelineTrackRow) -> CGRect {
+        let rowTop = row.y - scrollY
+        let btnSize: CGFloat = 20
+        return CGRect(
+            x: bounds.width - btnSize - 6,
+            y: rowTop + (row.height - btnSize) * 0.5,
+            width: btnSize,
+            height: btnSize
+        )
+    }
+
+    private func hitTestLockButtonRow(at pt: NSPoint) -> TimelineTrackRow? {
+        for row in rows {
+            if lockButtonRect(for: row).insetBy(dx: -2, dy: -2).contains(pt) {
+                return row
+            }
+        }
+        return nil
+    }
+
     private func hitTestMuteButtonRow(at pt: NSPoint) -> TimelineTrackRow? {
         for row in rows where row.track.kind == .camera {
-            if muteButtonRect(for: row).insetBy(dx: -3, dy: -3).contains(pt) {
+            if muteButtonRect(for: row).insetBy(dx: -2, dy: -2).contains(pt) {
                 return row
             }
         }
@@ -546,26 +599,30 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
             ctx.addLine(to: CGPoint(x: rowRect.maxX, y: rowRect.maxY - 0.5))
             ctx.strokePath()
 
-            // Track badge (V1..Vn / A1..Am)
+            // DaVinci Resolve-style maroon-red bordered track badge (V1..Vn / A1..Am)
             let badgeW: CGFloat = 28
             let badgeH: CGFloat = 18
             let badgeRect = CGRect(
-                x: 9,
+                x: 8,
                 y: rowRect.midY - badgeH * 0.5,
                 width: badgeW,
                 height: badgeH
             )
-            let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-            ctx.setFillColor(DesignTokens.Colors.trackBadgeNSColor(kind: row.track.kind).cgColor)
+            let badgePath = CGPath(roundedRect: badgeRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil)
+            ctx.setFillColor(DesignTokens.Colors.trackBadgeFillNS.cgColor)
             ctx.addPath(badgePath)
             ctx.fillPath()
+            ctx.setStrokeColor(DesignTokens.Colors.trackBadgeBorderNS.cgColor)
+            ctx.setLineWidth(1.1)
+            ctx.addPath(badgePath)
+            ctx.strokePath()
             (row.badge as NSString).draw(
                 in: CGRect(x: badgeRect.minX, y: badgeRect.minY + 2.5, width: badgeW, height: 14),
                 withAttributes: Self.badgeAttrs
             )
 
             // Track name + clip count/duration metadata
-            let rightReserved: CGFloat = row.track.kind == .camera ? 34 : 10
+            let rightReserved: CGFloat = row.track.kind == .camera ? 54 : 32
             let textX = badgeRect.maxX + 8
             let textW = max(10, rowRect.width - textX - rightReserved)
             let titleY = rowRect.midY - 14
@@ -582,7 +639,24 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
                 withAttributes: Self.metaAttrs
             )
 
-            // Per-camera scratch-audio mute-on-export toggle (preserved feature; NOT playback M/S)
+            // DaVinci-style Track Lock icon (all tracks)
+            let isLocked = lockedTrackIds.contains(row.id)
+            let lockIcon: NSImage? = isSyncing
+                ? Self.trackLockDimImage
+                : (isLocked ? Self.trackLockedImage : Self.trackUnlockedImage)
+            if let img = lockIcon {
+                let btnRect = lockButtonRect(for: row)
+                let iconSize = img.size
+                let drawRect = CGRect(
+                    x: btnRect.midX - iconSize.width * 0.5,
+                    y: btnRect.midY - iconSize.height * 0.5,
+                    width: iconSize.width,
+                    height: iconSize.height
+                )
+                img.draw(in: drawRect)
+            }
+
+            // Per-camera scratch-audio mute-on-export toggle
             if row.track.kind == .camera {
                 let isMuted = row.track.muteScratchAudioOnExport
                 let icon: NSImage?
@@ -902,72 +976,92 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         let isSelected = (selectedClipId == clip.id)
         let isOffline = offlineClipIds.contains(clip.id)
 
-        let bodyColor = DesignTokens.Colors.clipBodyNSColor(for: clip, kind: row.track.kind)
-        let statusStripe = DesignTokens.Colors.statusNSColor(for: clip, isOffline: isOffline)
+        let bodyColor = DesignTokens.Colors.clipBodyNSColor(
+            for: clip,
+            kind: row.track.kind,
+            isSelected: isSelected
+        )
+        let topStripeColor: NSColor
+        if isOffline || clip.driftWarning != nil || clip.locked || clip.status == .unmatched {
+            topStripeColor = DesignTokens.Colors.statusNSColor(for: clip, isOffline: isOffline)
+        } else if let isl = clip.islandId {
+            topStripeColor = DesignTokens.Colors.islandNSColor(islandId: isl)
+        } else {
+            topStripeColor = DesignTokens.Colors.statusNSColor(for: clip, isOffline: false)
+        }
 
-        let bodyAlpha: CGFloat = isSelected ? 0.50 : (clip.status == .unmatched ? 0.24 : 0.34)
-        let borderAlpha: CGFloat = isSelected ? 1.0 : 0.78
-
-        let path = CGPath(roundedRect: rect, cornerWidth: DesignTokens.Radius.clip, cornerHeight: DesignTokens.Radius.clip, transform: nil)
+        let path = CGPath(
+            roundedRect: rect,
+            cornerWidth: DesignTokens.Radius.clip,
+            cornerHeight: DesignTokens.Radius.clip,
+            transform: nil
+        )
         ctx.saveGState()
         ctx.addPath(path)
         ctx.clip()
 
-        // Vivid Sync Group color-coded clip bar
-        ctx.setFillColor(bodyColor.withAlphaComponent(bodyAlpha).cgColor)
+        // 100% Opaque Solid DaVinci clip bar fill
+        ctx.setFillColor(bodyColor.cgColor)
         ctx.fill(rect)
 
-        // Subtle dark header strip for crisp readability
-        let titleBarH: CGFloat = row.height >= 48 ? 19 : 14
-        let titleStrip = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: titleBarH)
-        ctx.setFillColor(NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.08, alpha: 0.50).cgColor)
+        // Top 2.5 pt Sync Group / Status accent stripe
+        let stripeH: CGFloat = 2.5
+        ctx.setFillColor(topStripeColor.cgColor)
+        ctx.fill(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: stripeH))
+
+        // DaVinci-style solid dark bottom filename strip
+        let titleBarH: CGFloat = row.height >= 48 ? 18 : 13
+        let titleStripY = rect.maxY - titleBarH
+        let titleStrip = CGRect(x: rect.minX, y: titleStripY, width: rect.width, height: titleBarH)
+        ctx.setFillColor(NSColor(calibratedWhite: 0.05, alpha: 0.36).cgColor)
         ctx.fill(titleStrip)
-
-        // Top 2.5 pt status stripe (Green locked / Orange drift / Yellow low-conf / Red offline or unmatched)
-        let stripeRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: 2.5)
-        ctx.setFillColor(statusStripe.withAlphaComponent(0.96).cgColor)
-        ctx.fill(stripeRect)
-
-        // Subtle top glass inner sheen line below status stripe
-        ctx.setFillColor(NSColor.white.withAlphaComponent(0.11).cgColor)
-        ctx.fill(CGRect(x: rect.minX, y: rect.minY + 2.5, width: rect.width, height: 0.75))
+        // Hairline separating waveform area from bottom title strip
+        ctx.setFillColor(NSColor(calibratedWhite: 0.0, alpha: 0.32).cgColor)
+        ctx.fill(CGRect(x: rect.minX, y: titleStripY, width: rect.width, height: 1.0))
 
         if drawCpuWaveform, let mm = mipmaps[clip.id], !mm.levels.isEmpty {
+            let waveColor: NSColor = row.track.kind == .camera
+                ? NSColor(calibratedRed: 0.74, green: 0.84, blue: 0.92, alpha: 0.50)
+                : NSColor(calibratedRed: 0.74, green: 0.88, blue: 0.80, alpha: 0.82)
             drawWaveformCpu(
                 ctx: ctx,
                 clip: clip,
                 mipmaps: mm,
                 clipRect: rect,
-                titleBarHeight: titleBarH,
+                topInset: stripeH + 1,
+                bottomInset: titleBarH + 1,
                 dirtyRect: dirtyRect,
-                color: bodyColor.blended(withFraction: 0.52, of: .white) ?? bodyColor
+                color: waveColor
             )
         }
 
         if rect.width >= 26 {
             let titleAttrs = row.height >= 48 ? Self.clipTitleLargeAttrs : Self.clipTitleSmallAttrs
             var label = clip.name
+            if clip.locked {
+                label = "🔒 " + label
+            }
             if isOffline {
                 label = "⚠ OFFLINE • " + label
             } else if clip.media.isVfr {
                 label = "VFR • " + label
             }
 
-            // Right-aligned amber drift pill badge when clip is wide enough
+            // Right-aligned amber drift pill badge on bottom strip when clip is wide enough
             var reservedRight: CGFloat = 6
             if let dw = clip.driftWarning, rect.width >= 104, row.height >= 44 {
                 let badgeText = String(format: "⚠ %+.0f ppm", dw.ppm) as NSString
                 let textSize = badgeText.size(withAttributes: Self.driftBadgeAttrs)
                 let pillW = ceil(textSize.width) + 10
                 let pillH: CGFloat = 13
-                let pillX = rect.maxX - pillW - 5
-                let pillY = rect.minY + 4
+                let pillX = rect.maxX - pillW - 4
+                let pillY = titleStripY + (titleBarH - pillH) * 0.5
                 let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
-                let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 3.5, cornerHeight: 3.5, transform: nil)
-                ctx.setFillColor(NSColor(calibratedRed: 0.98, green: 0.62, blue: 0.18, alpha: 0.22).cgColor)
+                let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil)
+                ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.18, alpha: 0.25).cgColor)
                 ctx.addPath(pillPath)
                 ctx.fillPath()
-                ctx.setStrokeColor(NSColor(calibratedRed: 0.98, green: 0.62, blue: 0.18, alpha: 0.55).cgColor)
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.18, alpha: 0.70).cgColor)
                 ctx.setLineWidth(0.75)
                 ctx.addPath(pillPath)
                 ctx.strokePath()
@@ -975,26 +1069,32 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
                     at: CGPoint(x: pillX + 5, y: pillY + 0.5),
                     withAttributes: Self.driftBadgeAttrs
                 )
-                reservedRight = pillW + 10
+                reservedRight = pillW + 8
             } else if let dw = clip.driftWarning {
                 label += String(format: "  ⚡ %+.1f ppm", dw.ppm)
             }
 
             let textRect = CGRect(
-                x: rect.minX + 6,
-                y: rect.minY + 3.5,
-                width: max(0, rect.width - 6 - reservedRight),
-                height: titleBarH - 3
+                x: rect.minX + 5,
+                y: titleStripY + (row.height >= 48 ? 2.5 : 1.0),
+                width: max(0, rect.width - 5 - reservedRight),
+                height: titleBarH - 2
             )
             (label as NSString).draw(in: textRect, withAttributes: titleAttrs)
         }
 
         ctx.restoreGState()
 
+        // Crisp 1px DaVinci dark border (high-contrast bright border on selection)
         ctx.addPath(path)
-        let strokeColor = isSelected
-            ? NSColor.white
-            : bodyColor.withAlphaComponent(borderAlpha)
+        let strokeColor: NSColor
+        if isSelected {
+            strokeColor = NSColor(calibratedRed: 0.95, green: 0.36, blue: 0.32, alpha: 1.0)
+        } else if isOffline {
+            strokeColor = NSColor(calibratedRed: 0.94, green: 0.34, blue: 0.32, alpha: 0.95)
+        } else {
+            strokeColor = NSColor(calibratedWhite: 0.06, alpha: 0.95)
+        }
         ctx.setStrokeColor(strokeColor.cgColor)
         ctx.setLineWidth(isSelected ? 1.8 : 1.0)
         ctx.strokePath()
@@ -1005,7 +1105,8 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         clip: FfiClip,
         mipmaps: FfiWaveformMipmaps,
         clipRect: CGRect,
-        titleBarHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat,
         dirtyRect: NSRect,
         color: NSColor
     ) {
@@ -1015,16 +1116,16 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         let bucketCount = min(level.mins.count, level.maxs.count)
         guard bucketCount > 0 else { return }
 
-        let waveTop = clipRect.minY + titleBarHeight + 2
-        let waveHeight = max(6, clipRect.height - titleBarHeight - 5)
+        let waveTop = clipRect.minY + topInset
+        let waveHeight = max(6, clipRect.height - topInset - bottomInset)
         let midY = waveTop + waveHeight * 0.5
-        let halfH = waveHeight * 0.44
+        let halfH = waveHeight * 0.45
 
         let visMinX = max(clipRect.minX, dirtyRect.minX)
         let visMaxX = min(clipRect.maxX, dirtyRect.maxX)
         let bucketSec = Double(level.samplesPerBucket) / Double(mipmaps.sampleRate)
 
-        ctx.setStrokeColor(color.withAlphaComponent(clip.status == .unmatched ? 0.35 : 0.58).cgColor)
+        ctx.setStrokeColor(color.cgColor)
         ctx.setLineWidth(1.0)
         ctx.beginPath()
 
@@ -1046,7 +1147,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
     private func rectForClip(_ clip: FfiClip, row: TimelineTrackRow) -> CGRect {
         let x = TimelineLayout.leftPadding + CGFloat(clip.timelineOffsetSeconds) * pixelsPerSecond
         let w = max(6, CGFloat(clip.activeDurationSeconds) * pixelsPerSecond)
-        return CGRect(x: x, y: row.y + 2, width: w, height: max(12, row.height - 4))
+        return CGRect(x: x, y: row.y + 1, width: w, height: max(12, row.height - 2))
     }
 
     private func hitTestClip(at pt: NSPoint) -> FfiClip? {
@@ -1060,7 +1161,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         return nil
     }
 
-    // MARK: - Read-Only Click Inspection & Context Menu
+    // MARK: - Click Inspection & Context Menu
 
     override func mouseDown(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
@@ -1087,6 +1188,13 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             infoItem.target = self
             menu.addItem(infoItem)
 
+            let lockTitle = clip.locked ? "Unlock Clip" : "Lock Clip as Sync Anchor"
+            let lockItem = NSMenuItem(title: lockTitle, action: #selector(ctxToggleLock), keyEquivalent: "")
+            lockItem.target = self
+            menu.addItem(lockItem)
+
+            menu.addItem(.separator())
+
             let revealItem = NSMenuItem(title: "Reveal in Finder", action: #selector(ctxRevealInFinder), keyEquivalent: "")
             revealItem.target = self
             menu.addItem(revealItem)
@@ -1101,6 +1209,11 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
     @objc private func ctxShowInfo() {
         guard let cid = contextMenuClipId else { return }
         onClipContextAction?(.showInfo(cid))
+    }
+
+    @objc private func ctxToggleLock() {
+        guard let cid = contextMenuClipId else { return }
+        onClipContextAction?(.toggleLock(cid))
     }
 
     @objc private func ctxRevealInFinder() {

@@ -30,53 +30,103 @@ public enum ExportTargetNle: String, CaseIterable, Identifiable, Sendable {
 
 public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
     case auto
+    case otio
     case xmeml
     case fcpxml
-    case otio
     case aaf
-    case allCompatible
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .auto: return "Auto — Match imported format"
+        case .otio: return "OTIO — OpenTimelineIO (.otio)"
         case .xmeml: return "XML — XMEML v5 (.xml)"
         case .fcpxml: return "FCPXML — Final Cut Pro XML (.fcpxml)"
-        case .otio: return "OTIO — OpenTimelineIO (.otio)"
         case .aaf: return "AAF — Linked-Media AAF (.aaf)"
-        case .allCompatible: return "All Compatible Formats"
         }
     }
 
     public var compatibilityHint: String {
         switch self {
         case .auto: return "Preserves your original imported timeline format and validated version"
-        case .xmeml: return "Premiere Pro, DaVinci Resolve, and compatible XML editors"
-        case .fcpxml: return "Final Cut Pro and DaVinci Resolve"
         case .otio: return "DaVinci Resolve and OTIO-compatible editors"
+        case .xmeml: return "Premiere Pro, DaVinci Resolve, and compatible XML editors"
+        case .fcpxml: return "Final Cut Pro (Standard Timeline & Native Multicam) and DaVinci Resolve"
         case .aaf: return "Avid Media Composer, Pro Tools, and DaVinci Resolve"
-        case .allCompatible: return "Writes XML, FCPXML, OTIO, and AAF independently"
         }
     }
 
     public var fileExtension: String {
         switch self {
-        case .auto: return "xml"
+        case .auto: return "otio"
+        case .otio: return "otio"
         case .xmeml: return "xml"
         case .fcpxml: return "fcpxml"
-        case .otio: return "otio"
         case .aaf: return "aaf"
-        case .allCompatible: return "all"
         }
     }
 
     public var concreteFormats: [ExportFormat] {
         switch self {
-        case .allCompatible: return [.xmeml, .fcpxml, .otio, .aaf]
         case .auto: return [.otio]
         default: return [self]
         }
+    }
+}
+
+/// Unified Clock Drift choice presented in Export Advanced Options.
+/// Guarantees drift correction is never applied twice: `fcpxmlTimeMap` sets
+/// `driftExportMode = .off` and `applyDriftCorrection = true` (FCPXML only).
+public enum ExportDriftChoice: String, CaseIterable, Identifiable, Sendable {
+    case off
+    case autoSplitAtSilence
+    case autoBakeWav
+    case fcpxmlTimeMap
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Off — Markers Only (Default)"
+        case .autoSplitAtSilence: return "Auto-Split Long Audio at Silence"
+        case .autoBakeWav: return "Auto-Bake Drift-Free WAVs (_ConformedAudio/)"
+        case .fcpxmlTimeMap: return "FCPXML TimeMap Speed Stretch (Non-Destructive)"
+        }
+    }
+}
+
+/// Storage I/O concurrency mode for media probing and decoding (adaptive NAS / SMB throttling).
+public enum StorageIOMode: String, CaseIterable, Identifiable, Sendable {
+    case auto
+    case localSSD
+    case externalHDD
+    case nasSMB
+
+    private static let defaultsKey = "com.resolvesync.storageIOMode"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto (Detect SSD / HDD / NAS)"
+        case .localSSD: return "Local NVMe / SSD (Max Speed)"
+        case .externalHDD: return "External USB / HDD (Balanced)"
+        case .nasSMB: return "Synology NAS / SMB (Low Contention)"
+        }
+    }
+
+    public static func load() -> StorageIOMode {
+        guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
+              let mode = StorageIOMode(rawValue: raw)
+        else {
+            return .auto
+        }
+        return mode
+    }
+
+    public func save() {
+        UserDefaults.standard.set(rawValue, forKey: Self.defaultsKey)
     }
 }
 
@@ -85,6 +135,7 @@ public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
 @Observable
 public final class ExportConfiguration {
     private static let fcpxmlVersionDefaultsKey = "com.resolvesync.fcpxmlVersion"
+    private static let fcpxmlTimelineModeKey = "com.resolvesync.fcpxmlTimelineMode"
     private static let lastSuccessfulFormatKey = "com.resolvesync.lastSuccessfulExportFormat"
     private static let removeCommonGapsKey = "com.resolvesync.removeCommonGaps"
     private static let cutLoneRecorderAudioKey = "com.resolvesync.cutLoneRecorderAudio"
@@ -94,10 +145,11 @@ public final class ExportConfiguration {
     public var detectedSourceFormat: ExportFormat? = nil
     public var detectedIsFcpxmldBundle: Bool = false
     public var detectedSourceVersion: String? = nil
-    public var driftExportMode: FfiDriftExportMode = .off
+    public var driftChoice: ExportDriftChoice = .off
     public var directoryURL: URL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
         ?? FileManager.default.homeDirectoryForCurrentUser
     public var fileBaseName: String = "Untitled_synced"
+
     public var fcpxmlVersion: FfiFcpXmlVersion = ExportConfiguration.loadSavedFcpxmlVersion() {
         didSet {
             UserDefaults.standard.set(
@@ -107,7 +159,18 @@ public final class ExportConfiguration {
         }
     }
 
-    // Export cleanup preferences (safe non-destructive defaults for v0.9.1; preserve explicit user prefs)
+    public var fcpxmlTimelineMode: FfiFcpXmlTimelineMode = ExportConfiguration.loadSavedFcpxmlTimelineMode() {
+        didSet {
+            UserDefaults.standard.set(fcpxmlTimelineMode.rawKey, forKey: Self.fcpxmlTimelineModeKey)
+        }
+    }
+
+    /// Optional explicit primary camera track ID for Native Multicam / Both export (`nil` = Auto earliest camera).
+    public var primaryVideoTrackId: UInt32? = nil
+    /// Optional explicit master audio track ID for Native Multicam / Both export (`nil` = Auto all external recorders).
+    public var masterAudioTrackId: UInt32? = nil
+
+    // Export cleanup preferences (managed in Settings; safe non-destructive defaults for v0.9.1)
     public var unmatchedExportMode: FfiUnmatchedExportMode = ExportConfiguration.loadSavedUnmatchedMode() {
         didSet {
             UserDefaults.standard.set(unmatchedExportMode.rawKey, forKey: Self.unmatchedModeKey)
@@ -140,12 +203,23 @@ public final class ExportConfiguration {
     }
 
     public var activeExtensionLabel: String {
-        if format == .allCompatible { return "multi" }
         let target = resolvedSingleFormat
         if format == .auto && target == .fcpxml && detectedIsFcpxmldBundle {
             return "fcpxmld"
         }
         return target.fileExtension
+    }
+
+    public var driftExportMode: FfiDriftExportMode {
+        switch driftChoice {
+        case .off, .fcpxmlTimeMap: return .off
+        case .autoSplitAtSilence: return .autoSplitAtSilence
+        case .autoBakeWav: return .autoBakeWav
+        }
+    }
+
+    public var applyFcpxmlTimeMapDrift: Bool {
+        resolvedSingleFormat == .fcpxml && driftChoice == .fcpxmlTimeMap
     }
 
     public var cleanupOptions: FfiExportCleanupOptions {
@@ -163,15 +237,15 @@ public final class ExportConfiguration {
             .replacingOccurrences(of: "/", with: "-")
         let stem = cleanBase.isEmpty ? "\(fallbackTimelineName)_synced" : cleanBase
         let target = overrideFormat ?? resolvedSingleFormat
-        let ext = (format == .auto && overrideFormat == nil && target == .fcpxml && detectedIsFcpxmldBundle)
+        let ext = (format == .auto && target == .fcpxml && detectedIsFcpxmldBundle)
             ? "fcpxmld"
-            : (format == .auto && overrideFormat == .fcpxml && detectedIsFcpxmldBundle ? "fcpxmld" : target.fileExtension)
+            : target.fileExtension
         return directoryURL.appendingPathComponent("\(stem).\(ext)")
     }
 
     /// Persist last successful format ONLY after an export actually passes validation and finishes.
     public func recordSuccessfulExport(format exportedFormat: ExportFormat) {
-        guard exportedFormat != .auto && exportedFormat != .allCompatible else { return }
+        guard exportedFormat != .auto else { return }
         UserDefaults.standard.set(exportedFormat.rawValue, forKey: Self.lastSuccessfulFormatKey)
     }
 
@@ -183,6 +257,9 @@ public final class ExportConfiguration {
     ) {
         detectedSourceVersion = importedFormatVersion
         detectedIsFcpxmldBundle = false
+        primaryVideoTrackId = nil
+        masterAudioTrackId = nil
+
         if let imported = importedFormat {
             switch imported {
             case .xmeml: detectedSourceFormat = .xmeml
@@ -260,10 +337,21 @@ public final class ExportConfiguration {
         return parsed
     }
 
+    private static func loadSavedFcpxmlTimelineMode() -> FfiFcpXmlTimelineMode {
+        guard let raw = UserDefaults.standard.string(forKey: fcpxmlTimelineModeKey) else {
+            return .stackedTimeline
+        }
+        switch raw {
+        case "nativeMulticam": return .nativeMulticam
+        case "bothTimelineAndMulticam": return .bothTimelineAndMulticam
+        default: return .stackedTimeline
+        }
+    }
+
     private static func loadLastSuccessfulFormat() -> ExportFormat? {
         guard let raw = UserDefaults.standard.string(forKey: lastSuccessfulFormatKey),
               let fmt = ExportFormat(rawValue: raw),
-              fmt != .auto && fmt != .allCompatible
+              fmt != .auto
         else {
             return nil
         }
@@ -286,6 +374,16 @@ public final class ExportConfiguration {
         case "separateBRollTrack": return .separateBRollTrack
         case "exclude": return .exclude
         default: return .keepOnTrack
+        }
+    }
+}
+
+private extension FfiFcpXmlTimelineMode {
+    var rawKey: String {
+        switch self {
+        case .stackedTimeline: return "stackedTimeline"
+        case .nativeMulticam: return "nativeMulticam"
+        case .bothTimelineAndMulticam: return "bothTimelineAndMulticam"
         }
     }
 }

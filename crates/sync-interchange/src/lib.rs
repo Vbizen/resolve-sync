@@ -19,8 +19,8 @@ pub use otio::{export_otio, parse_otio, OtioExportOptions};
 pub use uri::{file_uri_to_path, path_to_file_uri};
 pub use validate::{
     atomic_write_bytes, atomic_write_fcpxmld_bundle, atomic_write_string,
-    validate_exported_output, validate_project_for_export, ExportFormatKind,
-    ExportValidationReport, ValidationIssue, ValidationSeverity,
+    validate_exported_output, validate_fcpxml_output, validate_project_for_export,
+    ExportFormatKind, ExportValidationReport, ValidationIssue, ValidationSeverity,
 };
 pub use xmeml::{export_xmeml, parse_xmeml, XmemlExportOptions};
 

@@ -33,6 +33,21 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
+      - name: Cache Cargo registry and macOS universal target artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/aarch64-apple-darwin/release/deps/
+            target/aarch64-apple-darwin/release/build/
+            target/x86_64-apple-darwin/release/deps/
+            target/x86_64-apple-darwin/release/build/
+          key: macos-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-universal-cargo-
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -77,12 +92,12 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Precision & Reliability
-            - **Original Timeline Metadata Preservation** — Preserves imported resolution (HD, UHD, DCI, vertical, custom), start timecode, DF/NDF selection, pixel aspect ratio, audio sample rate, and source trims instead of hardcoded 1920×1080 / 01:00:00:00 defaults.
-            - **Mixed Frame Rate & High-Frame-Rate Accuracy** — Adds exact rational support for `47.952`, `48`, `100`, `119.88`, and `120` fps, tightens approximate matching tolerance to `0.01`, tracks metadata provenance so inferred rates never overwrite physical media rates, and classifies mixed-rate normal-speed clips independently from retimed/interpreted clips.
-            - **Audio & Interchange Integrity** — Removes silent `48 kHz` sample-rate clamps (preserving `44.1 kHz` / `88.2 kHz` / `96 kHz` / `192 kHz`), preserves multichannel layouts (4/6/8+ ch), stops silent overlap displacement across XMEML, FCPXML, OTIO, and AAF via overflow tracks/lanes, fixes XMEML `<link>` clip indexes and source trims, adds FCPXML `1.12` and `1.14`, fixes `aaf_importer.py` timecode rate preservation, and adds `PCMDescriptor` metadata in `aaf_exporter.py`.
-            - **Safe Atomic Exports & Validation** — Runs pre-export and post-export re-parse validation before atomically replacing destination files (including `.fcpxmld` bundles), preserving existing files on failure.
-            - **Safer Defaults & Unified Export UI** — Defaults `Remove Common Gaps` and `Cut Lone Recorder Audio` to OFF, keeps unmatched clips on their original track by default, adds a unified format dropdown (`Auto`, `XML`, `FCPXML`, `OTIO`, `AAF`, `All Compatible Formats`), and adds a Pass 2 ambiguity guard so tied competing audio matches stay unmatched for review.
+            ## What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Precision, Reliability & FCP Native Multicam
+            - **DaVinci Resolve Flat Dark Studio UI** — Replaces Apple Liquid Glass chrome with a crisp 44pt charcoal top bar, separate dynamic workflow buttons (`Import`, dynamic `Synchronize`, `Reset`, `Settings`, `Export...`), 100% opaque solid video/audio timeline bars with bottom filename strips, maroon-red `V1/A1` track badges with Track & Clip Anchor Locking, and a wider 420pt Settings panel.
+            - **Final Cut Pro Native Multicam Export** — Exports `Standard Synchronized Timeline`, `Native Multicam Clip` (standalone `<mc-clip>` in `<event>` for instant Angle Viewer + ready `<project>`), or `Both Timeline & Multicam`, with overflow angles (zero silent displacement), smart earliest-camera & multi-recorder audio defaults, dedicated `Unmatched` angle, and full XML-reparse multicam validation.
+            - **Original Timeline Metadata & Mixed FPS Accuracy** — Preserves imported resolution (HD, UHD, DCI, vertical, custom), start timecode, DF/NDF, pixel aspect ratio, 44.1/48/96/192 kHz sample rates, multi-track 4ch/8ch audio counts, source trims, and HFR (`47.952`, `48`, `100`, `119.88`, `120` fps).
+            - **Smart Re-Sync, Crash Recovery & NAS Optimization** — Adds `Retry Unmatched` (locking verified clips) + `Undo Sync`, atomic background autosave & crash recovery, redacted Diagnostic Reports, duplicate Sony filename relink protection, thread-local DSP FFT buffer reuse, and adaptive local SSD / external HDD / Synology NAS SMB concurrency.
+            - **Safe Atomic Exports & Validation** — Pre-export and post-export validation across XML, FCPXML/FCPXMLD (v1.9–v1.14), OTIO, and AAF with overwrite confirmation and atomic file replacement.
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.

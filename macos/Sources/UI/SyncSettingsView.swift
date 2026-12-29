@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Reusable Synchronization & Cleanup Settings view shared by BOTH the compact toolbar
-/// settings popover (`isSettingsWindow == false`) and the native macOS Settings window (`⌘,`).
+/// Reusable DaVinci Dark Studio Synchronization & Cleanup Settings view shared by BOTH
+/// the wider 420pt toolbar settings popover (`isSettingsWindow == false`) and macOS Settings (`⌘,`).
 struct SyncSettingsView: View {
     @Bindable var vm: SyncWorkspaceViewModel
     @Bindable var exportConfig: ExportConfiguration
@@ -15,29 +15,37 @@ struct SyncSettingsView: View {
                 workspaceSection
             }
             .formStyle(.grouped)
-            .frame(width: 480, height: 470)
+            .scrollContentBackground(.hidden)
+            .background(DesignTokens.Colors.timelineCanvasSwiftUI)
+            .frame(width: 500, height: 490)
+            .preferredColorScheme(.dark)
         } else {
             VStack(alignment: .leading, spacing: DesignTokens.Space.md) {
-                Text("Synchronization Settings")
-                    .font(DesignTokens.Typography.sheetTitle)
+                HStack {
+                    Label("Synchronization Settings", systemImage: "slider.horizontal.3")
+                        .font(DesignTokens.Typography.sheetTitle)
+                        .foregroundStyle(.white)
+                    Spacer()
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Audio Sync Mode")
                         .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Picker("Audio Sync Mode", selection: $vm.syncMode) {
                         Text("Normal (Fast)").tag(FfiSyncMode.normal)
                         Text("Bad Audio (Reverb Rescue)").tag(FfiSyncMode.deepBadAudio)
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .frame(maxWidth: .infinity)
                     .accessibilityLabel("Audio Sync Mode")
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Timecode / Audio LTC")
                         .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Picker("Timecode / Audio LTC", selection: $vm.timecodeSyncPolicy) {
                         Text("Auto (Safe)").tag(FfiTimecodeSyncPolicy.auto)
                         Text("Off (Pure Audio)").tag(FfiTimecodeSyncPolicy.off)
@@ -45,13 +53,14 @@ struct SyncSettingsView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+                    .frame(maxWidth: .infinity)
                     .accessibilityLabel("Timecode and Audio LTC Policy")
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Clip Order Hint")
                         .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Picker("Clip Order Hint", selection: $vm.clipOrderPolicy) {
                         Text("Auto (Wrong-Clock Safe)").tag(FfiClipOrderPolicy.auto)
                         Text("By Date & Time").tag(FfiClipOrderPolicy.byDateTime)
@@ -59,15 +68,16 @@ struct SyncSettingsView: View {
                         Text("Ignore Order").tag(FfiClipOrderPolicy.ignore)
                     }
                     .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Clip Order Hint")
                 }
 
-                Divider()
+                Divider().overlay(DesignTokens.Colors.studioBorder)
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Unsynced Clips Placement")
                         .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Picker("Unsynced Clips Placement", selection: $exportConfig.unmatchedExportMode) {
                         Text("Keep on Original Track (Default)").tag(FfiUnmatchedExportMode.keepOnTrack)
                         Text("Chronological on Track").tag(FfiUnmatchedExportMode.chronologicalInPlace)
@@ -75,31 +85,48 @@ struct SyncSettingsView: View {
                         Text("Exclude from Export").tag(FfiUnmatchedExportMode.exclude)
                     }
                     .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityLabel("Unsynced Clips Placement")
                 }
 
                 VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
                     Text("Optional Timeline Cleanup")
                         .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Toggle("Remove Common Gaps (> 2s → 1s)", isOn: $exportConfig.removeCommonGaps)
                         .font(DesignTokens.Typography.control)
                     Toggle("Cut Lone Recorder Audio (±2s handles)", isOn: $exportConfig.cutLoneRecorderAudio)
                         .font(DesignTokens.Typography.control)
                 }
 
-                Divider()
+                Divider().overlay(DesignTokens.Colors.studioBorder)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Storage I/O Concurrency (SSD / HDD / NAS)")
+                        .font(DesignTokens.Typography.caption)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                    Picker("Storage I/O Concurrency", selection: $vm.storageIOMode) {
+                        ForEach(StorageIOMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Storage I/O Concurrency")
+                }
 
                 HStack {
-                    Text("Appearance & cache in Settings (⌘,)")
+                    Text("Cache & Resolve Studio in Settings (⌘,)")
                         .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Spacer()
                 }
             }
             .disabled(vm.progress.isSyncing)
             .padding(DesignTokens.Space.lg)
-            .frame(width: 330)
+            .frame(width: 420)
+            .background(DesignTokens.Colors.studioPanelSurface)
+            .preferredColorScheme(.dark)
         }
     }
 
@@ -146,12 +173,11 @@ struct SyncSettingsView: View {
 
     private var workspaceSection: some View {
         Section("Workspace & Storage") {
-            Picker("Appearance", selection: $vm.appearance) {
-                ForEach(AppAppearancePreference.allCases) { pref in
-                    Text(pref.displayName).tag(pref)
+            Picker("Storage I/O", selection: $vm.storageIOMode) {
+                ForEach(StorageIOMode.allCases) { mode in
+                    Text(mode.displayName).tag(mode)
                 }
             }
-            .pickerStyle(.segmented)
 
             LabeledContent("DaVinci Resolve Studio") {
                 HStack(spacing: DesignTokens.Space.sm) {

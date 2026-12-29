@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// Native grouped macOS Export Sheet with pre-filled Output Folder & Filename,
-/// unified format selector (Auto, XML, FCPXML, OTIO, AAF, All Compatible Formats),
-/// preflight validation status, and collapsed advanced options.
+/// Flat DaVinci Dark Export Sheet with clean format ordering (Auto -> OTIO -> XML -> FCPXML -> AAF),
+/// FCPXML 3-mode multicam structure selector, preflight validation, overwrite confirmation,
+/// and collapsed Advanced Options (without duplicating Settings cleanup toggles).
 struct ExportTimelineSheet: View {
     @Bindable var vm: SyncWorkspaceViewModel
     @Bindable var exportConfig: ExportConfiguration
@@ -13,6 +13,24 @@ struct ExportTimelineSheet: View {
     @State private var exportError: String? = nil
     @State private var showAdvanced = false
     @State private var preflightReport: FfiExportValidationReport? = nil
+    @State private var showOverwriteAlert = false
+    @State private var pendingOverwritePath: String = ""
+
+    private var isFcpxmlActive: Bool {
+        exportConfig.resolvedSingleFormat == .fcpxml
+    }
+
+    private var isMulticamActive: Bool {
+        isFcpxmlActive && (exportConfig.fcpxmlTimelineMode == .nativeMulticam || exportConfig.fcpxmlTimelineMode == .bothTimelineAndMulticam)
+    }
+
+    private var cameraTracks: [FfiTrack] {
+        vm.snapshot.tracks.filter { $0.kind == .camera }
+    }
+
+    private var audioTracks: [FfiTrack] {
+        vm.snapshot.tracks.filter { $0.kind == .externalAudio }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -20,6 +38,7 @@ struct ExportTimelineSheet: View {
             HStack {
                 Label("Export Synced Timeline", systemImage: "square.and.arrow.up")
                     .font(DesignTokens.Typography.sheetTitle)
+                    .foregroundStyle(.white)
                 Spacer()
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -28,8 +47,9 @@ struct ExportTimelineSheet: View {
             .padding(.horizontal, DesignTokens.Space.xl)
             .padding(.top, DesignTokens.Space.lg)
             .padding(.bottom, DesignTokens.Space.md)
+            .background(DesignTokens.Colors.studioHeaderSurface)
 
-            Divider()
+            Divider().overlay(DesignTokens.Colors.studioBorder)
 
             Form {
                 Section("Output File") {
@@ -38,10 +58,10 @@ struct ExportTimelineSheet: View {
                             TextField("Filename", text: $exportConfig.fileBaseName)
                                 .textFieldStyle(.roundedBorder)
                                 .accessibilityLabel("Export Filename")
-                            Text(exportConfig.format == .allCompatible ? ".+" : ".\(exportConfig.activeExtensionLabel)")
+                            Text(".\(exportConfig.activeExtensionLabel)")
                                 .font(DesignTokens.Typography.monoCode)
                                 .foregroundStyle(.secondary)
-                                .frame(width: 62, alignment: .leading)
+                                .frame(width: 68, alignment: .leading)
                         }
                     }
 
@@ -75,6 +95,9 @@ struct ExportTimelineSheet: View {
                     }
                     .accessibilityLabel("Export Timeline Format")
                     .onChange(of: exportConfig.format) { _, _ in
+                        if !isFcpxmlActive && exportConfig.driftChoice == .fcpxmlTimeMap {
+                            exportConfig.driftChoice = .off
+                        }
                         refreshPreflight()
                     }
 
@@ -82,7 +105,14 @@ struct ExportTimelineSheet: View {
                         .font(DesignTokens.Typography.caption)
                         .foregroundStyle(.secondary)
 
-                    if exportConfig.resolvedSingleFormat == .fcpxml || exportConfig.format == .allCompatible {
+                    if isFcpxmlActive {
+                        Picker("FCPXML Structure", selection: $exportConfig.fcpxmlTimelineMode) {
+                            Text("Standard Synchronized Timeline").tag(FfiFcpXmlTimelineMode.stackedTimeline)
+                            Text("Native Multicam Clip (Angle Viewer)").tag(FfiFcpXmlTimelineMode.nativeMulticam)
+                            Text("Both Timeline & Multicam").tag(FfiFcpXmlTimelineMode.bothTimelineAndMulticam)
+                        }
+                        .accessibilityLabel("FCPXML Structure")
+
                         Picker("FCPXML Version", selection: $exportConfig.fcpxmlVersion) {
                             Text("v1.9").tag(FfiFcpXmlVersion.v19)
                             Text("v1.10").tag(FfiFcpXmlVersion.v110)
@@ -128,27 +158,42 @@ struct ExportTimelineSheet: View {
                             set: { _ in vm.toggleAllCameraScratchMuteOnExport() }
                         ))
 
-                        Picker("Clock Drift", selection: $exportConfig.driftExportMode) {
-                            Text("Off — Markers Only (Default)").tag(FfiDriftExportMode.off)
-                            Text("Auto-Split Long Audio at Silence").tag(FfiDriftExportMode.autoSplitAtSilence)
-                            Text("Auto-Bake Drift-Free WAVs (_ConformedAudio/)").tag(FfiDriftExportMode.autoBakeWav)
+                        Picker("Clock Drift", selection: $exportConfig.driftChoice) {
+                            Text(ExportDriftChoice.off.displayName).tag(ExportDriftChoice.off)
+                            Text(ExportDriftChoice.autoSplitAtSilence.displayName).tag(ExportDriftChoice.autoSplitAtSilence)
+                            Text(ExportDriftChoice.autoBakeWav.displayName).tag(ExportDriftChoice.autoBakeWav)
+                            if isFcpxmlActive {
+                                Text(ExportDriftChoice.fcpxmlTimeMap.displayName).tag(ExportDriftChoice.fcpxmlTimeMap)
+                            }
                         }
                         .accessibilityLabel("Clock Drift Export Mode")
 
-                        Picker("Unmatched Clips", selection: $exportConfig.unmatchedExportMode) {
-                            Text("Keep on Original Track").tag(FfiUnmatchedExportMode.keepOnTrack)
-                            Text("Chronological on Track").tag(FfiUnmatchedExportMode.chronologicalInPlace)
-                            Text("Separate B-Roll Track").tag(FfiUnmatchedExportMode.separateBRollTrack)
-                            Text("Exclude from Export").tag(FfiUnmatchedExportMode.exclude)
-                        }
-                        .accessibilityLabel("Unmatched Clips Placement")
+                        if isMulticamActive {
+                            Picker("Primary Camera Angle", selection: $exportConfig.primaryVideoTrackId) {
+                                Text("Auto — Earliest Camera").tag(UInt32?.none)
+                                ForEach(cameraTracks, id: \.id) { track in
+                                    Text(track.name).tag(UInt32?.some(track.id))
+                                }
+                            }
+                            .accessibilityLabel("Primary Camera Angle")
 
-                        Toggle("Remove Common Gaps (> 2s → 1s)", isOn: $exportConfig.removeCommonGaps)
-                        Toggle("Cut Lone Recorder Audio (±2s handles)", isOn: $exportConfig.cutLoneRecorderAudio)
+                            Picker("Master Audio Angle", selection: $exportConfig.masterAudioTrackId) {
+                                Text("Auto — All External Recorders").tag(UInt32?.none)
+                                ForEach(audioTracks, id: \.id) { track in
+                                    Text(track.name).tag(UInt32?.some(track.id))
+                                }
+                                ForEach(cameraTracks, id: \.id) { track in
+                                    Text("\(track.name) (Camera Audio)").tag(UInt32?.some(track.id))
+                                }
+                            }
+                            .accessibilityLabel("Master Audio Angle")
+                        }
                     }
                 }
             }
             .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(DesignTokens.Colors.timelineCanvasSwiftUI)
             .disabled(progress.isExporting)
 
             if let err = exportError {
@@ -163,10 +208,11 @@ struct ExportTimelineSheet: View {
                     Spacer()
                 }
                 .padding(.horizontal, DesignTokens.Space.xl)
-                .padding(.bottom, DesignTokens.Space.sm)
+                .padding(.vertical, DesignTokens.Space.sm)
+                .background(DesignTokens.Colors.studioHeaderSurface)
             }
 
-            Divider()
+            Divider().overlay(DesignTokens.Colors.studioBorder)
 
             // Footer Actions
             HStack(spacing: DesignTokens.Space.md) {
@@ -193,33 +239,63 @@ struct ExportTimelineSheet: View {
                 }
 
                 Button {
-                    exportError = nil
-                    Task {
-                        do {
-                            let urls = try await vm.performConfiguredExportAsync()
-                            dismiss()
-                            if !urls.isEmpty {
-                                NSWorkspace.shared.activateFileViewerSelecting(urls)
-                            }
-                        } catch {
-                            exportError = error.localizedDescription
-                        }
+                    let targetURL = exportConfig.outputURL(fallbackTimelineName: vm.snapshot.name)
+                    if FileManager.default.fileExists(atPath: targetURL.path) {
+                        pendingOverwritePath = targetURL.lastPathComponent
+                        showOverwriteAlert = true
+                    } else {
+                        runExport()
                     }
                 } label: {
                     Text(exportButtonTitle)
-                        .padding(.horizontal, DesignTokens.Space.sm)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                        .background(
+                            (progress.isExporting || preflightReport?.hasErrors == true)
+                                ? DesignTokens.Colors.studioElevatedSurface
+                                : DesignTokens.Colors.exportReadyAccent,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
                 .keyboardShortcut(.defaultAction)
-                .disabled(progress.isExporting || (preflightReport?.hasErrors == true && exportConfig.format != .allCompatible))
+                .disabled(progress.isExporting || (preflightReport?.hasErrors == true))
                 .accessibilityLabel("Export as \(exportConfig.format.displayName)")
             }
             .padding(.horizontal, DesignTokens.Space.xl)
             .padding(.vertical, DesignTokens.Space.md)
+            .background(DesignTokens.Colors.studioHeaderSurface)
         }
-        .frame(width: 560, height: 500)
+        .background(DesignTokens.Colors.timelineCanvasSwiftUI)
+        .frame(width: 580, height: isFcpxmlActive ? 540 : 480)
+        .preferredColorScheme(.dark)
         .onAppear {
             refreshPreflight()
+        }
+        .alert("Replace Existing File?", isPresented: $showOverwriteAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Replace", role: .destructive) {
+                runExport()
+            }
+        } message: {
+            Text("\"\(pendingOverwritePath)\" already exists in the selected folder. Replacing it uses safe atomic write so the existing file is preserved if validation fails.")
+        }
+    }
+
+    private func runExport() {
+        exportError = nil
+        Task {
+            do {
+                let urls = try await vm.performConfiguredExportAsync()
+                dismiss()
+                if !urls.isEmpty {
+                    NSWorkspace.shared.activateFileViewerSelecting(urls)
+                }
+            } catch {
+                exportError = error.localizedDescription
+            }
         }
     }
 
@@ -244,10 +320,7 @@ struct ExportTimelineSheet: View {
     }
 
     private var exportButtonTitle: String {
-        if exportConfig.format == .allCompatible {
-            return "Export All Formats"
-        }
-        return "Export .\(exportConfig.activeExtensionLabel.uppercased())"
+        "Export .\(exportConfig.activeExtensionLabel.uppercased())"
     }
 
     private func refreshPreflight() {

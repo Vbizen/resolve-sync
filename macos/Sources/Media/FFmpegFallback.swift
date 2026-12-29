@@ -99,7 +99,8 @@ public enum FFmpegFallback {
         var detectedFps: FfiFrameRate? = nil
         var isVfr = false
         var sampleRate: UInt32 = 48_000
-        var channels: UInt16 = 2
+        var totalChannels: Int = 0
+        var sawAudioStream = false
 
         func parseRationalRate(_ raw: String?) -> Double? {
             guard let raw else { return nil }
@@ -132,11 +133,12 @@ public enum FFmpegFallback {
                         }
                     }
                 } else if codecType == "audio" {
+                    sawAudioStream = true
                     if let srStr = stream["sample_rate"] as? String, let sr = UInt32(srStr), sr > 0 {
                         sampleRate = sr
                     }
                     if let ch = stream["channels"] as? Int, ch > 0 {
-                        channels = UInt16(ch)
+                        totalChannels += ch
                     }
                     if durationSec <= 0,
                        let durStr = stream["duration"] as? String,
@@ -147,6 +149,7 @@ public enum FFmpegFallback {
                 }
             }
         }
+        let channels: UInt16 = sawAudioStream ? UInt16(min(Int(UInt16.max), max(1, totalChannels))) : 0
 
         guard durationSec > 0 else { return nil }
         let startTcSeconds = timecodeTag.flatMap { TimecodeParsers.parseSmpteTimecode($0, fps: detectedFps) }

@@ -216,6 +216,13 @@ public final class SyncWorkspaceViewModel {
         didSet { appearance.save() }
     }
 
+    public var storageIOMode: StorageIOMode = StorageIOMode.load() {
+        didSet {
+            storageIOMode.save()
+            decoder.setStorageIOMode(storageIOMode)
+        }
+    }
+
     public private(set) var snapshot: FfiProjectSnapshot
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
     public private(set) var derived: WorkspaceDerivedStats
@@ -225,6 +232,9 @@ public final class SyncWorkspaceViewModel {
     public private(set) var isCheckingResolve: Bool = false
     public private(set) var isResolveBridgeBusy: Bool = false
     public private(set) var diskCacheSizeText: String = "Calculating..."
+    public private(set) var hasRecoverableAutosave: Bool = false
+    public private(set) var canUndoSync: Bool = false
+    public private(set) var lastExportValidationSummary: String? = nil
 
     // Monotonic diff revisions so WaveformTimelineView skips unrelated SwiftUI invalidations
     public private(set) var timelineDataRevision: UInt64 = 0
@@ -236,11 +246,13 @@ public final class SyncWorkspaceViewModel {
     public private(set) var hasUnsavedChanges: Bool = false
     public private(set) var recentProjectURLs: [URL] = []
     public private(set) var offlineClipIds: Set<UInt32> = []
+    public private(set) var lockedTrackIds: Set<UInt32> = []
     @ObservationIgnored private var cachedTotalMediaBytes: UInt64 = 0
     @ObservationIgnored private var preSyncClipOffsets: [UInt32: Double]? = nil
+    @ObservationIgnored private var undoSyncProjectJson: String? = nil
     @ObservationIgnored private var importGeneration: UInt64 = 0
 
-    // Read-Only Timeline Map Layout & Navigation (vertical scroll is owned natively in AppKit)
+    // Timeline Layout & Navigation (vertical scroll is owned natively in AppKit)
     public var videoTrackHeight: CGFloat = TrackHeightPreset.medium.videoHeight
     public var audioTrackHeight: CGFloat = TrackHeightPreset.medium.audioHeight
     public var customTrackHeights: [UInt32: CGFloat] = [:]
@@ -271,6 +283,11 @@ public final class SyncWorkspaceViewModel {
     @ObservationIgnored private let resolveBridge = ResolveBridgeService()
     @ObservationIgnored private let aafService = AafExportService()
     @ObservationIgnored private let cacheDirectory: String?
+    @ObservationIgnored private let recoveryFileURL: URL
+
+    public func recentDecoderFailures() -> [String] {
+        decoder.recentDecoderFailures()
+    }
 
     // MARK: - Computed Properties
 
@@ -339,6 +356,12 @@ public final class SyncWorkspaceViewModel {
             .path
         self.cacheDirectory = appCachePath
 
+        let appSupportURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.recoveryFileURL = appSupportURL
+            .appendingPathComponent("ResolveSync/Recovery", isDirectory: true)
+            .appendingPathComponent("autosave.syncproj")
+
         let initialSession = Self.makeEmptySession(cacheDir: appCachePath)
         let initialSnapshot = initialSession.snapshot()
         self.session = initialSession
@@ -353,6 +376,7 @@ public final class SyncWorkspaceViewModel {
         )
         // Instant UserDefaults read — never stalls launch on unmounted RAID/NAS volumes
         self.recentProjectURLs = RecentProjectsStore.loadUnchecked()
+        self.decoder.setStorageIOMode(self.storageIOMode)
     }
 
     private static func makeEmptySession(cacheDir: String?) -> SyncSession {
@@ -374,6 +398,16 @@ public final class SyncWorkspaceViewModel {
         if validated.map(\.path) != recentProjectURLs.map(\.path) {
             recentProjectURLs = validated
         }
+        let recURL = recoveryFileURL
+        let hasRecovery = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let exists = FileManager.default.fileExists(atPath: recURL.path)
+                continuation.resume(returning: exists)
+            }
+        }
+        if hasRecovery && snapshot.clips.isEmpty {
+            hasRecoverableAutosave = true
+        }
         await refreshDiskCacheSizeAsync()
     }
 
@@ -386,7 +420,84 @@ public final class SyncWorkspaceViewModel {
             audioTrackHeight: audioTrackHeight,
             customTrackHeights: customTrackHeights
         )
+        var lockedTracks: Set<UInt32> = []
+        let clipsByTrack = Dictionary(grouping: snapshot.clips, by: \.trackId)
+        for track in snapshot.tracks {
+            if let trackClips = clipsByTrack[track.id], !trackClips.isEmpty,
+               trackClips.allSatisfy(\.locked)
+            {
+                lockedTracks.insert(track.id)
+            }
+        }
+        lockedTrackIds = lockedTracks
         timelineDataRevision &+= 1
+    }
+
+    // MARK: - Track & Clip Anchor Locking
+
+    public func toggleTrackLock(trackId: UInt32) {
+        guard !progress.isSyncing else { return }
+        let nextLocked = !lockedTrackIds.contains(trackId)
+        _ = try? session.setTrackClipsLocked(trackId: trackId, locked: nextLocked)
+        snapshot = session.snapshot()
+        rebuildDerivedStats()
+        hasUnsavedChanges = true
+        scheduleBackgroundAutosave()
+        if let trackName = snapshot.tracks.first(where: { $0.id == trackId })?.name {
+            statusBanner = nextLocked
+                ? "Locked track '\(trackName)' as sync anchor."
+                : "Unlocked track '\(trackName)'."
+        }
+    }
+
+    public func toggleClipLock(clipId: UInt32) {
+        guard !progress.isSyncing,
+              let clip = snapshot.clips.first(where: { $0.id == clipId })
+        else { return }
+        let nextLocked = !clip.locked
+        try? session.setClipLocked(clipId: clipId, locked: nextLocked)
+        snapshot = session.snapshot()
+        rebuildDerivedStats()
+        hasUnsavedChanges = true
+        scheduleBackgroundAutosave()
+        statusBanner = nextLocked
+            ? "Locked '\(clip.name)' as sync anchor."
+            : "Unlocked '\(clip.name)'."
+    }
+
+    // MARK: - Background Atomic Autosave & Crash Recovery
+
+    private func scheduleBackgroundAutosave() {
+        guard !snapshot.clips.isEmpty else { return }
+        let activeSession = session
+        let recURL = recoveryFileURL
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.createDirectory(
+                at: recURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? activeSession.saveProject(projectPath: recURL.path)
+        }
+    }
+
+    private func clearAutosaveRecovery() {
+        hasRecoverableAutosave = false
+        let recURL = recoveryFileURL
+        DispatchQueue.global(qos: .utility).async {
+            try? FileManager.default.removeItem(at: recURL)
+        }
+    }
+
+    public func restoreRecoveredAutosave() {
+        let recURL = recoveryFileURL
+        hasRecoverableAutosave = false
+        guard FileManager.default.fileExists(atPath: recURL.path) else { return }
+        openProjectAsync(from: recURL)
+        statusBanner = "Restored recovered session — use File → Save Project As to save permanently."
+    }
+
+    public func discardRecoveredAutosave() {
+        clearAutosaveRecovery()
     }
 
     // MARK: - Read-Only Navigation, Selection & Track Height
@@ -527,9 +638,12 @@ public final class SyncWorkspaceViewModel {
         let emptyMeta = PostLoadMetadata(mipmaps: [:], offlineClipIds: [], totalMediaBytes: 0)
         replaceSession(fresh, snapshot: fresh.snapshot(), metadata: emptyMeta, projectURL: nil, sourceURL: nil)
         preSyncClipOffsets = nil
+        undoSyncProjectJson = nil
+        canUndoSync = false
         lastMetrics = nil
         statusBanner = nil
         pixelsPerSecond = 14.0
+        clearAutosaveRecovery()
     }
 
     // MARK: - Instant 4-Format Timeline Import (.otio, .fcpxml/.fcpxmld, .xml, .aaf, .syncproj)
@@ -590,9 +704,13 @@ public final class SyncWorkspaceViewModel {
                     MainActor.assumeIsolated {
                         guard let vm = vmRef.value, vm.importGeneration == gen else { return }
                         vm.replaceSession(imported, snapshot: finalSnap, metadata: meta, projectURL: nil, sourceURL: url)
+                        vm.undoSyncProjectJson = nil
+                        vm.canUndoSync = false
+                        vm.hasRecoverableAutosave = false
                         vm.progress.isImporting = false
                         vm.progress.progressText = "Ready"
                         vm.hasUnsavedChanges = true
+                        vm.scheduleBackgroundAutosave()
                         let offlineCount = meta.offlineClipIds.count
                         if offlineCount > 0 {
                             vm.statusBanner = "Opened '\(finalSnap.name)' (\(finalSnap.tracks.count) tracks, \(finalSnap.clips.count) clips, \(offlineCount) offline) — use File → Relink Media Folder if drives moved."
@@ -615,7 +733,7 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
-    // MARK: - Sync Execution
+    // MARK: - Sync Execution & Smart Re-Sync
 
     private static func formatDurationMs(_ ms: UInt64) -> String {
         if ms < 1000 { return "\(ms) ms" }
@@ -623,16 +741,60 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func runSync() {
+        runSyncInternal(overrideMode: nil, bannerOverridePrefix: nil)
+    }
+
+    /// Smart Re-Sync: locks all verified synchronized clips so their exact positions are preserved,
+    /// then retries unmatched clips using Deep Bad Audio / 4-Band Reverb Rescue.
+    public func retryUnmatchedClips() {
+        guard !progress.isSyncing, !progress.isImporting, !derived.unmatchedClips.isEmpty else { return }
+        if let beforeJson = try? session.serializeProjectJson() {
+            undoSyncProjectJson = beforeJson
+            canUndoSync = true
+        }
+        let locked = session.lockVerifiedClips()
+        snapshot = session.snapshot()
+        rebuildDerivedStats()
+        runSyncInternal(
+            overrideMode: .deepBadAudio,
+            bannerOverridePrefix: "Smart Re-Sync (kept \(locked) locked)"
+        )
+    }
+
+    /// Restores the timeline snapshot from immediately before the last synchronization pass.
+    public func undoLastSync() {
+        guard !progress.isSyncing, let json = undoSyncProjectJson else { return }
+        do {
+            try session.restoreProjectJson(json: json)
+            snapshot = session.snapshot()
+            undoSyncProjectJson = nil
+            canUndoSync = false
+            rebuildDerivedStats()
+            zoomToFitTimeline()
+            scheduleBackgroundAutosave()
+            statusBanner = "Restored previous synchronization state."
+        } catch {
+            statusBanner = "Unable to undo sync: \(error.localizedDescription)"
+        }
+    }
+
+    private func runSyncInternal(overrideMode: FfiSyncMode?, bannerOverridePrefix: String?) {
         guard !progress.isSyncing, !progress.isImporting, !snapshot.clips.isEmpty else { return }
         if !derived.hasCompletedSync {
             preSyncClipOffsets = Dictionary(
                 uniqueKeysWithValues: snapshot.clips.map { ($0.id, $0.timelineOffsetSeconds) }
             )
         }
+        if overrideMode == nil, let beforeJson = try? session.serializeProjectJson() {
+            undoSyncProjectJson = beforeJson
+            canUndoSync = true
+        }
+
         progress.beginSync(totalClips: UInt32(snapshot.clips.count))
 
         let activeSession = session
-        let activeMode = syncMode
+        let activeMode = overrideMode ?? syncMode
+        let savedUserMode = syncMode
         activeSession.setSyncMode(mode: activeMode)
         activeSession.setTimecodeSyncPolicy(policy: timecodeSyncPolicy)
         activeSession.setClipOrderPolicy(policy: clipOrderPolicy)
@@ -649,7 +811,7 @@ public final class SyncWorkspaceViewModel {
                     case .indexing: label = "Matching Acoustic Landmarks"
                     case .fineAligning:
                         label = activeMode == .deepBadAudio
-                            ? "Aligning (Bad Audio Mode)"
+                            ? "Aligning (Bad Audio Rescue)"
                             : "Fine-Aligning (GCC-PHAT)"
                     case .rescuing: label = "4-Band Reverb & Onset Rescue"
                     case .solving: label = "Solving Global Timeline"
@@ -664,6 +826,9 @@ public final class SyncWorkspaceViewModel {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let metrics = try activeSession.runSync(decoder: activeDecoder, progress: listener)
+                if overrideMode != nil {
+                    activeSession.setSyncMode(mode: savedUserMode)
+                }
                 let newSnapshot = activeSession.snapshot()
                 let meta = Self.collectPostLoadMetadata(session: activeSession, snapshot: newSnapshot)
 
@@ -678,17 +843,19 @@ public final class SyncWorkspaceViewModel {
                         vm.rebuildDerivedStats()
                         vm.zoomToFitTimeline()
                         vm.hasUnsavedChanges = true
+                        vm.scheduleBackgroundAutosave()
 
                         let totalStr = Self.formatDurationMs(metrics.totalMs)
                         let cacheNote = metrics.cacheHits > 0 ? " • \(metrics.cacheHits) cached" : ""
+                        let prefix = bannerOverridePrefix.map { "\($0) — " } ?? ""
                         vm.progress.finishSync(
-                            summary: "Synced \(metrics.syncedClips)/\(newSnapshot.clips.count) clips across \(metrics.islandsFound) group(s) in \(totalStr)\(cacheNote)"
+                            summary: "\(prefix)Synced \(metrics.syncedClips)/\(newSnapshot.clips.count) clips across \(metrics.islandsFound) group(s) in \(totalStr)\(cacheNote)"
                         )
 
                         if metrics.driftWarnings > 0 {
                             vm.statusBanner = "⚠️ \(metrics.driftWarnings) clip(s) flagged with clock drift — see Issues log or choose Drift Fix on Export."
                         } else if metrics.unmatchedClips > 0 {
-                            vm.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) — open Issues log to inspect reasons."
+                            vm.statusBanner = "\(metrics.unmatchedClips) unmatched clip(s) — click Retry Unmatched or open Sync Log."
                         } else if !vm.derived.lowConfidenceClips.isEmpty {
                             vm.statusBanner = "Spot-check \(vm.derived.lowConfidenceClips.count) clip(s) rescued via 4-Band Reverb Rescue."
                         } else {
@@ -700,6 +867,9 @@ public final class SyncWorkspaceViewModel {
                     }
                 }
             } catch {
+                if overrideMode != nil {
+                    activeSession.setSyncMode(mode: savedUserMode)
+                }
                 let message = error.localizedDescription
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
@@ -864,6 +1034,10 @@ public final class SyncWorkspaceViewModel {
                                 session: activeSession,
                                 to: tmp,
                                 version: ver,
+                                timelineMode: .stackedTimeline,
+                                applyDriftCorrection: false,
+                                primaryVideoTrackId: nil,
+                                masterAudioTrackId: nil,
                                 snapshot: currentSnap,
                                 cleanup: cleanup
                             )
@@ -892,36 +1066,36 @@ public final class SyncWorkspaceViewModel {
         case .fcpxml: key = "fcpxml"
         case .otio: key = "otio"
         case .aaf: key = "aaf"
-        case .auto, .allCompatible: key = "otio"
+        case .auto: key = "otio"
         }
-        return session.validateExportPreflight(format: key)
+        let report = session.validateExportPreflight(format: key)
+        lastExportValidationSummary = "\(key.uppercased()): \(report.summary)"
+        return report
     }
 
     /// Exports directly to `exportConfig.outputURL` off `@MainActor` so long WAV-baking
     /// or AAF conversions never freeze the UI. Returns all successfully written URLs.
     public func performConfiguredExportAsync() async throws -> [URL] {
-        let selectedFormat = exportConfig.format
-        let targets: [ExportFormat] = selectedFormat == .allCompatible
-            ? [.xmeml, .fcpxml, .otio, .aaf]
-            : [exportConfig.resolvedSingleFormat]
+        let targetFormat = exportConfig.resolvedSingleFormat
         let ver = exportConfig.fcpxmlVersion
+        let tlMode = exportConfig.fcpxmlTimelineMode
+        let applyTimeMapDrift = exportConfig.applyFcpxmlTimeMapDrift
+        let primaryCamId = exportConfig.primaryVideoTrackId
+        let masterAudId = exportConfig.masterAudioTrackId
         let cleanup = exportConfig.cleanupOptions
         let currentSnap = snapshot
         let activeSession = session
         let aafSvc = aafService
-        let destPairs: [(ExportFormat, URL)] = targets.map { fmt in
-            (fmt, exportConfig.outputURL(fallbackTimelineName: currentSnap.name, overrideFormat: fmt))
-        }
+        let dest = exportConfig.outputURL(fallbackTimelineName: currentSnap.name, overrideFormat: targetFormat)
 
         progress.isExporting = true
         defer { progress.isExporting = false }
 
-        let (exportedURLs, succeededFormats, bannerMsg, firstError): ([URL], [ExportFormat], String, Error?) =
+        let (exportedURLs, succeededFormats, bannerMsg, validationNote, firstError): ([URL], [ExportFormat], String, String, Error?) =
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     var okURLs: [URL] = []
                     var okFormats: [ExportFormat] = []
-                    var failures: [String] = []
                     var firstErr: Error? = nil
 
                     let width = currentSnap.width ?? 1920
@@ -929,87 +1103,95 @@ public final class SyncWorkspaceViewModel {
                     let startTc = currentSnap.startTimecodeSeconds ?? 3600.0
                     let dropFrame = currentSnap.dropFrame ?? false
 
-                    for (fmt, dest) in destPairs {
-                        do {
-                            try FileManager.default.createDirectory(
-                                at: dest.deletingLastPathComponent(),
-                                withIntermediateDirectories: true
+                    do {
+                        try FileManager.default.createDirectory(
+                            at: dest.deletingLastPathComponent(),
+                            withIntermediateDirectories: true
+                        )
+                        switch targetFormat {
+                        case .otio:
+                            try activeSession.exportOtioToFile(
+                                outPath: dest.path,
+                                startTimecodeSeconds: startTc,
+                                includeMarkers: true,
+                                cleanup: cleanup
                             )
-                            switch fmt {
-                            case .otio:
-                                try activeSession.exportOtioToFile(
+                        case .fcpxml:
+                            try Self.writeFcpxml(
+                                session: activeSession,
+                                to: dest,
+                                version: ver,
+                                timelineMode: tlMode,
+                                applyDriftCorrection: applyTimeMapDrift,
+                                primaryVideoTrackId: primaryCamId,
+                                masterAudioTrackId: masterAudId,
+                                snapshot: currentSnap,
+                                cleanup: cleanup
+                            )
+                        case .xmeml:
+                            try activeSession.exportXmemlToFile(
+                                outPath: dest.path,
+                                width: width,
+                                height: height,
+                                startTimecodeSeconds: startTc,
+                                dropFrame: dropFrame,
+                                cleanup: cleanup
+                            )
+                        case .aaf:
+                            if activeSession.hasAmwaAafSdk() {
+                                try activeSession.exportLinkedAafToFile(
                                     outPath: dest.path,
-                                    startTimecodeSeconds: startTc,
-                                    includeMarkers: true,
+                                    includeVideo: true,
                                     cleanup: cleanup
                                 )
-                            case .fcpxml:
-                                try Self.writeFcpxml(
-                                    session: activeSession,
-                                    to: dest,
-                                    version: ver,
-                                    snapshot: currentSnap,
+                            } else {
+                                let tmpPlan = FileManager.default.temporaryDirectory
+                                    .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
+                                defer { try? FileManager.default.removeItem(at: tmpPlan) }
+                                try activeSession.exportAafPlanToFile(
+                                    outPath: tmpPlan.path,
+                                    includeVideo: true,
                                     cleanup: cleanup
                                 )
-                            case .xmeml:
-                                try activeSession.exportXmemlToFile(
-                                    outPath: dest.path,
-                                    width: width,
-                                    height: height,
-                                    startTimecodeSeconds: startTc,
-                                    dropFrame: dropFrame,
-                                    cleanup: cleanup
-                                )
-                            case .aaf:
-                                if activeSession.hasAmwaAafSdk() {
-                                    try activeSession.exportLinkedAafToFile(
-                                        outPath: dest.path,
-                                        includeVideo: true,
-                                        cleanup: cleanup
-                                    )
-                                } else {
-                                    let tmpPlan = FileManager.default.temporaryDirectory
-                                        .appendingPathComponent("resolvesync_aaf_plan_\(UUID().uuidString).json")
-                                    defer { try? FileManager.default.removeItem(at: tmpPlan) }
-                                    try activeSession.exportAafPlanToFile(
-                                        outPath: tmpPlan.path,
-                                        includeVideo: true,
-                                        cleanup: cleanup
-                                    )
-                                    _ = try aafSvc.exportLinkedAaf(fromPlanFile: tmpPlan, to: dest)
-                                }
-                            case .auto, .allCompatible:
-                                continue
+                                _ = try aafSvc.exportLinkedAaf(fromPlanFile: tmpPlan, to: dest)
                             }
-                            okURLs.append(dest)
-                            okFormats.append(fmt)
-                        } catch {
-                            if firstErr == nil { firstErr = error }
-                            failures.append("\(fmt.fileExtension.uppercased()): \(error.localizedDescription)")
+                        case .auto:
+                            break
                         }
+                        okURLs.append(dest)
+                        okFormats.append(targetFormat)
+                    } catch {
+                        firstErr = error
                     }
 
                     let msg: String
-                    if okURLs.count == 1 && failures.isEmpty {
-                        let f = okFormats[0]
-                        if f == .fcpxml {
-                            msg = "Exported \(okURLs[0].lastPathComponent) (FCPXML v\(ExportConfiguration.fcpxmlVersionLabel(ver)))"
+                    let valNote: String
+                    if let okDest = okURLs.first, firstErr == nil {
+                        if targetFormat == .fcpxml {
+                            let modeLabel: String
+                            switch tlMode {
+                            case .stackedTimeline: modeLabel = "Timeline"
+                            case .nativeMulticam: modeLabel = "Native Multicam"
+                            case .bothTimelineAndMulticam: modeLabel = "Timeline + Multicam"
+                            }
+                            msg = "Exported \(okDest.lastPathComponent) (FCPXML v\(ExportConfiguration.fcpxmlVersionLabel(ver)) · \(modeLabel))"
+                            valNote = "FCPXML v\(ExportConfiguration.fcpxmlVersionLabel(ver)) (\(modeLabel)): PASSED"
                         } else {
-                            msg = "Exported \(okURLs[0].lastPathComponent)"
+                            msg = "Exported \(okDest.lastPathComponent)"
+                            valNote = "\(targetFormat.fileExtension.uppercased()): PASSED"
                         }
-                    } else if failures.isEmpty {
-                        msg = "Exported \(okURLs.count) formats: \(okFormats.map { $0.fileExtension.uppercased() }.joined(separator: ", "))"
-                    } else if okURLs.isEmpty {
-                        msg = "Export failed — \(failures.joined(separator: "; "))"
                     } else {
-                        msg = "Exported \(okURLs.count) format(s); failed: \(failures.joined(separator: "; "))"
+                        let reason = firstErr?.localizedDescription ?? "Unknown export error"
+                        msg = "Export failed — \(reason)"
+                        valNote = "\(targetFormat.fileExtension.uppercased()): FAILED (\(AVFoundationMediaDecoder.redactPaths(in: reason)))"
                     }
-                    continuation.resume(returning: (okURLs, okFormats, msg, firstErr))
+                    continuation.resume(returning: (okURLs, okFormats, msg, valNote, firstErr))
                 }
             }
 
-        // Save export format preference ONLY after a successful single-format export.
-        if selectedFormat != .allCompatible, let firstOk = succeededFormats.first {
+        lastExportValidationSummary = validationNote
+        // Save export format preference ONLY after a successful validated export.
+        if let firstOk = succeededFormats.first {
             exportConfig.recordSuccessfulExport(format: firstOk)
         }
         statusBanner = bannerMsg
@@ -1023,6 +1205,10 @@ public final class SyncWorkspaceViewModel {
         session: SyncSession,
         to url: URL,
         version: FfiFcpXmlVersion,
+        timelineMode: FfiFcpXmlTimelineMode,
+        applyDriftCorrection: Bool,
+        primaryVideoTrackId: UInt32?,
+        masterAudioTrackId: UInt32?,
         snapshot: FfiProjectSnapshot,
         cleanup: FfiExportCleanupOptions
     ) throws {
@@ -1033,12 +1219,14 @@ public final class SyncWorkspaceViewModel {
             height: snapshot.height ?? 1080,
             startTimecodeSeconds: snapshot.startTimecodeSeconds ?? 3600.0,
             dropFrame: snapshot.dropFrame ?? false,
-            timelineMode: .stackedTimeline,
-            applyDriftCorrection: false,
+            timelineMode: timelineMode,
+            applyDriftCorrection: applyDriftCorrection,
             includeIslandMarkers: true,
             includeDriftMarkers: true,
             includeUnmatchedMarkers: true,
-            cleanup: cleanup
+            cleanup: cleanup,
+            primaryVideoTrackId: primaryVideoTrackId,
+            masterAudioTrackId: masterAudioTrackId
         )
         try session.exportFcpxmlToFile(outPath: url.path, opts: opts)
     }
@@ -1089,6 +1277,7 @@ public final class SyncWorkspaceViewModel {
             rebuildDerivedStats()
             currentProjectURL = url
             hasUnsavedChanges = false
+            clearAutosaveRecovery()
             recentProjectURLs = RecentProjectsStore.record(url, current: recentProjectURLs)
             statusBanner = "Saved \(url.lastPathComponent)"
             return true

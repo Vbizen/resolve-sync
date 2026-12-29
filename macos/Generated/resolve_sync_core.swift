@@ -715,6 +715,12 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     func loadWaveformMipmaps(clipId: UInt32) throws  -> FfiWaveformMipmaps?
     
+    /**
+     * Lock every already-synchronized clip (`Matched` or `Anchored`) so a follow-up Smart Re-Sync
+     * preserves verified placements and focuses only on unmatched/unlocked clips.
+     */
+    func lockVerifiedClips()  -> UInt32
+    
     func pruneCache(maxBytes: UInt64) throws  -> UInt64
     
     /**
@@ -726,6 +732,9 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     /**
      * Recursively scan `folder_path` and relink any offline clips whose media file is missing on disk.
+     * Protects against duplicate filenames across cameras/cards (e.g. multiple Sony `C0001.MP4` files)
+     * by disambiguating via content hash, exact file size, and matching parent directory names,
+     * and refusing ambiguous ties instead of silently linking the wrong camera clip.
      */
     func relinkMediaFolder(folderPath: String) throws  -> UInt32
     
@@ -1090,6 +1099,19 @@ open func loadWaveformMipmaps(clipId: UInt32)throws  -> FfiWaveformMipmaps?  {
 })
 }
     
+    /**
+     * Lock every already-synchronized clip (`Matched` or `Anchored`) so a follow-up Smart Re-Sync
+     * preserves verified placements and focuses only on unmatched/unlocked clips.
+     */
+open func lockVerifiedClips() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_lock_verified_clips(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
 open func pruneCache(maxBytes: UInt64)throws  -> UInt64  {
     return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -1117,6 +1139,9 @@ open func refreshImportedClips(decoder: ForeignMediaDecoder)throws  -> UInt32  {
     
     /**
      * Recursively scan `folder_path` and relink any offline clips whose media file is missing on disk.
+     * Protects against duplicate filenames across cameras/cards (e.g. multiple Sony `C0001.MP4` files)
+     * by disambiguating via content hash, exact file size, and matching parent directory names,
+     * and refusing ambiguous ties instead of silently linking the wrong camera clip.
      */
 open func relinkMediaFolder(folderPath: String)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
@@ -1808,10 +1833,12 @@ public struct FfiFcpXmlExportOptions: Equatable, Hashable {
     public var includeDriftMarkers: Bool
     public var includeUnmatchedMarkers: Bool
     public var cleanup: FfiExportCleanupOptions
+    public var primaryVideoTrackId: UInt32?
+    public var masterAudioTrackId: UInt32?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(version: FfiFcpXmlVersion, eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool, cleanup: FfiExportCleanupOptions) {
+    public init(version: FfiFcpXmlVersion, eventName: String, width: UInt32, height: UInt32, startTimecodeSeconds: Double, dropFrame: Bool, timelineMode: FfiFcpXmlTimelineMode, applyDriftCorrection: Bool, includeIslandMarkers: Bool, includeDriftMarkers: Bool, includeUnmatchedMarkers: Bool, cleanup: FfiExportCleanupOptions, primaryVideoTrackId: UInt32?, masterAudioTrackId: UInt32?) {
         self.version = version
         self.eventName = eventName
         self.width = width
@@ -1824,6 +1851,8 @@ public struct FfiFcpXmlExportOptions: Equatable, Hashable {
         self.includeDriftMarkers = includeDriftMarkers
         self.includeUnmatchedMarkers = includeUnmatchedMarkers
         self.cleanup = cleanup
+        self.primaryVideoTrackId = primaryVideoTrackId
+        self.masterAudioTrackId = masterAudioTrackId
     }
 
     
@@ -1853,7 +1882,9 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
                 includeIslandMarkers: FfiConverterBool.read(from: &buf), 
                 includeDriftMarkers: FfiConverterBool.read(from: &buf), 
                 includeUnmatchedMarkers: FfiConverterBool.read(from: &buf), 
-                cleanup: FfiConverterTypeFfiExportCleanupOptions.read(from: &buf)
+                cleanup: FfiConverterTypeFfiExportCleanupOptions.read(from: &buf), 
+                primaryVideoTrackId: FfiConverterOptionUInt32.read(from: &buf), 
+                masterAudioTrackId: FfiConverterOptionUInt32.read(from: &buf)
         )
     }
 
@@ -1870,6 +1901,8 @@ public struct FfiConverterTypeFfiFcpXmlExportOptions: FfiConverterRustBuffer {
         FfiConverterBool.write(value.includeDriftMarkers, into: &buf)
         FfiConverterBool.write(value.includeUnmatchedMarkers, into: &buf)
         FfiConverterTypeFfiExportCleanupOptions.write(value.cleanup, into: &buf)
+        FfiConverterOptionUInt32.write(value.primaryVideoTrackId, into: &buf)
+        FfiConverterOptionUInt32.write(value.masterAudioTrackId, into: &buf)
     }
 }
 
@@ -2817,6 +2850,7 @@ public enum FfiFcpXmlTimelineMode: Equatable, Hashable {
     
     case stackedTimeline
     case nativeMulticam
+    case bothTimelineAndMulticam
 
 
 
@@ -2842,6 +2876,8 @@ public struct FfiConverterTypeFfiFcpXmlTimelineMode: FfiConverterRustBuffer {
         
         case 2: return .nativeMulticam
         
+        case 3: return .bothTimelineAndMulticam
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -2856,6 +2892,10 @@ public struct FfiConverterTypeFfiFcpXmlTimelineMode: FfiConverterRustBuffer {
         
         case .nativeMulticam:
             writeInt(&buf, Int32(2))
+        
+        
+        case .bothTimelineAndMulticam:
+            writeInt(&buf, Int32(3))
         
         }
     }
@@ -4812,13 +4852,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_load_waveform_mipmaps() != 9935) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_lock_verified_clips() != 27699) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_prune_cache() != 2657) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_refresh_imported_clips() != 45713) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_resolve_sync_core_checksum_method_syncsession_relink_media_folder() != 23463) {
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_relink_media_folder() != 65437) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_rename_track() != 16930) {

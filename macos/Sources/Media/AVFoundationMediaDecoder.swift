@@ -144,9 +144,15 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         "mxf", "mts", "m2ts", "mkv", "avi", "webm", "braw", "crm", "nev", "r3d"
     ]
 
-    /// Caps concurrent file decoders so 16–24 Rayon threads never thrash external SSD/HDD
-    /// random-seek queues or saturate CoreMedia XPC services.
-    private let decodeGate: DispatchSemaphore
+    /// Adaptive storage-aware decode gates so local NVMe SSDs run at full CPU concurrency while
+    /// external HDDs and Synology NAS / SMB shares never thrash with excessive simultaneous reads.
+    private let localSSDGate: DispatchSemaphore
+    private let externalHddGate: DispatchSemaphore
+    private let nasSmbGate: DispatchSemaphore
+    private let configLock = NSLock()
+    private var storageIOMode: StorageIOMode = StorageIOMode.load()
+    private var volumeTierCache: [String: StorageIOMode] = [:]
+    private var recordedFailures: [String] = []
 
     /// Lazy once-resolved `ffmpeg`/`ffprobe` locations so app launch touches zero filesystem paths.
     private let toolLock = NSLock()
@@ -157,8 +163,109 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
 
     public init() {
         let cores = max(2, ProcessInfo.processInfo.activeProcessorCount)
-        let maxConcurrent = min(6, max(2, cores / 2))
-        self.decodeGate = DispatchSemaphore(value: maxConcurrent)
+        self.localSSDGate = DispatchSemaphore(value: min(8, max(3, cores / 2)))
+        self.externalHddGate = DispatchSemaphore(value: min(4, max(2, cores / 4)))
+        self.nasSmbGate = DispatchSemaphore(value: 2)
+    }
+
+    public func setStorageIOMode(_ mode: StorageIOMode) {
+        configLock.lock()
+        storageIOMode = mode
+        configLock.unlock()
+    }
+
+    public func recentDecoderFailures() -> [String] {
+        configLock.lock()
+        let copy = recordedFailures
+        configLock.unlock()
+        return copy
+    }
+
+    private func recordFailure(path: String, reason: String) {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        let redacted = Self.redactPaths(in: "[\(ext.isEmpty ? "media" : ext)] \(reason)")
+        configLock.lock()
+        if recordedFailures.count >= 50 {
+            recordedFailures.removeFirst()
+        }
+        recordedFailures.append(redacted)
+        configLock.unlock()
+    }
+
+    public static func redactPaths(in text: String) -> String {
+        var out = text
+        if let userRegex = try? NSRegularExpression(pattern: "/Users/[^/\\s:\"']+", options: []) {
+            out = userRegex.stringByReplacingMatches(
+                in: out,
+                range: NSRange(out.startIndex..., in: out),
+                withTemplate: "/Users/<redacted>"
+            )
+        }
+        if let volRegex = try? NSRegularExpression(pattern: "/Volumes/[^/\\s:\"']+", options: []) {
+            out = volRegex.stringByReplacingMatches(
+                in: out,
+                range: NSRange(out.startIndex..., in: out),
+                withTemplate: "/Volumes/<redacted>"
+            )
+        }
+        return out
+    }
+
+    private func gateForPath(_ path: String) -> DispatchSemaphore {
+        configLock.lock()
+        let overrideMode = storageIOMode
+        configLock.unlock()
+
+        switch overrideMode {
+        case .localSSD: return localSSDGate
+        case .externalHDD: return externalHddGate
+        case .nasSMB: return nasSmbGate
+        case .auto:
+            let detected = detectVolumeTier(for: path)
+            switch detected {
+            case .nasSMB: return nasSmbGate
+            case .externalHDD: return externalHddGate
+            case .localSSD, .auto: return localSSDGate
+            }
+        }
+    }
+
+    private func detectVolumeTier(for path: String) -> StorageIOMode {
+        let url = URL(fileURLWithPath: path)
+        // Key cache by mount prefix (/Volumes/<name> or root) to avoid repeated statfs syscalls
+        let comps = url.pathComponents
+        let cacheKey: String
+        if comps.count >= 3 && comps[1] == "Volumes" {
+            cacheKey = "/Volumes/\(comps[2])"
+        } else {
+            cacheKey = "/"
+        }
+
+        configLock.lock()
+        if let cached = volumeTierCache[cacheKey] {
+            configLock.unlock()
+            return cached
+        }
+        configLock.unlock()
+
+        let probeURL = URL(fileURLWithPath: cacheKey)
+        let tier: StorageIOMode
+        if let values = try? probeURL.resourceValues(forKeys: [.volumeIsLocalKey, .volumeIsInternalKey]) {
+            if values.volumeIsLocal == false {
+                tier = .nasSMB
+            } else if values.volumeIsInternal == false {
+                tier = .externalHDD
+            } else {
+                tier = .localSSD
+            }
+        } else {
+            tier = cacheKey.hasPrefix("/Volumes/") ? .externalHDD : .localSSD
+        }
+
+        configLock.lock()
+        volumeTierCache[cacheKey] = tier
+        configLock.unlock()
+        return tier
     }
 
     private func resolveFFmpegPath() -> String? {
@@ -244,11 +351,9 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         }
 
         // Fast path 3: Native AVFoundation header probe with PreferPreciseDurationAndTiming = false.
-        // Keep ONLY async AVFoundation calls inside `runBlockingAsync`; perform synchronous Sony
-        // box scanning and optional `ffprobe` timecode fallback back on this OS worker thread so
-        // Swift's cooperative pool is never blocked on disk I/O or subprocesses.
-        decodeGate.wait()
-        defer { decodeGate.signal() }
+        let gate = gateForPath(path)
+        gate.wait()
+        defer { gate.signal() }
 
         do {
             let avProbe = try runBlockingAsync { () async throws -> AVAssetHeaderProbe in
@@ -294,11 +399,11 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     )
                 }
 
-                // Audio format properties (sample rate & channel count)
+                // Audio format properties (sum channels across all discrete audio tracks, e.g. 4x1ch Sony FX3/FX6)
                 var sampleRate: UInt32 = 48_000
-                var channels: UInt16 = 2
+                var totalChannels: Int = 0
                 let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-                if let audioTrack = audioTracks.first {
+                for audioTrack in audioTracks {
                     let formatDescriptions = try await audioTrack.load(.formatDescriptions)
                     if let cmDesc = formatDescriptions.first,
                        let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(cmDesc)?.pointee
@@ -307,10 +412,13 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                             sampleRate = UInt32(asbd.mSampleRate.rounded())
                         }
                         if asbd.mChannelsPerFrame > 0 {
-                            channels = UInt16(asbd.mChannelsPerFrame)
+                            totalChannels += Int(asbd.mChannelsPerFrame)
                         }
                     }
                 }
+                let channels: UInt16 = audioTracks.isEmpty
+                    ? 0
+                    : UInt16(min(Int(UInt16.max), max(1, totalChannels)))
 
                 // Prefer container creationDate metadata over filesystem mtime when available
                 var creationUnix = fsCreationUnix
@@ -372,6 +480,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             {
                 return meta
             }
+            recordFailure(path: path, reason: "probe: \(error.localizedDescription)")
             throw error
         }
     }
@@ -383,6 +492,10 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         }
         let ext = url.pathExtension.lowercased()
 
+        let gate = gateForPath(path)
+        gate.wait()
+        defer { gate.signal() }
+
         // Fast path 0: Pure-Rust native SMPTE MXF uncompressed PCM decode
         if ext == "mxf",
            let samples = try? decodeMxfPcmNative(path: path, targetSampleRate: targetSampleRate),
@@ -390,9 +503,6 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         {
             return samples
         }
-
-        decodeGate.wait()
-        defer { decodeGate.signal() }
 
         // Fast path 1: Synchronous CoreAudio ExtAudioFile for pure audio files (bounded 30s channel probe)
         if Self.audioOnlyExtensions.contains(ext),
@@ -426,6 +536,7 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             {
                 return samples
             }
+            recordFailure(path: path, reason: "decode: \(error.localizedDescription)")
             throw error
         }
     }
