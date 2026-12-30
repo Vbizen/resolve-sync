@@ -261,9 +261,14 @@ fi
 
 INSTALLED_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DEST_APP/Contents/Info.plist" 2>/dev/null || echo 'unknown')"
 ARCH_INFO="$(lipo -info "$DEST_APP/Contents/MacOS/ResolveSync" 2>/dev/null || true)"
+SIGN_STATUS="verified"
+if ! codesign --verify --deep --strict "$DEST_APP" 2>/dev/null; then
+    SIGN_STATUS="warning (signature check returned non-zero)"
+fi
 
 echo ""
 echo "✓ Installed ${APP_NAME}.app (v${INSTALLED_VER}) to ${DEST_APP}"
+echo "  Bundle signature: ${SIGN_STATUS}"
 if [[ -n "$ARCH_INFO" ]]; then
     echo "  ${ARCH_INFO}"
 fi

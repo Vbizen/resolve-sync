@@ -84,6 +84,10 @@ if [[ -n "${DEVELOPER_ID_APP:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWO
     xcrun stapler staple "$DMG_PATH"
 fi
 
+echo "==> Generating SHA-256 checksums..."
+(cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$DMG_PATH").sha256")
+(cd "$DIST_DIR" && shasum -a 256 "$(basename "$ZIP_PATH")" > "$(basename "$ZIP_PATH").sha256")
+
 DMG_BYTES=$(stat -f%z "$DMG_PATH" 2>/dev/null || stat -c%s "$DMG_PATH")
 PUB_DATE=$(date -Ru)
 RELEASE_URL="https://github.com/Vbizen/resolve-sync/releases/tag/v${VERSION}"

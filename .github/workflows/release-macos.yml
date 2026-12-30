@@ -122,6 +122,8 @@ jobs:
             Licensed under **GNU GPL-3.0** — free & open source forever.
           files: |
             dist/ResolveSync-*.dmg
+            dist/ResolveSync-*.dmg.sha256
             dist/ResolveSync-*.zip
+            dist/ResolveSync-*.zip.sha256
             dist/appcast.xml
           generate_release_notes: false
