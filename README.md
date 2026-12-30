@@ -6,15 +6,14 @@
 
 ### Fast, zero-lag, open-source multicam audio & timecode sync built natively for DaVinci Resolve, Premiere Pro, Final Cut Pro & Avid.
 
-[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-10b981?style=for-the-badge)](LICENSE)
-[![Latest Release](https://img.shields.io/github/v/release/Vbizen/resolve-sync?style=for-the-badge&color=2563eb&label=Download)](https://github.com/Vbizen/resolve-sync/releases/latest)
+[![Download Latest](https://img.shields.io/github/v/release/Vbizen/resolve-sync?style=for-the-badge&color=2563eb&label=Download)](https://github.com/Vbizen/resolve-sync/releases/latest)
 [![macOS Universal](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon%20%2B%20Intel-6366f1?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Vbizen/resolve-sync/releases/latest)
-[![CI Status](https://img.shields.io/github/actions/workflow/status/Vbizen/resolve-sync/ci.yml?branch=main&style=for-the-badge&label=Build)](https://github.com/Vbizen/resolve-sync/actions/workflows/ci.yml)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-10b981?style=for-the-badge)](LICENSE)
 
 <br/>
 
 <p align="center">
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download macOS DMG (Latest)</strong></a>
+  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download Latest Mac App (.dmg)</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-install-on-macos">Install</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -29,6 +28,8 @@
   <a href="#-architecture--build-from-source">Build</a>
 </p>
 
+<p align="center"><sub>Free &amp; open source · No account required · Processes all footage 100% offline on your Mac</sub></p>
+
 <br/>
 
 <img src="docs/assets/hero-banner.svg" alt="ResolveSync — Native macOS Multicam Audio Sync Workspace" width="100%" />
@@ -41,8 +42,8 @@
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
-1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
-2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
+1. Download the latest **`.dmg` file** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+2. Open the `.dmg` file and drag **ResolveSync** into your **Applications** folder.
 3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
    - Open the **Terminal** app on your Mac.
    - Paste this line and press **Enter** *(nothing will pop up — that means it worked)*:
@@ -131,9 +132,16 @@ Stress-tested via `cargo run --release -p sync-bench` on a full-day noisy weddin
 
 ## 🏗 Architecture & Build from Source
 
+<details>
+<summary><strong>Pipeline Diagram</strong></summary>
+
+<br/>
+
 <div align="center">
   <img src="docs/assets/pipeline-diagram.svg" alt="ResolveSync End-to-End Pipeline" width="100%" />
 </div>
+
+</details>
 
 <details>
 <summary><strong>Workspace Modules (12 Components)</strong></summary>
@@ -189,5 +197,6 @@ cargo run --release -p sync-cli -- sync \
 ---
 
 <div align="center">
+  <p>If <strong>ResolveSync</strong> saves you editing time, consider giving it a ⭐ on GitHub!</p>
   <p>Licensed under the <strong><a href="LICENSE">GNU General Public License v3.0</a></strong> · Free &amp; open source forever · <a href="CHANGELOG.md">Changelog</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
 </div>
