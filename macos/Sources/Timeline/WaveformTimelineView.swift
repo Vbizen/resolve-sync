@@ -93,6 +93,17 @@ public struct WaveformTimelineView: NSViewRepresentable {
         applyState(to: container, force: false)
     }
 
+    public func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsView: CoordinatedTimelineContainerNSView,
+        context: Context
+    ) -> CGSize? {
+        CGSize(
+            width: max(1, proposal.width ?? 800),
+            height: max(1, proposal.height ?? 400)
+        )
+    }
+
     private func applyState(to container: CoordinatedTimelineContainerNSView, force: Bool) {
         let canvas = container.canvas
         let header = container.trackHeader
@@ -143,42 +154,45 @@ public struct WaveformTimelineView: NSViewRepresentable {
 
         canvas.pixelsPerSecond = pixelsPerSecond
 
-        if dataChanged || ppsChanged {
-            canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
-        }
-
         let visWidth = scrollView.contentView.bounds.width
-        let maxScrollX = max(0, canvas.frame.width - visWidth)
-        let currentY = scrollView.contentView.bounds.minY
-
-        if let req = scrollToRequest, scrollReqChanged {
-            canvas.lastScrollRequestId = req.id
-            canvas.pendingZoomAnchor = nil
-            let rawX: CGFloat = req.seconds <= 0.001
-                ? 0.0
-                : TimelineLayout.leftPadding + CGFloat(req.seconds) * pixelsPerSecond - min(120, visWidth * 0.25)
-            let targetX = max(0, min(maxScrollX, rawX))
-            scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        } else if ppsChanged && prevPps > 0.0001 {
-            let anchorSec: Double
-            let screenOffsetX: CGFloat
-            if let anchor = canvas.pendingZoomAnchor {
-                anchorSec = anchor.seconds
-                screenOffsetX = anchor.screenOffsetX
-                canvas.pendingZoomAnchor = nil
-            } else {
-                let centerX = prevVisible.midX
-                anchorSec = max(0.0, Double(centerX - TimelineLayout.leftPadding) / Double(prevPps))
-                screenOffsetX = visWidth * 0.5
+        let visHeight = scrollView.contentView.bounds.height
+        if visWidth > 1 && visHeight > 1 {
+            if dataChanged || ppsChanged {
+                canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
             }
-            let newAnchorX = TimelineLayout.leftPadding + CGFloat(anchorSec) * pixelsPerSecond
-            let targetX = max(0, min(maxScrollX, newAnchorX - screenOffsetX))
-            scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
-        } else if scrollView.contentView.bounds.minX > maxScrollX + 1.0 {
-            scrollView.contentView.scroll(to: NSPoint(x: maxScrollX, y: currentY))
-            scrollView.reflectScrolledClipView(scrollView.contentView)
+
+            let maxScrollX = max(0, canvas.frame.width - visWidth)
+            let currentY = scrollView.contentView.bounds.minY
+
+            if let req = scrollToRequest, scrollReqChanged {
+                canvas.lastScrollRequestId = req.id
+                canvas.pendingZoomAnchor = nil
+                let rawX: CGFloat = req.seconds <= 0.001
+                    ? 0.0
+                    : TimelineLayout.leftPadding + CGFloat(req.seconds) * pixelsPerSecond - min(120, visWidth * 0.25)
+                let targetX = max(0, min(maxScrollX, rawX))
+                scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            } else if ppsChanged && prevPps > 0.0001 {
+                let anchorSec: Double
+                let screenOffsetX: CGFloat
+                if let anchor = canvas.pendingZoomAnchor {
+                    anchorSec = anchor.seconds
+                    screenOffsetX = anchor.screenOffsetX
+                    canvas.pendingZoomAnchor = nil
+                } else {
+                    let centerX = prevVisible.midX
+                    anchorSec = max(0.0, Double(centerX - TimelineLayout.leftPadding) / Double(prevPps))
+                    screenOffsetX = visWidth * 0.5
+                }
+                let newAnchorX = TimelineLayout.leftPadding + CGFloat(anchorSec) * pixelsPerSecond
+                let targetX = max(0, min(maxScrollX, newAnchorX - screenOffsetX))
+                scrollView.contentView.scroll(to: NSPoint(x: targetX, y: currentY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            } else if scrollView.contentView.bounds.minX > maxScrollX + 1.0 {
+                scrollView.contentView.scroll(to: NSPoint(x: maxScrollX, y: currentY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
         }
 
         canvas.lastAppliedPps = pixelsPerSecond
@@ -225,12 +239,20 @@ public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
 
     public override var isFlipped: Bool { true }
 
+    public override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
     public override init(frame frameRect: NSRect) {
         self.metalRenderer = MetalWaveformRenderer()
         super.init(frame: frameRect)
         wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
         layer?.backgroundColor = DesignTokens.Colors.timelineCanvasNS.cgColor
 
+        trackHeader.clipsToBounds = true
+        scrollView.clipsToBounds = true
         scrollView.hasHorizontalScroller = true
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -254,6 +276,8 @@ public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
             mtk.framebufferOnly = true
             mtk.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
             mtk.wantsLayer = true
+            mtk.clipsToBounds = true
+            mtk.layer?.masksToBounds = true
             mtk.layer?.isOpaque = false
             mtk.layer?.backgroundColor = NSColor.clear.cgColor
             addSubview(mtk)
@@ -298,6 +322,10 @@ public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
 
     public override func layout() {
         super.layout()
+        guard bounds.width > 1, bounds.height > 1 else {
+            metalView?.isHidden = true
+            return
+        }
         let headerW = min(TimelineLayout.trackHeaderWidth, bounds.width)
         trackHeader.frame = CGRect(x: 0, y: 0, width: headerW, height: bounds.height)
         scrollView.frame = CGRect(
@@ -306,7 +334,9 @@ public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
             width: max(0, bounds.width - headerW),
             height: bounds.height
         )
-        canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
+        if scrollView.contentView.bounds.width > 1 && scrollView.contentView.bounds.height > 1 {
+            canvas.resizeToFitTimeline(viewportSize: scrollView.contentView.bounds.size)
+        }
         syncMetalOverlayFrame()
         reportViewportWidthIfNeeded()
     }
@@ -942,12 +972,16 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             }
         }
 
+        guard pixelsPerSecond.isFinite, pixelsPerSecond > 0.0001, vis.width.isFinite, vis.width > 0 else { return }
         let targetSec = 95.0 / Double(max(pixelsPerSecond, 0.002))
         let intervals: [Double] = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600, 7200, 14400]
         let step = intervals.first(where: { $0 >= targetSec }) ?? 14400.0
 
-        let startSec = max(0.0, floor(Double(vis.minX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) / step) * step)
-        let endSec = Double(vis.maxX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) + step
+        let rawStartSec = floor(Double(vis.minX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) / step) * step
+        let rawEndSec = Double(vis.maxX - TimelineLayout.leftPadding) / Double(pixelsPerSecond) + step
+        guard rawStartSec.isFinite, rawEndSec.isFinite else { return }
+        let startSec = max(0.0, rawStartSec)
+        let endSec = min(startSec + step * 500.0, rawEndSec)
 
         ctx.setStrokeColor(DesignTokens.Colors.timelineRulerTickNS.cgColor)
         ctx.setLineWidth(1.0)
@@ -973,6 +1007,9 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         dirtyRect: NSRect,
         drawCpuWaveform: Bool
     ) {
+        guard rect.minX.isFinite, rect.minY.isFinite, rect.width.isFinite, rect.height.isFinite,
+              rect.width > 0.5, rect.height > 0.5
+        else { return }
         let isSelected = (selectedClipId == clip.id)
         let isOffline = offlineClipIds.contains(clip.id)
 
@@ -990,10 +1027,11 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             topStripeColor = DesignTokens.Colors.statusNSColor(for: clip, isOffline: false)
         }
 
+        let cr = min(DesignTokens.Radius.clip, rect.width * 0.5, rect.height * 0.5)
         let path = CGPath(
             roundedRect: rect,
-            cornerWidth: DesignTokens.Radius.clip,
-            cornerHeight: DesignTokens.Radius.clip,
+            cornerWidth: cr,
+            cornerHeight: cr,
             transform: nil
         )
         ctx.saveGState()
@@ -1057,7 +1095,8 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
                 let pillX = rect.maxX - pillW - 4
                 let pillY = titleStripY + (titleBarH - pillH) * 0.5
                 let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
-                let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 2.5, cornerHeight: 2.5, transform: nil)
+                let pillCr = min(2.5, pillW * 0.5, pillH * 0.5)
+                let pillPath = CGPath(roundedRect: pillRect, cornerWidth: pillCr, cornerHeight: pillCr, transform: nil)
                 ctx.setFillColor(NSColor(calibratedRed: 0.96, green: 0.62, blue: 0.18, alpha: 0.25).cgColor)
                 ctx.addPath(pillPath)
                 ctx.fillPath()
@@ -1110,7 +1149,10 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         dirtyRect: NSRect,
         color: NSColor
     ) {
-        guard let level = TimelineLayout.selectMipmapLevel(in: mipmaps, pixelsPerSecond: Double(pixelsPerSecond)) else {
+        guard mipmaps.sampleRate > 0, pixelsPerSecond.isFinite, pixelsPerSecond > 0.0001,
+              let level = TimelineLayout.selectMipmapLevel(in: mipmaps, pixelsPerSecond: Double(pixelsPerSecond)),
+              level.samplesPerBucket > 0
+        else {
             return
         }
         let bucketCount = min(level.mins.count, level.maxs.count)
@@ -1124,6 +1166,7 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         let visMinX = max(clipRect.minX, dirtyRect.minX)
         let visMaxX = min(clipRect.maxX, dirtyRect.maxX)
         let bucketSec = Double(level.samplesPerBucket) / Double(mipmaps.sampleRate)
+        guard bucketSec.isFinite, bucketSec > 0, visMinX.isFinite, visMaxX.isFinite, visMaxX >= visMinX else { return }
 
         ctx.setStrokeColor(color.cgColor)
         ctx.setLineWidth(1.0)
@@ -1132,8 +1175,9 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         var x = floor(visMinX)
         while x <= visMaxX {
             let localSec = clip.sourceInSeconds + Double(x - clipRect.minX) / Double(pixelsPerSecond)
-            let bIdx = Int(localSec / bucketSec)
-            if bIdx >= 0 && bIdx < bucketCount {
+            let rawIdx = localSec / bucketSec
+            if rawIdx.isFinite, rawIdx >= 0, rawIdx < Double(bucketCount) {
+                let bIdx = Int(rawIdx)
                 let lo = CGFloat(level.mins[bIdx])
                 let hi = CGFloat(level.maxs[bIdx])
                 ctx.move(to: CGPoint(x: x + 0.5, y: midY - hi * halfH))
@@ -1145,8 +1189,10 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
     }
 
     private func rectForClip(_ clip: FfiClip, row: TimelineTrackRow) -> CGRect {
-        let x = TimelineLayout.leftPadding + CGFloat(clip.timelineOffsetSeconds) * pixelsPerSecond
-        let w = max(6, CGFloat(clip.activeDurationSeconds) * pixelsPerSecond)
+        let safeOff = clip.timelineOffsetSeconds.isFinite ? clip.timelineOffsetSeconds : 0.0
+        let safeDur = clip.activeDurationSeconds.isFinite ? max(0.0, clip.activeDurationSeconds) : 0.0
+        let x = TimelineLayout.leftPadding + CGFloat(safeOff) * pixelsPerSecond
+        let w = max(6, CGFloat(safeDur) * pixelsPerSecond)
         return CGRect(x: x, y: row.y + 1, width: w, height: max(12, row.height - 2))
     }
 
@@ -1226,7 +1272,9 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
     }
 
     private func formatRulerTime(_ sec: Double) -> String {
-        let total = max(0, Int(sec.rounded()))
+        guard sec.isFinite else { return "00:00" }
+        let clamped = max(0.0, min(864_000.0, sec))
+        let total = Int(clamped.rounded())
         let h = total / 3600
         let m = (total % 3600) / 60
         let s = total % 60

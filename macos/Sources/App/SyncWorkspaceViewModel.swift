@@ -256,7 +256,7 @@ public final class SyncWorkspaceViewModel {
     public var videoTrackHeight: CGFloat = TrackHeightPreset.medium.videoHeight
     public var audioTrackHeight: CGFloat = TrackHeightPreset.medium.audioHeight
     public var customTrackHeights: [UInt32: CGFloat] = [:]
-    public var timelineViewportWidth: CGFloat = 960.0
+    @ObservationIgnored public var timelineViewportWidth: CGFloat = 960.0
     public var pixelsPerSecond: CGFloat = 14.0
     public var selectedClipId: UInt32? = nil
     public var scrollToRequest: (id: UUID, seconds: Double)?

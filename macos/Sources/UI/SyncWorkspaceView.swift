@@ -15,17 +15,33 @@ struct SyncWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             daVinciTopBar
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(2)
+                .zIndex(20)
 
             if vm.hasRecoverableAutosave {
                 crashRecoveryBanner
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .zIndex(15)
             }
 
             if let banner = vm.statusBanner {
                 statusBannerBar(banner)
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .zIndex(14)
             }
 
             if !vm.snapshot.clips.isEmpty {
                 timelineMetadataStrip
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .zIndex(13)
             }
 
             if vm.derived.hasCompletedSync
@@ -34,11 +50,16 @@ struct SyncWorkspaceView: View {
                 && (!vm.snapshot.islands.isEmpty || vm.derived.issueCount > 0 || vm.canUndoSync)
             {
                 syncGroupJumpBar
+                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
+                    .zIndex(12)
             }
 
             HStack(spacing: 0) {
                 if vm.snapshot.clips.isEmpty && !vm.progress.isImporting {
                     EmptyTimelineDropView(vm: vm)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                 } else {
                     WaveformTimelineView(
                         snapshot: vm.snapshot,
@@ -85,6 +106,8 @@ struct SyncWorkspaceView: View {
                             vm.toggleTrackLock(trackId: tid)
                         }
                     )
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+                    .clipped()
                 }
 
                 if vm.showInspector {
@@ -93,14 +116,24 @@ struct SyncWorkspaceView: View {
                         .frame(width: 1)
                     ClipInspectorView(vm: vm)
                         .frame(width: 290)
+                        .frame(maxHeight: .infinity)
                         .background(DesignTokens.Colors.studioPanelSurface)
+                        .clipped()
                 }
             }
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .clipped()
+            .layoutPriority(0)
+            .zIndex(1)
 
             BottomStatusBarView(vm: vm, progress: vm.progress)
+                .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(2)
+                .zIndex(20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesignTokens.Colors.timelineCanvasSwiftUI)
-        .ignoresSafeArea(.container, edges: .top)
         .task {
             await vm.performDeferredStartupTasks()
         }
@@ -124,11 +157,9 @@ struct SyncWorkspaceView: View {
     // MARK: - DaVinci Resolve Flat Dark 44pt Top Bar (Zero Apple Glass)
 
     private var daVinciTopBar: some View {
-        HStack(spacing: 12) {
-            // Left: space for macOS traffic-light buttons + Close + Timeline Title
+        HStack(spacing: 10) {
+            // Left: Close Timeline + Timeline Title (shrinks gracefully without squeezing buttons)
             HStack(spacing: 8) {
-                Color.clear.frame(width: 68, height: 1)
-
                 if !vm.snapshot.clips.isEmpty {
                     Button {
                         TimelinePanels.closeProject(vm: vm)
@@ -144,6 +175,7 @@ struct SyncWorkspaceView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .fixedSize()
                     .help("Close Timeline (⌘W)")
                     .accessibilityLabel("Close Timeline")
                 }
@@ -158,11 +190,13 @@ struct SyncWorkspaceView: View {
                         .font(.system(size: 10.5, weight: .regular).monospacedDigit())
                         .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                 }
-                .frame(maxWidth: 220, alignment: .leading)
+                .frame(minWidth: 40, maxWidth: 210, alignment: .leading)
             }
+            .layoutPriority(-1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             // Center: Distinct Separate Dynamic Solid Workflow Buttons
             HStack(spacing: 8) {
@@ -389,6 +423,7 @@ struct SyncWorkspaceView: View {
             )
         }
         .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
         .disabled(disabled)
     }
 
