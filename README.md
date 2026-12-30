@@ -41,6 +41,30 @@
 
 > **Requirements:** macOS 14 Sonoma or later (Apple Silicon M1–M4 or Intel) · DaVinci Resolve 17–21+ (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
+### One-Line Terminal Install (Recommended)
+Downloads the latest universal macOS release, verifies checksums, removes Gatekeeper quarantine, installs to `/Applications`, and launches ResolveSync:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash
+```
+
+<details>
+<summary><strong>Installer Options (Specific Version / Side-by-Side / Local Archive)</strong></summary>
+
+```bash
+# Install a specific release tag side-by-side without replacing your current ResolveSync.app:
+curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --version v0.9.1 --name "ResolveSync 0.9.1"
+
+# Install from an already-downloaded .dmg or .zip:
+curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --local ~/Downloads/ResolveSync-macos-universal.zip
+
+# Install the latest green CI build from a branch (requires `gh` CLI):
+curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --ci-branch release/v0.9.1 --name "ResolveSync 0.9.1"
+```
+
+</details>
+
+### Manual DMG Install
 1. Download the latest **`ResolveSync-*-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the DMG and drag **`ResolveSync.app`** into `/Applications`.
 3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run:

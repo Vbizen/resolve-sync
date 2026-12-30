@@ -17,7 +17,7 @@ permissions:
 jobs:
   build-and-release:
     name: Build & Publish Universal macOS DMG
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
 
@@ -44,9 +44,9 @@ jobs:
             target/aarch64-apple-darwin/release/build/
             target/x86_64-apple-darwin/release/deps/
             target/x86_64-apple-darwin/release/build/
-          key: macos-arm64-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-arm64-universal-cargo-
+            macos-universal-cargo-
 
       - name: Install prebuilt XcodeGen (fast universal binary)
         run: |
@@ -106,6 +106,12 @@ jobs:
             - **Safe Atomic Exports & Validation** — Pre-export and post-export validation across XML, FCPXML/FCPXMLD (v1.9–v1.14), OTIO, and AAF with overwrite confirmation and atomic file replacement.
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
+            **One-line Terminal install (downloads, clears Gatekeeper quarantine, installs & launches):**
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --version ${{ steps.ver.outputs.tag }}
+            ```
+
+            **Or manual DMG install:**
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.
             2. Open the DMG and drag **ResolveSync.app** into your **Applications** folder.
             3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run in Terminal:

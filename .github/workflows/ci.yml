@@ -64,7 +64,7 @@ jobs:
   macos-universal-build:
     name: macOS Universal (arm64 + x86_64) Swift App Build
     if: github.actor != 'dependabot[bot]'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
 
@@ -83,9 +83,9 @@ jobs:
             target/aarch64-apple-darwin/release/build/
             target/x86_64-apple-darwin/release/deps/
             target/x86_64-apple-darwin/release/build/
-          key: macos-arm64-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-arm64-universal-cargo-
+            macos-universal-cargo-
 
       - name: Install prebuilt XcodeGen (fast universal binary)
         run: |
