@@ -694,6 +694,7 @@ impl SyncEngine {
                         let ts_q = clips_ref[q_idx].media.creation_timestamp_unix;
 
                         let mut best_edge: Option<(f64, MatchEdge, bool)> = None;
+                        let mut second_best_distinct: Option<(f64, f64)> = None; // (score, offset_sec)
                         for coarse_sec in coarse_offsets {
                             let mut is_mb = false;
                             let mut candidate_edge = verify_pair_gcc(
@@ -726,12 +727,26 @@ impl SyncEngine {
                                     ts_q,
                                     order_policy,
                                 );
-                                let replace = match best_edge {
-                                    None => true,
-                                    Some((prev_score, _, _)) => score > prev_score,
-                                };
-                                if replace {
-                                    best_edge = Some((score, edge, is_mb));
+                                match best_edge {
+                                    None => {
+                                        best_edge = Some((score, edge, is_mb));
+                                    }
+                                    Some((prev_score, prev_edge, _)) => {
+                                        if score > prev_score {
+                                            if (edge.offset_seconds - prev_edge.offset_seconds).abs() > 0.5 {
+                                                second_best_distinct = Some((prev_score, prev_edge.offset_seconds));
+                                            }
+                                            best_edge = Some((score, edge, is_mb));
+                                        } else if (edge.offset_seconds - prev_edge.offset_seconds).abs() > 0.5 {
+                                            let update_second = match second_best_distinct {
+                                                None => true,
+                                                Some((sb, _)) => score > sb,
+                                            };
+                                            if update_second {
+                                                second_best_distinct = Some((score, edge.offset_seconds));
+                                            }
+                                        }
+                                    }
                                 }
                                 if !is_mb
                                     && edge.z_score >= 22.0
@@ -744,13 +759,26 @@ impl SyncEngine {
                                 }
                             }
                         }
+                        // Ambiguity guard: when two distinct candidate positions remain similarly plausible,
+                        // decline to guess so the clip stays unmatched and flagged for human review.
+                        let accepted = match (best_edge, second_best_distinct) {
+                            (Some((best_score, edge, _is_mb)), Some((sec_score, sec_off)))
+                                if sec_score >= best_score * 0.90
+                                    && (edge.offset_seconds - sec_off).abs() > 0.5
+                                    && edge.z_score < 22.0 =>
+                            {
+                                None
+                            }
+                            (Some((_, edge, is_mb)), _) => Some((edge, is_mb)),
+                            (None, _) => None,
+                        };
                         let done = rescue_done.fetch_add(1, Ordering::Relaxed) + 1;
                         on_progress(SyncProgress {
                             phase: SyncPhase::Rescuing,
                             completed: done,
                             total: total_rescue,
                         });
-                        Ok(best_edge.map(|(_, e, is_mb)| (e, is_mb)))
+                        Ok(accepted)
                     })
                     .collect();
 
@@ -1411,6 +1439,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             h_drone,
         );
@@ -1462,6 +1491,7 @@ mod tests {
             creation_timestamp_unix: None,
             audio_ltc_seconds: Some(14.0 * 3600.0 + 10.0 * 60.0),
             is_vfr: false,
+                ..Default::default()
         };
         let m_cam = sync_model::MediaMetadata {
             path: p_cam.clone(),
@@ -1475,6 +1505,7 @@ mod tests {
             // Tentacle Audio LTC starts 3.5 seconds after Zoom F3
             audio_ltc_seconds: Some(14.0 * 3600.0 + 10.0 * 60.0 + 3.5),
             is_vfr: false,
+                ..Default::default()
         };
 
         decoder.insert(p_rec, m_rec.clone(), silent.clone());
@@ -1524,6 +1555,7 @@ mod tests {
             creation_timestamp_unix: None,
             audio_ltc_seconds: None,
             is_vfr: false,
+                ..Default::default()
         };
         let m_b = sync_model::MediaMetadata {
             path: p_b.clone(),
@@ -1536,6 +1568,7 @@ mod tests {
             creation_timestamp_unix: None,
             audio_ltc_seconds: None,
             is_vfr: false,
+                ..Default::default()
         };
 
         decoder.insert(p_a, m_a.clone(), silent.clone());
@@ -1591,6 +1624,7 @@ mod tests {
             creation_timestamp_unix: None,
             audio_ltc_seconds: None,
             is_vfr: false,
+                ..Default::default()
         };
 
         // Cam A: C001 synced at 10..40, C002 unmatched (should land chronologically right after C001!), C003 synced at 100..130

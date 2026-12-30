@@ -1,8 +1,9 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths-ignore:
       - "**/*.md"
       - "docs/**"
@@ -26,9 +27,22 @@ jobs:
     name: Rust Core, Multicam Bench, AAF Shim & Resolve Bridge
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
       - name: Run Rust workspace unit tests
         run: cargo test --workspace
@@ -51,16 +65,44 @@ jobs:
   macos-universal-build:
     name: macOS Universal (arm64 + x86_64) Swift App Build
     if: github.actor != 'dependabot[bot]'
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Cache Cargo registry and macOS universal target artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/aarch64-apple-darwin/release/deps/
+            target/aarch64-apple-darwin/release/build/
+            target/x86_64-apple-darwin/release/deps/
+            target/x86_64-apple-darwin/release/build/
+          key: macos-universal-cargo-mac14-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-universal-cargo-mac14-
+
+      - name: Install prebuilt XcodeGen (fast universal binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/xcodegen-prefix"
+          "$RUNNER_TEMP/xcodegen/install.sh" "$RUNNER_TEMP/xcodegen-prefix"
+          echo "$RUNNER_TEMP/xcodegen-prefix/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/xcodegen-prefix/bin/xcodegen" --version
+
+      - name: Ensure Metal Toolchain is installed (Xcode 26+)
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
 
       - name: Build universal Rust XCFramework & Swift bindings
         run: |
@@ -75,19 +117,30 @@ jobs:
             -project ResolveSync.xcodeproj \
             -scheme ResolveSync \
             -configuration Release \
+            -destination "generic/platform=macOS" \
             -derivedDataPath build \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Ad-hoc sign and zip universal ResolveSync.app
+      - name: Ad-hoc sign, verify universal binary & bundle smoke test, and zip ResolveSync.app
         run: |
           APP_PATH="macos/build/Build/Products/Release/ResolveSync.app"
           codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          ARCHS="$(lipo -info "$APP_PATH/Contents/MacOS/ResolveSync")"
+          echo "Binary architectures: $ARCHS"
+          echo "$ARCHS" | grep -q "arm64"
+          echo "$ARCHS" | grep -q "x86_64"
+          test -f "$APP_PATH/Contents/Resources/default.metallib"
+          test -d "$APP_PATH/Contents/Resources/aaf_vendor/aaf2"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Contents/Info.plist"
           mkdir -p dist
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/ResolveSync-macos-universal.zip
 
       - name: Upload downloadable ResolveSync.app artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ResolveSync-macos-universal
           path: dist/ResolveSync-macos-universal.zip

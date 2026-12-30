@@ -179,13 +179,23 @@ pub fn extract_fingerprint(samples: &[f32], sample_rate: u32) -> ClipFingerprint
     let num_frames = (samples.len() - FP_FFT_SIZE) / FP_HOP_SIZE + 1;
     let active_bins = MAX_BIN - MIN_BIN + 1;
 
-    let window: Vec<f32> = (0..FP_FFT_SIZE)
-        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / (FP_FFT_SIZE - 1) as f32).cos()))
-        .collect();
+    static HANN_WINDOW: std::sync::OnceLock<[f32; FP_FFT_SIZE]> = std::sync::OnceLock::new();
+    let window = HANN_WINDOW.get_or_init(|| {
+        let mut w = [0.0f32; FP_FFT_SIZE];
+        for (i, slot) in w.iter_mut().enumerate() {
+            *slot = 0.5 * (1.0 - (2.0 * PI * i as f32 / (FP_FFT_SIZE - 1) as f32).cos());
+        }
+        w
+    });
 
-    let mut planner = FftPlanner::<f32>::new();
-    let fft = planner.plan_fft_forward(FP_FFT_SIZE);
-    let mut fft_buf = vec![Complex::new(0.0f32, 0.0f32); FP_FFT_SIZE];
+    static FP_FFT: std::sync::OnceLock<std::sync::Arc<dyn rustfft::Fft<f32>>> =
+        std::sync::OnceLock::new();
+    let fft = FP_FFT.get_or_init(|| {
+        let mut planner = FftPlanner::<f32>::new();
+        planner.plan_fft_forward(FP_FFT_SIZE)
+    });
+
+    let mut fft_buf = [Complex::new(0.0f32, 0.0f32); FP_FFT_SIZE];
     let mut scratch = vec![Complex::new(0.0f32, 0.0f32); fft.get_inplace_scratch_len()];
 
     let mut spec = vec![0.0f32; num_frames * active_bins];
@@ -193,14 +203,16 @@ pub fn extract_fingerprint(samples: &[f32], sample_rate: u32) -> ClipFingerprint
 
     for f in 0..num_frames {
         let start = f * FP_HOP_SIZE;
+        let frame = &samples[start..start + FP_FFT_SIZE];
         for i in 0..FP_FFT_SIZE {
-            fft_buf[i] = Complex::new(samples[start + i] * window[i], 0.0);
+            fft_buf[i] = Complex::new(frame[i] * window[i], 0.0);
         }
         fft.process_with_scratch(&mut fft_buf, &mut scratch);
 
         let row_offset = f * active_bins;
+        let inv_fft = 1.0 / (FP_FFT_SIZE as f32);
         for b in 0..active_bins {
-            let mag = fft_buf[MIN_BIN + b].norm() / (FP_FFT_SIZE as f32);
+            let mag = fft_buf[MIN_BIN + b].norm() * inv_fft;
             let log_mag = (1.0 + 40.0 * mag).ln();
             spec[row_offset + b] = log_mag;
             bin_sum[b] += log_mag as f64;

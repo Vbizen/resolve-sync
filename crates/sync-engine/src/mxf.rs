@@ -105,6 +105,7 @@ pub fn probe_mxf(path: &Path) -> Result<MediaMetadata, DecodeError> {
         creation_timestamp_unix,
         audio_ltc_seconds: None,
         is_vfr: false,
+        ..Default::default()
     })
 }
 

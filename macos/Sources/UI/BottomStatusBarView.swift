@@ -27,7 +27,7 @@ struct BottomStatusBarView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             } else if vm.snapshot.clips.isEmpty {
-                Text(vm.resolveStatusText)
+                Text("Ready — XML, FCPXML, OTIO, or AAF")
                     .font(DesignTokens.Typography.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -60,39 +60,103 @@ struct BottomStatusBarView: View {
             Spacer()
 
             if !vm.snapshot.clips.isEmpty {
-                Button {
-                    vm.showSyncLogPopover.toggle()
-                } label: {
-                    HStack(spacing: 5) {
-                        if vm.derived.issueCount > 0 {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(DesignTokens.Colors.warningOrange)
-                            Text("Sync Log (\(vm.derived.issueCount) \(vm.derived.issueCount == 1 ? "issue" : "issues"))")
-                                .foregroundStyle(DesignTokens.Colors.warningOrange)
-                        } else {
-                            Image(systemName: vm.derived.hasCompletedSync ? "checkmark.circle.fill" : "list.bullet.rectangle")
-                                .foregroundStyle(vm.derived.hasCompletedSync ? DesignTokens.Colors.syncedGreen : .secondary)
-                            Text("Sync Log")
-                                .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    if !vm.derived.mixedFpsClips.isEmpty {
+                        bottomContextBadge("Mixed FPS \(vm.derived.mixedFpsClips.count)", color: DesignTokens.Colors.syncAccent) {
+                            if let clip = vm.derived.mixedFpsClips.first {
+                                vm.jumpToClip(clip, openInspector: true)
+                            }
                         }
                     }
-                    .font(DesignTokens.Typography.caption.weight(.medium))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(vm.derived.issueCount > 0
-                    ? "Sync Log, \(vm.derived.issueCount) issues"
-                    : "Sync Log")
-                .accessibilityHint("Shows per-clip synchronization status and warnings")
-                .popover(isPresented: $vm.showSyncLogPopover, arrowEdge: .top) {
-                    SyncLogPopoverView(vm: vm)
+                    if !vm.derived.vfrClips.isEmpty {
+                        bottomContextBadge("VFR \(vm.derived.vfrClips.count)", color: DesignTokens.Colors.warningOrange) {
+                            if let clip = vm.derived.vfrClips.first {
+                                vm.jumpToClip(clip, openInspector: true)
+                            }
+                        }
+                    }
+                    if !vm.derived.retimedClips.isEmpty {
+                        bottomContextBadge("Retimed \(vm.derived.retimedClips.count)", color: DesignTokens.Colors.warningOrange) {
+                            if let clip = vm.derived.retimedClips.first {
+                                vm.jumpToClip(clip, openInspector: true)
+                            }
+                        }
+                    }
+                    if !vm.offlineClipIds.isEmpty {
+                        Button {
+                            TimelinePanels.relinkMediaFolder(vm: vm)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("\(vm.offlineClipIds.count) Offline · Relink...")
+                                    .font(DesignTokens.Typography.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(DesignTokens.Colors.errorRed)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(DesignTokens.Colors.errorRed.opacity(0.16), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                                    .strokeBorder(DesignTokens.Colors.errorRed.opacity(0.45), lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("Relink offline media folder")
+                    }
+
+                    Button {
+                        vm.showSyncLogPopover.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if vm.derived.issueCount > 0 {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(DesignTokens.Colors.warningOrange)
+                                Text("Sync Log (\(vm.derived.issueCount))")
+                                    .foregroundStyle(DesignTokens.Colors.warningOrange)
+                            } else {
+                                Image(systemName: vm.derived.hasCompletedSync ? "checkmark.circle.fill" : "list.bullet.rectangle")
+                                    .foregroundStyle(vm.derived.hasCompletedSync ? DesignTokens.Colors.syncedGreen : .secondary)
+                                Text("Sync Log")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.medium))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(vm.derived.issueCount > 0
+                        ? "Sync Log, \(vm.derived.issueCount) issues"
+                        : "Sync Log")
+                    .accessibilityHint("Shows per-clip synchronization status and warnings")
+                    .popover(isPresented: $vm.showSyncLogPopover, arrowEdge: .top) {
+                        SyncLogPopoverView(vm: vm)
+                    }
                 }
             }
         }
         .padding(.horizontal, DesignTokens.Space.md)
         .padding(.vertical, 6)
-        .background(.bar)
+        .background(DesignTokens.Colors.studioHeaderSurface)
         .overlay(alignment: .top) {
-            Divider()
+            Rectangle()
+                .fill(DesignTokens.Colors.studioBorder)
+                .frame(height: 1)
         }
+    }
+
+    private func bottomContextBadge(_ label: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(DesignTokens.Typography.caption.weight(.medium))
+                .foregroundStyle(color)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                        .strokeBorder(color.opacity(0.35), lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 }

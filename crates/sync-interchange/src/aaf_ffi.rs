@@ -287,6 +287,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_a".into(),
         );
@@ -304,6 +305,7 @@ mod tests {
                 creation_timestamp_unix: None,
                 audio_ltc_seconds: None,
                 is_vfr: false,
+                ..Default::default()
             },
             "hash_z".into(),
         );

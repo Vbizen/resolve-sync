@@ -6,7 +6,7 @@ set -euo pipefail
 # plus a Sparkle 2 appcast.xml for GitHub Releases.
 #
 # Usage:
-#   ./macos/scripts/package_dmg.sh 0.9.0
+#   ./macos/scripts/package_dmg.sh 0.9.1
 # Optional environment variables for Developer ID signing, notarization, and Sparkle EdDSA:
 #   DEVELOPER_ID_APP="Developer ID Application: Your Name (TEAMID)"
 #   APPLE_ID="you@example.com"
@@ -14,7 +14,7 @@ set -euo pipefail
 #   APPLE_TEAM_ID="TEAMID"
 #   SPARKLE_ED_SIGNATURE="base64-ed25519-signature-of-dmg"
 
-VERSION="${1:-0.9.0}"
+VERSION="${1:-0.9.1}"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 mkdir -p "$DIST_DIR"
@@ -26,13 +26,20 @@ xcodebuild \
     -project ResolveSync.xcodeproj \
     -scheme ResolveSync \
     -configuration Release \
+    -destination "generic/platform=macOS" \
     -derivedDataPath build \
+    ARCHS="arm64 x86_64" \
+    ONLY_ACTIVE_ARCH=NO \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$VERSION" \
     CODE_SIGNING_ALLOWED=NO \
     build
 
 APP_PATH="$ROOT_DIR/macos/build/Build/Products/Release/ResolveSync.app"
+ARCHS_INFO="$(lipo -info "$APP_PATH/Contents/MacOS/ResolveSync")"
+echo "==> Verified binary architectures: $ARCHS_INFO"
+echo "$ARCHS_INFO" | grep -q "arm64"
+echo "$ARCHS_INFO" | grep -q "x86_64"
 DMG_PATH="$DIST_DIR/ResolveSync-${VERSION}-universal.dmg"
 ZIP_PATH="$DIST_DIR/ResolveSync-${VERSION}-universal.zip"
 
@@ -76,6 +83,10 @@ if [[ -n "${DEVELOPER_ID_APP:-}" && -n "${APPLE_ID:-}" && -n "${APPLE_APP_PASSWO
         --wait
     xcrun stapler staple "$DMG_PATH"
 fi
+
+echo "==> Generating SHA-256 checksums..."
+(cd "$DIST_DIR" && shasum -a 256 "$(basename "$DMG_PATH")" > "$(basename "$DMG_PATH").sha256")
+(cd "$DIST_DIR" && shasum -a 256 "$(basename "$ZIP_PATH")" > "$(basename "$ZIP_PATH").sha256")
 
 DMG_BYTES=$(stat -f%z "$DMG_PATH" 2>/dev/null || stat -c%s "$DMG_PATH")
 PUB_DATE=$(date -Ru)

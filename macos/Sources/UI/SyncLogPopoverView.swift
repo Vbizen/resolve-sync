@@ -11,16 +11,27 @@ struct SyncLogPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Space.sm) {
-            HStack {
+            HStack(spacing: DesignTokens.Space.sm) {
                 Text("Sync Log & Diagnostics")
                     .font(DesignTokens.Typography.sheetTitle)
+                    .foregroundStyle(.white)
                 Spacer()
                 Toggle("Issues Only", isOn: $showIssuesOnly)
                     .toggleStyle(.checkbox)
                     .font(DesignTokens.Typography.caption)
+                Button {
+                    vm.showSyncLogPopover = false
+                    TimelinePanels.exportDiagnostics(vm: vm)
+                } label: {
+                    Label("Report...", systemImage: "doc.text.magnifyingglass")
+                        .font(DesignTokens.Typography.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Export redacted diagnostic report (timings, cache stats, memory, unmatched reasons)")
             }
 
-            Divider()
+            Divider().overlay(DesignTokens.Colors.studioBorder)
 
             if displayedClips.isEmpty {
                 ContentUnavailableView(
@@ -54,7 +65,7 @@ struct SyncLogPopoverView: View {
                                             .lineLimit(1)
                                         Text(note)
                                             .font(DesignTokens.Typography.caption)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                                             .lineLimit(1)
                                     }
 
@@ -65,7 +76,7 @@ struct SyncLogPopoverView: View {
                                             .font(DesignTokens.Typography.badge)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
-                                            .background(DesignTokens.Colors.warningOrange.opacity(0.22), in: Capsule())
+                                            .background(DesignTokens.Colors.warningOrange.opacity(0.22), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
                                             .foregroundStyle(DesignTokens.Colors.warningOrange)
                                     }
 
@@ -76,7 +87,11 @@ struct SyncLogPopoverView: View {
                                 }
                                 .padding(.horizontal, DesignTokens.Space.sm)
                                 .padding(.vertical, 6)
-                                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+                                .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: DesignTokens.Radius.card)
+                                        .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
+                                )
                             }
                             .buttonStyle(.plain)
                             .accessibilityElement(children: .ignore)
@@ -85,11 +100,13 @@ struct SyncLogPopoverView: View {
                         }
                     }
                 }
-                .frame(maxHeight: 330)
+                .frame(maxHeight: 340)
             }
         }
         .padding(DesignTokens.Space.md)
-        .frame(width: 400)
+        .frame(width: 440)
+        .background(DesignTokens.Colors.studioPanelSurface)
+        .preferredColorScheme(.dark)
     }
 
     private func defaultNote(for clip: FfiClip, isOffline: Bool) -> String {

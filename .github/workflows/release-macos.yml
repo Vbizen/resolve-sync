@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.9.0)"
+        description: "Release version (e.g. 0.9.1)"
         required: true
-        default: "0.9.0"
+        default: "0.9.1"
 
 permissions:
   contents: write
@@ -17,9 +17,9 @@ permissions:
 jobs:
   build-and-release:
     name: Build & Publish Universal macOS DMG
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Normalize release version
         id: ver
@@ -33,8 +33,36 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Cache Cargo registry and macOS universal target artifacts
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/aarch64-apple-darwin/release/deps/
+            target/aarch64-apple-darwin/release/build/
+            target/x86_64-apple-darwin/release/deps/
+            target/x86_64-apple-darwin/release/build/
+          key: macos-universal-cargo-mac14-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            macos-universal-cargo-mac14-
+
+      - name: Install prebuilt XcodeGen (fast universal binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/xcodegen-prefix"
+          "$RUNNER_TEMP/xcodegen/install.sh" "$RUNNER_TEMP/xcodegen-prefix"
+          echo "$RUNNER_TEMP/xcodegen-prefix/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/xcodegen-prefix/bin/xcodegen" --version
+
+      - name: Ensure Metal Toolchain is installed (Xcode 26+)
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun metal --version
 
       - name: Build universal Rust XCFramework & Swift bindings
         run: |
@@ -70,14 +98,20 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
-            ## ✨ What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Pro Studio Glass UI
-            - **Spacious Icon + Text Unified Toolbar** — Clear **Icon + Text** buttons with generous spacing across **`Import`**, sapphire-blue **`Synchronize`**, **`Settings`**, **`Export...`** (highlights emerald green once sync finishes), **`Fit`**, and **`Inspector`**, plus a compact Track Height menu and capsule zoom slider.
-            - **Post-Sync Group & Issue Jump Pill Bar** — Appears cleanly after synchronization with color-coded **`Group 1` / `Group 2` / `Group 3`** jump pills to navigate long multicam timelines in one click, plus an amber **`⚠ Drift / Issues`** pill that cycles straight to clips needing attention.
-            - **Pro Studio Blue-Slate Palette & 6pt Glass-Rimmed Clip Cards** — Deeper calibrated studio blue-slate surfaces (`#12151B`), luminous Cyan/Emerald/Violet Sync Group colors, 6pt rounded clip cards with subtle top specular sheen, right-aligned amber **`⚠ +ppm`** drift pills, and crisp Metal GPU waveforms on both camera video and audio tracks.
-            - **Upgraded Clip Inspector (`⌥⌘I`) with Live Waveform Preview** — Displays a live mini waveform preview card for the selected clip, a color-coded Sync Group pill, semantic sync status summary card, and full timecode/drift diagnostics.
-            - **Rock-Solid Swift 6 + 120 Hz Metal + 5-Layer Pure-Audio Sync** — Includes all v0.8.1 Swift 6 crash fixes, streaming multi-channel audio decode, Anti-Phase protection, 4-band log-energy FFT rescue, and deadlock-free large timeline roundtrip across **`.otio`**, **`.fcpxml`/`.fcpxmld` (`v1.9`–`v1.13`)**, **Stereo-Fixed FCP7 `.xml`**, and **Linked-Media `.aaf`**, with zero Compound Clips by default.
+            ## What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Precision, Reliability & FCP Native Multicam
+            - **DaVinci Resolve Flat Dark Studio UI** — Replaces Apple Liquid Glass chrome with a single 44pt charcoal top bar, calm dynamic workflow buttons (`Import`, `Synchronize` → green `Synced ✓`, `Reset`, `Settings`, `Export...`), `Fill Window` track sizing, 100% opaque solid video/audio timeline bars, unified dark popovers for `Groups / Synced / Unmatched / Drift`, and non-intrusive bottom-right status toasts.
+            - **Final Cut Pro Native Multicam Export** — Exports `Standard Synchronized Timeline`, `Native Multicam Clip` (standalone `<mc-clip>` in `<event>` for instant Angle Viewer + ready `<project>`), or `Both Timeline & Multicam`, with overflow angles (zero silent displacement), smart earliest-camera & multi-recorder audio defaults, unmatched clips trailing cleanly on each camera's own angle, and full XML-reparse multicam validation.
+            - **Original Timeline Metadata & Mixed FPS Accuracy** — Preserves imported resolution (HD, UHD, DCI, vertical, custom), start timecode, DF/NDF, pixel aspect ratio, 44.1/48/96/192 kHz sample rates, multi-track 4ch/8ch audio counts, source trims, and HFR (`47.952`, `48`, `100`, `119.88`, `120` fps).
+            - **Smart Re-Sync, Crash Recovery & NAS Optimization** — Adds `Retry Unmatched` (locking verified clips) + `Undo Sync`, atomic background autosave & crash recovery, redacted Diagnostic Reports, duplicate Sony filename relink protection, thread-local DSP FFT buffer reuse, and adaptive local SSD / external HDD / Synology NAS SMB concurrency.
+            - **Safe Atomic Exports & Validation** — Pre-export and post-export validation across XML, FCPXML/FCPXMLD (v1.9–v1.14), OTIO, and AAF with overwrite confirmation and atomic file replacement.
 
             ## 🚀 Install on macOS (Apple Silicon & Intel · macOS 14+)
+            **One-line Terminal install (downloads, clears Gatekeeper quarantine, installs & launches):**
+            ```bash
+            curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --version ${{ steps.ver.outputs.tag }}
+            ```
+
+            **Or manual DMG install:**
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.
             2. Open the DMG and drag **ResolveSync.app** into your **Applications** folder.
             3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
@@ -91,6 +125,8 @@ jobs:
             Licensed under **GNU GPL-3.0** — free & open source forever.
           files: |
             dist/ResolveSync-*.dmg
+            dist/ResolveSync-*.dmg.sha256
             dist/ResolveSync-*.zip
+            dist/ResolveSync-*.zip.sha256
             dist/appcast.xml
           generate_release_notes: false

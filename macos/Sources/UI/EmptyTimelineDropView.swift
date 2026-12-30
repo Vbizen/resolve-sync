@@ -14,48 +14,35 @@ struct EmptyTimelineDropView: View {
                     .foregroundStyle(DesignTokens.Colors.syncAccent)
                     .accessibilityHidden(true)
 
-                Text("Drop a Timeline to Synchronize")
+                Text("Drop a timeline to begin")
                     .font(DesignTokens.Typography.title)
 
-                Text("Export your stacked camera & recorder timeline from DaVinci Resolve, Premiere Pro, Final Cut Pro, or Avid — drop it here, click Synchronize, and export back cleanly.")
+                Text("XML, FCPXML, OTIO or AAF")
                     .font(DesignTokens.Typography.control)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 460)
 
                 HStack(spacing: DesignTokens.Space.sm) {
-                    formatBadge(".otio")
+                    formatBadge(".xml")
                     formatBadge(".fcpxml / .fcpxmld")
-                    formatBadge(".xml (FCP7)")
+                    formatBadge(".otio")
                     formatBadge(".aaf")
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Supported formats: OpenTimelineIO, FCPXML, FCP7 XML, and Linked-Media AAF")
+                .accessibilityLabel("Supported formats: XML, FCPXML, OpenTimelineIO, and Linked-Media AAF")
 
-                HStack(spacing: DesignTokens.Space.sm) {
-                    Button {
-                        TimelinePanels.openTimeline(vm: vm)
-                    } label: {
-                        Label("Import Timeline...", systemImage: "square.and.arrow.down")
-                            .padding(.horizontal, DesignTokens.Space.xs)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DesignTokens.Colors.syncAccent)
-                    .controlSize(.large)
-                    .accessibilityLabel("Import Timeline")
-                    .accessibilityHint("Choose a timeline file in OTIO, FCPXML, XML, AAF, or ResolveSync project format")
-
-                    Button {
-                        vm.pullFromResolveStudio()
-                    } label: {
-                        Label("Pull from Resolve Studio", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .disabled(vm.isResolveBridgeBusy)
-                    .accessibilityLabel("Pull from DaVinci Resolve Studio")
-                    .accessibilityHint("Imports the active timeline directly from a running DaVinci Resolve Studio session")
+                Button {
+                    TimelinePanels.openTimeline(vm: vm)
+                } label: {
+                    Label("Import Timeline...", systemImage: "square.and.arrow.down")
+                        .padding(.horizontal, DesignTokens.Space.xs)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(DesignTokens.Colors.syncAccent)
+                .controlSize(.large)
+                .accessibilityLabel("Import Timeline")
+                .accessibilityHint("Choose a timeline file in OTIO, FCPXML, XML, AAF, or ResolveSync project format")
                 .padding(.top, DesignTokens.Space.xs)
 
                 if !vm.recentProjectURLs.isEmpty {
@@ -78,10 +65,10 @@ struct EmptyTimelineDropView: View {
             .padding(DesignTokens.Space.xxl + DesignTokens.Space.sm)
             .background(
                 RoundedRectangle(cornerRadius: DesignTokens.Radius.panel)
-                    .fill(.regularMaterial)
+                    .fill(DesignTokens.Colors.studioPanelSurface)
                     .overlay(
                         RoundedRectangle(cornerRadius: DesignTokens.Radius.panel)
-                            .strokeBorder(.separator, lineWidth: 1)
+                            .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
                     )
             )
 
@@ -89,14 +76,22 @@ struct EmptyTimelineDropView: View {
         }
         .padding(DesignTokens.Space.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignTokens.Colors.timelineCanvasSwiftUI)
     }
 
     private func formatBadge(_ label: String) -> some View {
         Text(label)
             .font(DesignTokens.Typography.monoCode)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
             .padding(.horizontal, DesignTokens.Space.sm)
             .padding(.vertical, 3)
-            .background(.quaternary, in: Capsule())
+            .background(
+                DesignTokens.Colors.studioElevatedSurface,
+                in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                    .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
+            )
     }
 }

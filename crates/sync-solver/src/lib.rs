@@ -590,6 +590,7 @@ mod tests {
             creation_timestamp_unix: Some(ts),
                 audio_ltc_seconds: None,
                 is_vfr: false,
+            ..Default::default()
         }
     }
 

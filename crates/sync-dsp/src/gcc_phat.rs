@@ -8,8 +8,17 @@ const PASSBAND_HIGH_HZ: f32 = 3600.0;
 const PHAT_BETA: f32 = 0.08;
 const PEAK_EXCLUSION_SEC: f64 = 0.05; // ±50 ms exclusion around peak to ignore room reverb sidelobes
 
+#[derive(Default)]
+struct GccWorkspace {
+    buf_a: Vec<Complex<f32>>,
+    buf_b: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    mags: Vec<f32>,
+}
+
 thread_local! {
     static TLS_PLANNER: RefCell<FftPlanner<f32>> = RefCell::new(FftPlanner::new());
+    static TLS_WORKSPACE: RefCell<GccWorkspace> = RefCell::new(GccWorkspace::default());
 }
 
 fn plan_fft_pair(fft_len: usize) -> (Arc<dyn Fft<f32>>, Arc<dyn Fft<f32>>) {
@@ -316,146 +325,173 @@ fn gcc_phat_window_internal(
     }
 
     let fft_len = (min_len * 2).next_power_of_two();
-    let mut buf_a = vec![Complex::new(0.0f32, 0.0f32); fft_len];
-    let mut buf_b = vec![Complex::new(0.0f32, 0.0f32); fft_len];
-
-    if apply_agc {
-        let block_len = ((sample_rate as usize) / 5).max(128); // 200 ms AGC blocks
-        fill_agc_tapered_zero_mean(seg_a, block_len, &mut buf_a);
-        fill_agc_tapered_zero_mean(seg_b, block_len, &mut buf_b);
-    } else {
-        fill_tapered_zero_mean(seg_a, &mut buf_a);
-        fill_tapered_zero_mean(seg_b, &mut buf_b);
-    }
-
     let (fft_fwd, fft_inv) = plan_fft_pair(fft_len);
-    let mut scratch = vec![
-        Complex::new(0.0f32, 0.0f32);
-        fft_fwd
-            .get_inplace_scratch_len()
-            .max(fft_inv.get_inplace_scratch_len())
-    ];
+    let scratch_len = fft_fwd
+        .get_inplace_scratch_len()
+        .max(fft_inv.get_inplace_scratch_len());
 
-    fft_fwd.process_with_scratch(&mut buf_a, &mut scratch);
-    fft_fwd.process_with_scratch(&mut buf_b, &mut scratch);
-
-    let nyquist_bin = fft_len / 2;
-    let bin_hz = sample_rate as f32 / fft_len as f32;
-    let lo_bin = ((PASSBAND_LOW_HZ / bin_hz).floor() as usize).clamp(1, nyquist_bin);
-    let hi_bin = ((PASSBAND_HIGH_HZ / bin_hz).ceil() as usize).clamp(lo_bin, nyquist_bin);
-
-    let mut mags = Vec::with_capacity(hi_bin - lo_bin + 1);
-    for k in lo_bin..=hi_bin {
-        let cross = buf_a[k] * buf_b[k].conj();
-        buf_a[k] = cross;
-        mags.push(cross.norm());
-    }
-    if mags.is_empty() {
-        return None;
-    }
-    let mid = mags.len() / 2;
-    let (_, median_mag, _) = mags.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
-    let reg_floor = PHAT_BETA * (*median_mag) + 1e-12;
-
-    for k in 0..lo_bin {
-        buf_a[k] = Complex::new(0.0, 0.0);
-    }
-    for k in (hi_bin + 1)..=nyquist_bin {
-        buf_a[k] = Complex::new(0.0, 0.0);
-    }
-    for k in lo_bin..=hi_bin {
-        let c = buf_a[k];
-        let w = c.norm() + reg_floor;
-        let norm_c = c / w;
-        buf_a[k] = norm_c;
-        if k > 0 && k < nyquist_bin {
-            buf_a[fft_len - k] = norm_c.conj();
+    TLS_WORKSPACE.with(|cell| {
+        let mut ws = cell.borrow_mut();
+        let zero = Complex::new(0.0f32, 0.0f32);
+        if ws.buf_a.len() < fft_len {
+            ws.buf_a.resize(fft_len, zero);
         }
-    }
-    for k in 1..lo_bin {
-        buf_a[fft_len - k] = Complex::new(0.0, 0.0);
-    }
-    for k in (hi_bin + 1)..nyquist_bin {
-        buf_a[fft_len - k] = Complex::new(0.0, 0.0);
-    }
+        if ws.buf_b.len() < fft_len {
+            ws.buf_b.resize(fft_len, zero);
+        }
+        if ws.scratch.len() < scratch_len {
+            ws.scratch.resize(scratch_len, zero);
+        }
 
-    fft_inv.process_with_scratch(&mut buf_a, &mut scratch);
-    let inv_scale = 1.0 / fft_len as f32;
+        let GccWorkspace {
+            buf_a: ref mut full_a,
+            buf_b: ref mut full_b,
+            scratch: ref mut full_scratch,
+            mags: ref mut full_mags,
+        } = *ws;
 
-    let max_lag = ((search_radius_seconds * sr).ceil() as isize).min((min_len as isize) / 2);
-    if max_lag < 4 {
-        return None;
-    }
+        let buf_a = &mut full_a[..fft_len];
+        let buf_b = &mut full_b[..fft_len];
+        let scratch = &mut full_scratch[..scratch_len];
 
-    let corr_at = |lag: isize| -> f32 {
-        let idx = if lag >= 0 {
-            lag as usize
+        if apply_agc {
+            let block_len = ((sample_rate as usize) / 5).max(128); // 200 ms AGC blocks
+            fill_agc_tapered_zero_mean(seg_a, block_len, buf_a);
+            fill_agc_tapered_zero_mean(seg_b, block_len, buf_b);
         } else {
-            (fft_len as isize + lag) as usize
-        };
-        buf_a[idx].re * inv_scale
-    };
-
-    let mut best_lag = 0isize;
-    let mut best_val = f32::NEG_INFINITY;
-    for lag in -max_lag..=max_lag {
-        let v = corr_at(lag);
-        if v > best_val {
-            best_val = v;
-            best_lag = lag;
+            fill_tapered_zero_mean(seg_a, buf_a);
+            fill_tapered_zero_mean(seg_b, buf_b);
         }
-    }
+        buf_a[min_len..fft_len].fill(zero);
+        buf_b[min_len..fft_len].fill(zero);
 
-    let frac_delta = if best_lag > -max_lag && best_lag < max_lag {
-        let y_l = corr_at(best_lag - 1) as f64;
-        let y_c = best_val as f64;
-        let y_r = corr_at(best_lag + 1) as f64;
-        let denom = y_l - 2.0 * y_c + y_r;
-        if denom.abs() > 1e-12 {
-            (0.5 * (y_l - y_r) / denom).clamp(-0.5, 0.5)
+        fft_fwd.process_with_scratch(buf_a, scratch);
+        fft_fwd.process_with_scratch(buf_b, scratch);
+
+        let nyquist_bin = fft_len / 2;
+        let bin_hz = sample_rate as f32 / fft_len as f32;
+        let lo_bin = ((PASSBAND_LOW_HZ / bin_hz).floor() as usize).clamp(1, nyquist_bin);
+        let hi_bin = ((PASSBAND_HIGH_HZ / bin_hz).ceil() as usize).clamp(lo_bin, nyquist_bin);
+
+        full_mags.clear();
+        full_mags.reserve((hi_bin - lo_bin + 1).saturating_sub(full_mags.capacity()));
+        for k in lo_bin..=hi_bin {
+            let cross = buf_a[k] * buf_b[k].conj();
+            buf_a[k] = cross;
+            full_mags.push(cross.norm());
+        }
+        if full_mags.is_empty() {
+            return None;
+        }
+        let mid = full_mags.len() / 2;
+        let (_, median_mag, _) = full_mags.select_nth_unstable_by(mid, |a, b| a.total_cmp(b));
+        let reg_floor = PHAT_BETA * (*median_mag) + 1e-12;
+
+        buf_a[..lo_bin].fill(zero);
+        buf_a[(hi_bin + 1)..=nyquist_bin].fill(zero);
+        for k in lo_bin..=hi_bin {
+            let c = buf_a[k];
+            let w = c.norm() + reg_floor;
+            let norm_c = c / w;
+            buf_a[k] = norm_c;
+            if k > 0 && k < nyquist_bin {
+                buf_a[fft_len - k] = norm_c.conj();
+            }
+        }
+        for k in 1..lo_bin {
+            buf_a[fft_len - k] = zero;
+        }
+        for k in (hi_bin + 1)..nyquist_bin {
+            buf_a[fft_len - k] = zero;
+        }
+
+        fft_inv.process_with_scratch(buf_a, scratch);
+        let inv_scale = 1.0 / fft_len as f32;
+
+        let max_lag = ((search_radius_seconds * sr).ceil() as isize).min((min_len as isize) / 2);
+        if max_lag < 4 {
+            return None;
+        }
+
+        let corr_at = |lag: isize| -> f32 {
+            let idx = if lag >= 0 {
+                lag as usize
+            } else {
+                (fft_len as isize + lag) as usize
+            };
+            buf_a[idx].re * inv_scale
+        };
+
+        let mut best_lag = 0isize;
+        let mut best_val = f32::NEG_INFINITY;
+        for lag in -max_lag..=max_lag {
+            let v = corr_at(lag);
+            if v > best_val {
+                best_val = v;
+                best_lag = lag;
+            }
+        }
+
+        let frac_delta = if best_lag > -max_lag && best_lag < max_lag {
+            let y_l = corr_at(best_lag - 1) as f64;
+            let y_c = best_val as f64;
+            let y_r = corr_at(best_lag + 1) as f64;
+            let denom = y_l - 2.0 * y_c + y_r;
+            if denom.abs() > 1e-12 {
+                (0.5 * (y_l - y_r) / denom).clamp(-0.5, 0.5)
+            } else {
+                0.0
+            }
         } else {
             0.0
+        };
+
+        let excl = (PEAK_EXCLUSION_SEC * sr).round() as isize;
+        let mut sum = 0.0f64;
+        let mut sum_sq = 0.0f64;
+        let mut count = 0usize;
+        let mut second_peak = 1e-9f32;
+
+        for lag in -max_lag..=max_lag {
+            if (lag - best_lag).abs() <= excl {
+                continue;
+            }
+            let v = corr_at(lag);
+            sum += v as f64;
+            sum_sq += (v as f64) * (v as f64);
+            count += 1;
+            if v > second_peak {
+                second_peak = v;
+            }
         }
-    } else {
-        0.0
-    };
-
-    let excl = (PEAK_EXCLUSION_SEC * sr).round() as isize;
-    let mut sum = 0.0f64;
-    let mut sum_sq = 0.0f64;
-    let mut count = 0usize;
-    let mut second_peak = 1e-9f32;
-
-    for lag in -max_lag..=max_lag {
-        if (lag - best_lag).abs() <= excl {
-            continue;
+        if count < 16 {
+            return None;
         }
-        let v = corr_at(lag);
-        sum += v as f64;
-        sum_sq += (v as f64) * (v as f64);
-        count += 1;
-        if v > second_peak {
-            second_peak = v;
+
+        let mean = sum / count as f64;
+        let var = (sum_sq / count as f64 - mean * mean).max(1e-18);
+        let std_dev = var.sqrt() as f32;
+        let z_score = (best_val - mean as f32) / std_dev;
+        let psr = best_val / second_peak.max(1e-9);
+
+        let refined_offset_seconds = clamped_offset_sec + (best_lag as f64 + frac_delta) / sr;
+
+        // Bound long-lived per-thread capacity (~2 MB/buffer) to keep peak memory tight.
+        const MAX_RETAINED_LEN: usize = 262_144;
+        if ws.buf_a.capacity() > MAX_RETAINED_LEN {
+            ws.buf_a = Vec::new();
+            ws.buf_b = Vec::new();
+            ws.scratch = Vec::new();
+            ws.mags = Vec::new();
         }
-    }
-    if count < 16 {
-        return None;
-    }
 
-    let mean = sum / count as f64;
-    let var = (sum_sq / count as f64 - mean * mean).max(1e-18);
-    let std_dev = var.sqrt() as f32;
-    let z_score = (best_val - mean as f32) / std_dev;
-    let psr = best_val / second_peak.max(1e-9);
-
-    let refined_offset_seconds = clamped_offset_sec + (best_lag as f64 + frac_delta) / sr;
-
-    Some(GccPhatResult {
-        offset_seconds: refined_offset_seconds,
-        z_score,
-        psr,
-        peak_value: best_val,
-        window_center_a_seconds: (start_a as f64 + min_len as f64 * 0.5) / sr,
+        Some(GccPhatResult {
+            offset_seconds: refined_offset_seconds,
+            z_score,
+            psr,
+            peak_value: best_val,
+            window_center_a_seconds: (start_a as f64 + min_len as f64 * 0.5) / sr,
+        })
     })
 }
 
