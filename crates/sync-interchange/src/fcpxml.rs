@@ -416,15 +416,10 @@ pub fn export_fcpxml(
         mc_el.push_attribute(("tcFormat", tc_format));
         writer.write_event(Event::Start(mc_el))?;
 
-        // Separate unmatched clips into a dedicated "Unmatched" angle ONLY when the project
-        // actually has synchronized clips (so pure no-sync roundtrips keep camera angle grouping).
-        let has_any_synced = project
-            .clips
-            .iter()
-            .any(|c| matches!(c.status, SyncStatus::Synced { .. } | SyncStatus::Locked));
-        let mut unmatched_clip_indices: Vec<usize> = Vec::new();
-
-        // Emit camera angles first, then external audio angles, then optional Unmatched angle(s).
+        // Emit camera angles first, then external audio angles.
+        // Unmatched clips stay trailing cleanly on their own camera/recorder angle by default
+        // (matching the stacked timeline 1-to-1 without spawning extra tracks), while still
+        // respecting `opts.unmatched_mode` (e.g. `SeparateBRollTrack` or `Exclude`).
         let mut ordered_tracks: Vec<&sync_model::Track> = project.tracks.iter().collect();
         ordered_tracks.sort_by_key(|t| match t.kind {
             TrackKind::Camera => (0u8, t.id.0),
@@ -438,24 +433,10 @@ pub fn export_fcpxml(
 
         for track in ordered_tracks {
             let is_video = track.kind == TrackKind::Camera;
-            let raw_indices = clips_by_track
+            let active_indices = clips_by_track
                 .get(&track.id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-
-            let mut active_indices: Vec<usize> = Vec::with_capacity(raw_indices.len());
-            for &idx in raw_indices {
-                if has_any_synced && matches!(project.clips[idx].status, SyncStatus::Unmatched) {
-                    unmatched_clip_indices.push(idx);
-                } else {
-                    active_indices.push(idx);
-                }
-            }
-
-            if active_indices.is_empty() && !raw_indices.is_empty() {
-                // Every clip on this track was moved into the dedicated Unmatched angle.
-                continue;
-            }
 
             let track_audio_sr = active_indices
                 .iter()
@@ -469,7 +450,7 @@ pub fn export_fcpxml(
                 vec![Vec::new()]
             } else {
                 partition_multicam_angle_lanes(
-                    &active_indices,
+                    active_indices,
                     project,
                     is_video,
                     seq_fps,
@@ -490,7 +471,22 @@ pub fn export_fcpxml(
                 };
 
                 if is_video && !lane_clips.is_empty() {
-                    let earliest = project.clips[lane_clips[0]].timeline_offset_seconds.max(0.0);
+                    // Prefer the earliest synced/locked clip on this angle when choosing default camera
+                    let earliest = lane_clips
+                        .iter()
+                        .copied()
+                        .find(|&i| {
+                            matches!(
+                                project.clips[i].status,
+                                SyncStatus::Synced { .. } | SyncStatus::Locked
+                            )
+                        })
+                        .map(|i| project.clips[i].timeline_offset_seconds.max(0.0))
+                        .unwrap_or_else(|| {
+                            project.clips[lane_clips[0]]
+                                .timeline_offset_seconds
+                                .max(0.0)
+                        });
                     emitted_cam_angles.push((
                         earliest,
                         track.id,
@@ -515,117 +511,6 @@ pub fn export_fcpxml(
                     &format_ids,
                     opts.apply_drift_correction,
                 )?;
-            }
-        }
-
-        // Emit dedicated "Unmatched" angle(s) for unmatched clips so they stay accessible without
-        // polluting synchronized camera/recorder angles.
-        if !unmatched_clip_indices.is_empty() {
-            unmatched_clip_indices.sort_by(|&a, &b| {
-                project.clips[a]
-                    .timeline_offset_seconds
-                    .total_cmp(&project.clips[b].timeline_offset_seconds)
-                    .then_with(|| project.clips[a].id.0.cmp(&project.clips[b].id.0))
-            });
-            let unmatched_lanes = partition_multicam_angle_lanes(
-                &unmatched_clip_indices,
-                project,
-                true,
-                seq_fps,
-                opts.apply_drift_correction,
-            );
-            for (lane_idx, lane_clips) in unmatched_lanes.iter().enumerate() {
-                let angle_id = if lane_idx == 0 {
-                    "angle_unmatched".to_string()
-                } else {
-                    format!("angle_unmatched_ov{}", lane_idx + 1)
-                };
-                let angle_name = if lane_idx == 0 {
-                    "Unmatched".to_string()
-                } else {
-                    format!("Unmatched (Overflow {})", lane_idx + 1)
-                };
-                let mut angle_el = BytesStart::new("mc-angle");
-                angle_el.push_attribute(("name", angle_name.as_str()));
-                angle_el.push_attribute(("angleID", angle_id.as_str()));
-                writer.write_event(Event::Start(angle_el))?;
-
-                let mut cursor_rt = RationalTime::ZERO;
-                for &idx in lane_clips {
-                    let clip = &project.clips[idx];
-                    let clip_is_video = track_by_id
-                        .get(&clip.track_id)
-                        .map(|t| t.kind == TrackKind::Camera)
-                        .unwrap_or(true);
-                    let clip_sr = if clip.media.sample_rate > 0 {
-                        clip.media.sample_rate
-                    } else {
-                        seq_audio_sr
-                    };
-                    let clip_start_rt = if clip_is_video {
-                        RationalTime::snap_to_frame(clip.timeline_offset_seconds.max(0.0), seq_fps)
-                    } else {
-                        RationalTime::from_seconds_quantized(
-                            clip.timeline_offset_seconds.max(0.0),
-                            clip_sr as i64,
-                        )
-                    };
-                    let gap_sec = clip_start_rt.to_seconds() - cursor_rt.to_seconds();
-                    if gap_sec > 1e-6 {
-                        let gap_dur = if clip_is_video {
-                            RationalTime::snap_to_frame(gap_sec, seq_fps)
-                        } else {
-                            RationalTime::from_seconds_quantized(gap_sec, clip_sr as i64)
-                        };
-                        if gap_dur.num > 0 {
-                            let gap_off_s = cursor_rt.to_fcpxml_string();
-                            let gap_dur_s = gap_dur.to_fcpxml_string();
-                            let mut g = BytesStart::new("gap");
-                            g.push_attribute(("name", "Gap"));
-                            g.push_attribute(("offset", gap_off_s.as_str()));
-                            g.push_attribute(("start", "0s"));
-                            g.push_attribute(("duration", gap_dur_s.as_str()));
-                            writer.write_event(Event::Empty(g))?;
-                        }
-                    }
-
-                    let key = (clip.media.path.clone(), clip.content_hash.clone());
-                    let rid = asset_ids.get(&key).unwrap();
-                    let clip_fps = clip.media.frame_rate.unwrap_or(seq_fps);
-                    let asset_fmt_id = format_ids
-                        .get(&clip_fps)
-                        .map(String::as_str)
-                        .unwrap_or("r1");
-                    let mute_audio = track_by_id
-                        .get(&clip.track_id)
-                        .map(|t| t.mute_scratch_audio_on_export)
-                        .unwrap_or(false);
-                    let placed_dur_sec = write_asset_clip(
-                        &mut writer,
-                        clip,
-                        rid,
-                        asset_fmt_id,
-                        clip_fps,
-                        None,
-                        clip_is_video,
-                        mute_audio,
-                        seq_fps,
-                        opts.apply_drift_correction,
-                        clip_start_rt.to_seconds(),
-                    )?;
-                    cursor_rt = if clip_is_video {
-                        RationalTime::snap_to_frame(
-                            clip_start_rt.to_seconds() + placed_dur_sec,
-                            seq_fps,
-                        )
-                    } else {
-                        RationalTime::from_seconds_quantized(
-                            clip_start_rt.to_seconds() + placed_dur_sec,
-                            clip_sr as i64,
-                        )
-                    };
-                }
-                writer.write_event(Event::End(BytesEnd::new("mc-angle")))?;
             }
         }
 

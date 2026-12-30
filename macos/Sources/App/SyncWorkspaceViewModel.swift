@@ -227,7 +227,11 @@ public final class SyncWorkspaceViewModel {
     public private(set) var mipmaps: [UInt32: FfiWaveformMipmaps] = [:]
     public private(set) var derived: WorkspaceDerivedStats
     public private(set) var lastMetrics: FfiSyncMetrics?
-    public private(set) var statusBanner: String?
+    public private(set) var statusBanner: String? {
+        didSet {
+            scheduleToastAutoDismissIfNeeded()
+        }
+    }
     public private(set) var resolveStatusText: String = "Resolve Studio: Ready (File menu)"
     public private(set) var isCheckingResolve: Bool = false
     public private(set) var isResolveBridgeBusy: Bool = false
@@ -251,12 +255,15 @@ public final class SyncWorkspaceViewModel {
     @ObservationIgnored private var preSyncClipOffsets: [UInt32: Double]? = nil
     @ObservationIgnored private var undoSyncProjectJson: String? = nil
     @ObservationIgnored private var importGeneration: UInt64 = 0
+    @ObservationIgnored private var toastDismissTask: Task<Void, Never>? = nil
 
     // Timeline Layout & Navigation (vertical scroll is owned natively in AppKit)
-    public var videoTrackHeight: CGFloat = TrackHeightPreset.medium.videoHeight
-    public var audioTrackHeight: CGFloat = TrackHeightPreset.medium.audioHeight
+    public var trackHeightPreset: TrackHeightPreset = .fillWindow
+    public var videoTrackHeight: CGFloat = TrackHeightPreset.fillWindow.videoHeight
+    public var audioTrackHeight: CGFloat = TrackHeightPreset.fillWindow.audioHeight
     public var customTrackHeights: [UInt32: CGFloat] = [:]
     @ObservationIgnored public var timelineViewportWidth: CGFloat = 960.0
+    @ObservationIgnored public var timelineViewportHeight: CGFloat = 560.0
     public var pixelsPerSecond: CGFloat = 14.0
     public var selectedClipId: UInt32? = nil
     public var scrollToRequest: (id: UUID, seconds: Double)?
@@ -289,6 +296,23 @@ public final class SyncWorkspaceViewModel {
         decoder.recentDecoderFailures()
     }
 
+    public var statusBannerIsError: Bool {
+        guard let msg = statusBanner?.lowercased() else { return false }
+        return msg.contains("failed") || msg.contains("error") || msg.contains("blocked") || msg.contains("offline")
+    }
+
+    private func scheduleToastAutoDismissIfNeeded() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        guard let msg = statusBanner, !msg.isEmpty, !statusBannerIsError else { return }
+        let captured = msg
+        toastDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled, let self, self.statusBanner == captured else { return }
+            self.statusBanner = nil
+        }
+    }
+
     // MARK: - Computed Properties
 
     public var windowTitle: String {
@@ -300,11 +324,15 @@ public final class SyncWorkspaceViewModel {
 
     public var windowSubtitle: String {
         guard !snapshot.clips.isEmpty else { return "" }
+        let w = snapshot.width ?? 1920
+        let h = snapshot.height ?? 1080
         let fps = FrameRateFormatting.label(for: snapshot.timelineFps)
+        let df = (snapshot.dropFrame == true) ? " DF" : ""
+        let srKhz = String(format: "%g kHz", Double(snapshot.audioSampleRate ?? 48_000) / 1000.0)
         if derived.hasCompletedSync {
-            return "\(fps) fps • \(derived.syncedClipsCount)/\(snapshot.clips.count) synced"
+            return "\(w)×\(h) · \(fps)\(df) fps · \(srKhz) · \(derived.syncedClipsCount)/\(snapshot.clips.count) synced"
         }
-        return "\(fps) fps • \(snapshot.clips.count) clips"
+        return "\(w)×\(h) · \(fps)\(df) fps · \(srKhz) · \(snapshot.clips.count) clips"
     }
 
     public var selectedClip: FfiClip? {
@@ -502,10 +530,41 @@ public final class SyncWorkspaceViewModel {
 
     // MARK: - Read-Only Navigation, Selection & Track Height
 
+    public func updateTimelineViewportSize(_ size: CGSize) {
+        if size.width > 50 {
+            timelineViewportWidth = size.width
+        }
+        let heightChanged = size.height > 80 && abs(size.height - timelineViewportHeight) > 4.0
+        if size.height > 80 {
+            timelineViewportHeight = size.height
+        }
+        if heightChanged && trackHeightPreset == .fillWindow && !snapshot.tracks.isEmpty {
+            applyFillWindowHeights()
+            rebuildDerivedStats()
+        }
+    }
+
+    private func applyFillWindowHeights() {
+        let videoCount = snapshot.tracks.filter { $0.kind == .camera }.count
+        let audioCount = snapshot.tracks.filter { $0.kind == .externalAudio }.count
+        let computed = TimelineLayout.computeFillHeights(
+            videoTrackCount: videoCount,
+            audioTrackCount: audioCount,
+            viewportHeight: timelineViewportHeight
+        )
+        videoTrackHeight = computed.video
+        audioTrackHeight = computed.audio
+    }
+
     public func applyHeightPreset(_ preset: TrackHeightPreset) {
-        videoTrackHeight = preset.videoHeight
-        audioTrackHeight = preset.audioHeight
+        trackHeightPreset = preset
         customTrackHeights.removeAll()
+        if preset == .fillWindow {
+            applyFillWindowHeights()
+        } else {
+            videoTrackHeight = preset.videoHeight
+            audioTrackHeight = preset.audioHeight
+        }
         rebuildDerivedStats()
     }
 
@@ -1438,6 +1497,9 @@ public final class SyncWorkspaceViewModel {
             importedFormat: nextSnapshot.importedFormat,
             importedFormatVersion: nextSnapshot.importedFormatVersion
         )
+        if trackHeightPreset == .fillWindow && !nextSnapshot.tracks.isEmpty {
+            applyFillWindowHeights()
+        }
         rebuildDerivedStats()
         if !nextSnapshot.clips.isEmpty {
             zoomToFitTimeline()

@@ -34,6 +34,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
     public let onSelectClip: (UInt32?, Bool) -> Void
     public let onZoomChange: (CGFloat) -> Void
     public let onViewportWidthChange: (CGFloat) -> Void
+    public let onViewportSizeChange: (CGSize) -> Void
     public let onClipContextAction: (TimelineClipContextAction) -> Void
     public let onZoomToFit: () -> Void
     public let onToggleScratchMute: (UInt32) -> Void
@@ -56,6 +57,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         onSelectClip: @escaping (UInt32?, Bool) -> Void,
         onZoomChange: @escaping (CGFloat) -> Void,
         onViewportWidthChange: @escaping (CGFloat) -> Void = { _ in },
+        onViewportSizeChange: @escaping (CGSize) -> Void = { _ in },
         onClipContextAction: @escaping (TimelineClipContextAction) -> Void = { _ in },
         onZoomToFit: @escaping () -> Void = {},
         onToggleScratchMute: @escaping (UInt32) -> Void = { _ in },
@@ -77,6 +79,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         self.onSelectClip = onSelectClip
         self.onZoomChange = onZoomChange
         self.onViewportWidthChange = onViewportWidthChange
+        self.onViewportSizeChange = onViewportSizeChange
         self.onClipContextAction = onClipContextAction
         self.onZoomToFit = onZoomToFit
         self.onToggleScratchMute = onToggleScratchMute
@@ -117,6 +120,7 @@ public struct WaveformTimelineView: NSViewRepresentable {
         header.onToggleScratchMute = onToggleScratchMute
         header.onToggleTrackLock = onToggleTrackLock
         container.onViewportWidthChange = onViewportWidthChange
+        container.onViewportSizeChange = onViewportSizeChange
 
         let dataChanged = force || container.lastDataRevision != dataRevision
         let selectionChanged = force || container.lastSelectionRevision != selectionRevision
@@ -229,11 +233,13 @@ public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
     var lastDataRevision: UInt64 = UInt64.max
     var lastSelectionRevision: UInt64 = UInt64.max
     var onViewportWidthChange: ((CGFloat) -> Void)?
+    var onViewportSizeChange: ((CGSize) -> Void)?
 
     private let metalRenderer: MetalWaveformRenderer?
     private var metalView: PassThroughMTKView?
     private var scratchBars: [MetalWaveformBarInstance] = []
     private var lastReportedViewportWidth: CGFloat = 0
+    private var lastReportedViewportHeight: CGFloat = 0
     nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
     nonisolated(unsafe) private var clipFrameObserver: NSObjectProtocol?
 
@@ -377,11 +383,21 @@ public final class CoordinatedTimelineContainerNSView: NSView, MTKViewDelegate {
     }
 
     private func reportViewportWidthIfNeeded() {
-        let visWidth = scrollView.contentView.bounds.width
-        if abs(visWidth - lastReportedViewportWidth) > 2.0 && visWidth > 50 {
-            lastReportedViewportWidth = visWidth
+        let visSize = scrollView.contentView.bounds.size
+        let widthChanged = abs(visSize.width - lastReportedViewportWidth) > 2.0 && visSize.width > 50
+        let heightChanged = abs(visSize.height - lastReportedViewportHeight) > 4.0 && visSize.height > 80
+        if widthChanged || heightChanged {
+            if visSize.width > 50 { lastReportedViewportWidth = visSize.width }
+            if visSize.height > 80 { lastReportedViewportHeight = visSize.height }
+            let reportedSize = CGSize(
+                width: max(lastReportedViewportWidth, visSize.width),
+                height: max(lastReportedViewportHeight, visSize.height)
+            )
             Task { @MainActor [weak self] in
-                self?.onViewportWidthChange?(visWidth)
+                if widthChanged {
+                    self?.onViewportWidthChange?(reportedSize.width)
+                }
+                self?.onViewportSizeChange?(reportedSize)
             }
         }
     }

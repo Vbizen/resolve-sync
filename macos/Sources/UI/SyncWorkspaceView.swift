@@ -11,6 +11,9 @@ struct SyncWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
     let updater: UpdaterController
     @State private var isDropTargeted = false
+    @State private var showUnmatchedPopover = false
+    @State private var showDriftPopover = false
+    @State private var showReviewPopover = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,22 +29,6 @@ struct SyncWorkspaceView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                     .zIndex(15)
-            }
-
-            if let banner = vm.statusBanner {
-                statusBannerBar(banner)
-                    .frame(maxWidth: .infinity)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                    .zIndex(14)
-            }
-
-            if !vm.snapshot.clips.isEmpty {
-                timelineMetadataStrip
-                    .frame(maxWidth: .infinity)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-                    .zIndex(13)
             }
 
             if vm.derived.hasCompletedSync
@@ -84,6 +71,9 @@ struct SyncWorkspaceView: View {
                         onViewportWidthChange: { width in
                             vm.timelineViewportWidth = width
                         },
+                        onViewportSizeChange: { size in
+                            vm.updateTimelineViewportSize(size)
+                        },
                         onClipContextAction: { action in
                             switch action {
                             case .showInfo(let cid):
@@ -125,6 +115,14 @@ struct SyncWorkspaceView: View {
             .clipped()
             .layoutPriority(0)
             .zIndex(1)
+            .overlay(alignment: .bottomTrailing) {
+                if let banner = vm.statusBanner {
+                    floatingStatusToast(banner)
+                        .padding(.trailing, vm.showInspector ? 304 : 14)
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
+                }
+            }
 
             BottomStatusBarView(vm: vm, progress: vm.progress)
                 .frame(maxWidth: .infinity)
@@ -158,7 +156,7 @@ struct SyncWorkspaceView: View {
 
     private var daVinciTopBar: some View {
         HStack(spacing: 10) {
-            // Left: Close Timeline + Timeline Title (shrinks gracefully without squeezing buttons)
+            // Left: Close Timeline + Timeline Title & Technical Subtitle (no separate metadata bar!)
             HStack(spacing: 8) {
                 if !vm.snapshot.clips.isEmpty {
                     Button {
@@ -186,13 +184,15 @@ struct SyncWorkspaceView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                    Text(vm.windowSubtitle)
-                        .font(.system(size: 10.5, weight: .regular).monospacedDigit())
-                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    if !vm.windowSubtitle.isEmpty {
+                        Text(vm.windowSubtitle)
+                            .font(.system(size: 10.0, weight: .regular).monospacedDigit())
+                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
-                .frame(minWidth: 40, maxWidth: 210, alignment: .leading)
+                .frame(minWidth: 48, maxWidth: 265, alignment: .leading)
             }
             .layoutPriority(-1)
 
@@ -352,8 +352,14 @@ struct SyncWorkspaceView: View {
 
                 Menu {
                     ForEach(TrackHeightPreset.allCases, id: \.rawValue) { preset in
-                        Button(preset.rawValue) {
+                        Button {
                             vm.applyHeightPreset(preset)
+                        } label: {
+                            if vm.trackHeightPreset == preset {
+                                Label(preset.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(preset.rawValue)
+                            }
                         }
                     }
                 } label: {
@@ -370,7 +376,7 @@ struct SyncWorkspaceView: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(vm.snapshot.clips.isEmpty)
-                .help("Track Height")
+                .help("Track Height (\(vm.trackHeightPreset.rawValue))")
 
                 daVinciButton(
                     title: "Inspector",
@@ -481,122 +487,158 @@ struct SyncWorkspaceView: View {
         }
     }
 
-    // MARK: - Compact Timeline Info Strip (Always Visible Below Flat Top Bar)
-
-    private var timelineMetadataStrip: some View {
-        HStack(spacing: DesignTokens.Space.sm) {
-            let w = vm.snapshot.width ?? 1920
-            let h = vm.snapshot.height ?? 1080
-            let fps = FrameRateFormatting.label(for: vm.snapshot.timelineFps)
-            let df = (vm.snapshot.dropFrame == true) ? " DF" : ""
-            let srKhz = String(format: "%g kHz", Double(vm.snapshot.audioSampleRate ?? 48_000) / 1000.0)
-            Text("\(vm.snapshot.name) · \(w)×\(h) · \(fps)\(df) fps · \(srKhz) · \(vm.snapshot.clips.count) clips")
-                .font(DesignTokens.Typography.monoMetric)
-                .foregroundStyle(DesignTokens.Colors.studioSubtleText)
-                .lineLimit(1)
-                .truncationMode(.middle)
-
-            Spacer(minLength: DesignTokens.Space.sm)
-
-            if !vm.derived.mixedFpsClips.isEmpty {
-                metaBadge("Mixed FPS: \(vm.derived.mixedFpsClips.count)", color: DesignTokens.Colors.syncAccent, clip: vm.derived.mixedFpsClips.first)
-            }
-            if !vm.derived.vfrClips.isEmpty {
-                metaBadge("VFR: \(vm.derived.vfrClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.vfrClips.first)
-            }
-            if !vm.derived.retimedClips.isEmpty {
-                metaBadge("Retimed: \(vm.derived.retimedClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.retimedClips.first)
-            }
-            if !vm.offlineClipIds.isEmpty {
-                let firstOffline = vm.snapshot.clips.first { vm.offlineClipIds.contains($0.id) }
-                metaBadge("Offline: \(vm.offlineClipIds.count)", color: DesignTokens.Colors.errorRed, clip: firstOffline)
-            }
-        }
-        .padding(.horizontal, DesignTokens.Space.md)
-        .padding(.vertical, 5)
-        .background(DesignTokens.Colors.studioPanelSurface)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(DesignTokens.Colors.studioBorder).frame(height: 1)
-        }
-    }
-
-    private func metaBadge(_ title: String, color: Color, clip: FfiClip?) -> some View {
-        Button {
-            if let clip {
-                vm.selectClip(clip.id, openInspector: true)
-            }
-        } label: {
-            Text(title)
-                .font(DesignTokens.Typography.caption.weight(.medium))
-                .foregroundStyle(color)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
-                        .strokeBorder(color.opacity(0.38), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(clip == nil)
-        .accessibilityLabel(title)
-    }
-
-    // MARK: - Post-Sync Group, Issue Jump & Smart Re-Sync Bar
+    // MARK: - Compact Single-Row Post-Sync Bar (Groups Dropdown + Full-List Unmatched/Drift Popovers)
 
     private var syncGroupJumpBar: some View {
         HStack(spacing: DesignTokens.Space.sm) {
             if !vm.snapshot.islands.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(vm.snapshot.islands, id: \.id) { island in
-                            let tint = DesignTokens.Colors.islandSwiftUIColor(islandId: island.id)
-                            Button {
-                                vm.jumpToIsland(island)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(tint)
-                                        .frame(width: 6, height: 6)
-                                    Text(island.name)
-                                        .font(DesignTokens.Typography.caption.weight(.semibold))
-                                        .foregroundStyle(tint)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
-                                        .strokeBorder(tint.opacity(0.42), lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .help("Jump to \(island.name) (\(FrameRateFormatting.formatTimecode(seconds: island.startSeconds, fps: vm.snapshot.timelineFps, dropFrame: vm.snapshot.dropFrame ?? false)))")
-                            .accessibilityLabel("Jump to \(island.name)")
+                Menu {
+                    ForEach(vm.snapshot.islands, id: \.id) { island in
+                        let tc = FrameRateFormatting.formatTimecode(
+                            seconds: island.startSeconds,
+                            fps: vm.snapshot.timelineFps,
+                            dropFrame: vm.snapshot.dropFrame ?? false
+                        )
+                        Button {
+                            vm.jumpToIsland(island)
+                        } label: {
+                            Text("\(island.name)  ·  \(tc)  (\(island.clipIds.count) clips)")
                         }
                     }
-                    .padding(.vertical, 1)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "rectangle.3.group")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DesignTokens.Colors.syncAccent)
+                        Text("Groups (\(vm.snapshot.islands.count))")
+                            .font(DesignTokens.Typography.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                            .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Jump to any synchronized recording group on the timeline")
+            }
+
+            HStack(spacing: 6) {
+                Text("Synced \(vm.derived.syncedClipsCount)")
+                    .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(DesignTokens.Colors.syncedGreen)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(DesignTokens.Colors.syncedGreen.opacity(0.13), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+
+                if !vm.derived.unmatchedClips.isEmpty {
+                    Button {
+                        showUnmatchedPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Unmatched \(vm.derived.unmatchedClips.count)")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DesignTokens.Colors.warningOrange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(DesignTokens.Colors.warningOrange.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                                .strokeBorder(DesignTokens.Colors.warningOrange.opacity(0.38), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Browse all \(vm.derived.unmatchedClips.count) unmatched clips and jump to any clip")
+                    .popover(isPresented: $showUnmatchedPopover, arrowEdge: .bottom) {
+                        ClipCategoryListPopover(
+                            vm: vm,
+                            title: "Unmatched Clips",
+                            clips: vm.derived.unmatchedClips,
+                            accent: DesignTokens.Colors.warningOrange,
+                            mode: .unmatched
+                        )
+                    }
+                }
+
+                if !vm.derived.driftedClips.isEmpty {
+                    let sortedDrifted = vm.derived.driftedClips.sorted { a, b in
+                        abs(a.driftWarning?.estimatedSlipFrames ?? 0) > abs(b.driftWarning?.estimatedSlipFrames ?? 0)
+                    }
+                    Button {
+                        showDriftPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Drift \(vm.derived.driftedClips.count)")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DesignTokens.Colors.warningOrange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(DesignTokens.Colors.warningOrange.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                                .strokeBorder(DesignTokens.Colors.warningOrange.opacity(0.38), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Browse all \(vm.derived.driftedClips.count) clips with clock drift (sorted worst first)")
+                    .popover(isPresented: $showDriftPopover, arrowEdge: .bottom) {
+                        ClipCategoryListPopover(
+                            vm: vm,
+                            title: "Clock Drift Warnings (Worst First)",
+                            clips: sortedDrifted,
+                            accent: DesignTokens.Colors.warningOrange,
+                            mode: .drift
+                        )
+                    }
+                }
+
+                if !vm.derived.reviewClips.isEmpty {
+                    Button {
+                        showReviewPopover.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Review \(vm.derived.reviewClips.count)")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                        }
+                        .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(DesignTokens.Colors.syncAccent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(DesignTokens.Colors.syncAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                                .strokeBorder(DesignTokens.Colors.syncAccent.opacity(0.38), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("Browse clips flagged for review")
+                    .popover(isPresented: $showReviewPopover, arrowEdge: .bottom) {
+                        ClipCategoryListPopover(
+                            vm: vm,
+                            title: "Needs Review",
+                            clips: vm.derived.reviewClips,
+                            accent: DesignTokens.Colors.syncAccent,
+                            mode: .review
+                        )
+                    }
                 }
             }
 
             Spacer(minLength: DesignTokens.Space.sm)
-
-            HStack(spacing: 6) {
-                resultCountChip("Synced \(vm.derived.syncedClipsCount)", color: DesignTokens.Colors.syncedGreen, clip: nil)
-                if !vm.derived.reviewClips.isEmpty {
-                    resultCountChip("Review \(vm.derived.reviewClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.reviewClips.first)
-                }
-                if !vm.derived.unmatchedClips.isEmpty {
-                    resultCountChip("Unmatched \(vm.derived.unmatchedClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.unmatchedClips.first)
-                }
-                if !vm.offlineClipIds.isEmpty {
-                    let firstOffline = vm.snapshot.clips.first { vm.offlineClipIds.contains($0.id) }
-                    resultCountChip("Offline \(vm.offlineClipIds.count)", color: DesignTokens.Colors.errorRed, clip: firstOffline)
-                }
-                if !vm.derived.driftedClips.isEmpty {
-                    resultCountChip("Drift \(vm.derived.driftedClips.count)", color: DesignTokens.Colors.warningOrange, clip: vm.derived.driftedClips.first)
-                }
-            }
 
             if !vm.derived.unmatchedClips.isEmpty {
                 Button {
@@ -614,6 +656,7 @@ struct SyncWorkspaceView: View {
                     .background(DesignTokens.Colors.syncAccent, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help("Lock all verified synced clips and re-run Deep Rescue on unmatched clips only")
             }
 
@@ -624,7 +667,7 @@ struct SyncWorkspaceView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.uturn.backward")
                             .font(.system(size: 10, weight: .semibold))
-                        Text("Undo Sync")
+                        Text("Undo")
                             .font(DesignTokens.Typography.caption.weight(.medium))
                     }
                     .foregroundStyle(.white)
@@ -637,97 +680,53 @@ struct SyncWorkspaceView: View {
                     )
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help("Restore timeline offsets from before the last synchronization pass")
-            }
-
-            if vm.derived.issueCount > 0 {
-                Button {
-                    vm.jumpToNextIssue()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("Next Issue")
-                            .font(DesignTokens.Typography.caption.weight(.semibold))
-                    }
-                    .foregroundStyle(DesignTokens.Colors.warningOrange)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(DesignTokens.Colors.warningOrange.opacity(0.15), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
-                            .strokeBorder(DesignTokens.Colors.warningOrange.opacity(0.45), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .help("Jump to next clip needing attention and open Clip Inspector")
-                .accessibilityLabel("Jump to next issue")
             }
         }
         .padding(.horizontal, DesignTokens.Space.md)
-        .padding(.vertical, 5)
-        .background(DesignTokens.Colors.studioHeaderSurface)
+        .padding(.vertical, 4)
+        .background(DesignTokens.Colors.studioPanelSurface)
         .overlay(alignment: .bottom) {
             Rectangle().fill(DesignTokens.Colors.studioBorder).frame(height: 1)
         }
     }
 
-    private func resultCountChip(_ label: String, color: Color, clip: FfiClip?) -> some View {
-        Button {
-            if let clip {
-                vm.selectClip(clip.id, openInspector: true)
-            }
-        } label: {
-            Text(label)
-                .font(DesignTokens.Typography.caption.weight(.semibold))
-                .foregroundStyle(color)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
-                        .strokeBorder(color.opacity(0.35), lineWidth: 1)
-                )
-        }
-        .buttonStyle(.plain)
-        .disabled(clip == nil)
-        .accessibilityLabel(label)
-    }
+    // MARK: - Non-Intrusive Bottom-Right Floating Status Toast
 
-    // MARK: - Dismissible Status Banner
+    private func floatingStatusToast(_ message: String) -> some View {
+        let isError = vm.statusBannerIsError
+        let accent = isError ? DesignTokens.Colors.errorRed : DesignTokens.Colors.syncAccent
+        return HStack(spacing: 8) {
+            Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isError ? DesignTokens.Colors.errorRed : DesignTokens.Colors.syncedGreen)
 
-    private func statusBannerBar(_ message: String) -> some View {
-        HStack(spacing: DesignTokens.Space.sm) {
             Text(message)
                 .font(DesignTokens.Typography.caption)
                 .foregroundStyle(.white)
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.tail)
-            Spacer()
-            if !vm.offlineClipIds.isEmpty {
-                Button("Relink Folder...") {
-                    TimelinePanels.relinkMediaFolder(vm: vm)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .accessibilityLabel("Relink Offline Media Folder")
-            }
+
             Button {
                 vm.reportStatusBanner(nil)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.caption2.weight(.semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(DesignTokens.Colors.studioSubtleText)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Status Banner")
+            .accessibilityLabel("Dismiss Notice")
         }
-        .padding(.horizontal, DesignTokens.Space.md)
-        .padding(.vertical, 6)
-        .background(DesignTokens.Colors.syncAccent.opacity(0.18))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(DesignTokens.Colors.studioBorder).frame(height: 1)
-        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 460, alignment: .leading)
+        .background(DesignTokens.Colors.studioPanelSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.panel))
+        .overlay(
+            RoundedRectangle(cornerRadius: DesignTokens.Radius.panel)
+                .strokeBorder(accent.opacity(isError ? 0.65 : 0.40), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
     }
 
     // MARK: - File Drop Handling
@@ -770,3 +769,164 @@ struct SyncWorkspaceView: View {
         }
     }
 }
+
+// MARK: - Full-List Popover for Unmatched / Drift / Review Clips
+
+private struct ClipCategoryListPopover: View {
+    enum Mode {
+        case unmatched
+        case drift
+        case review
+    }
+
+    @Bindable var vm: SyncWorkspaceViewModel
+    let title: String
+    let clips: [FfiClip]
+    let accent: Color
+    let mode: Mode
+
+    private var trackNameById: [UInt32: String] {
+        Dictionary(uniqueKeysWithValues: vm.snapshot.tracks.map { ($0.id, $0.name) })
+    }
+
+    private var currentIndex: Int? {
+        guard let sel = vm.selectedClipId else { return nil }
+        return clips.firstIndex(where: { $0.id == sel })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("\(title) (\(clips.count))")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if !clips.isEmpty {
+                    HStack(spacing: 4) {
+                        Button {
+                            step(delta: -1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 20)
+                                .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Previous clip")
+
+                        Text(currentIndex.map { "\($0 + 1)/\(clips.count)" } ?? "—/\(clips.count)")
+                            .font(DesignTokens.Typography.monoMetric)
+                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                            .frame(minWidth: 38, alignment: .center)
+
+                        Button {
+                            step(delta: 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 20)
+                                .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Next clip")
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(DesignTokens.Colors.studioHeaderSurface)
+
+            Rectangle()
+                .fill(DesignTokens.Colors.studioBorder)
+                .frame(height: 1)
+
+            ScrollView {
+                LazyVStack(spacing: 1) {
+                    ForEach(clips, id: \.id) { clip in
+                        let isSelected = vm.selectedClipId == clip.id
+                        let trackName = trackNameById[clip.trackId] ?? "Track \(clip.trackId + 1)"
+                        Button {
+                            vm.jumpToClip(clip, openInspector: true)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(accent)
+                                    .frame(width: 6, height: 6)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(clip.name)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 4)
+                                        Text(FrameRateFormatting.formatShortDuration(clip.activeDurationSeconds))
+                                            .font(DesignTokens.Typography.monoMetric)
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                    }
+
+                                    HStack(spacing: 6) {
+                                        Text(trackName)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                        Text("·")
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                        Text(detailLine(for: clip))
+                                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                                            .foregroundStyle(mode == .drift ? accent : DesignTokens.Colors.studioSubtleText)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(isSelected ? DesignTokens.Colors.syncAccent.opacity(0.22) : DesignTokens.Colors.studioPanelSurface)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .background(DesignTokens.Colors.studioPanelSurface)
+        }
+        .frame(width: 390, height: min(380, max(150, CGFloat(clips.count) * 44 + 44)))
+        .background(DesignTokens.Colors.studioPanelSurface)
+        .preferredColorScheme(.dark)
+    }
+
+    private func detailLine(for clip: FfiClip) -> String {
+        switch mode {
+        case .drift:
+            if let dw = clip.driftWarning {
+                return String(format: "%+.2f frames (%+.1f ppm)", dw.estimatedSlipFrames, dw.ppm)
+            }
+            return "Clock drift detected"
+        case .unmatched:
+            if let reason = clip.reviewReason, !reason.isEmpty {
+                return reason
+            }
+            if let note = clip.syncNote, !note.isEmpty {
+                return note
+            }
+            return clip.media.channels == 0 ? "No audio track" : "No confident audio match"
+        case .review:
+            return clip.reviewReason ?? clip.syncNote ?? "Needs manual check"
+        }
+    }
+
+    private func step(delta: Int) {
+        guard !clips.isEmpty else { return }
+        let nextIdx: Int
+        if let cur = currentIndex {
+            nextIdx = (cur + delta + clips.count) % clips.count
+        } else {
+            nextIdx = delta >= 0 ? 0 : clips.count - 1
+        }
+        vm.jumpToClip(clips[nextIdx], openInspector: true)
+    }
+}
+

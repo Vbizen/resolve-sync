@@ -27,12 +27,14 @@ public enum TrackHeightPreset: String, CaseIterable, Sendable {
     case compact = "Compact"
     case medium = "Medium"
     case tall = "Tall"
+    case fillWindow = "Fill Window"
 
     public var videoHeight: CGFloat {
         switch self {
         case .compact: return 44
         case .medium: return 64
-        case .tall: return 96
+        case .tall: return 116
+        case .fillWindow: return 116
         }
     }
 
@@ -40,7 +42,8 @@ public enum TrackHeightPreset: String, CaseIterable, Sendable {
         switch self {
         case .compact: return 38
         case .medium: return 54
-        case .tall: return 82
+        case .tall: return 96
+        case .fillWindow: return 96
         }
     }
 }
@@ -52,7 +55,26 @@ public enum TimelineLayout {
     public static let leftPadding: CGFloat = 14
     public static let trackHeaderWidth: CGFloat = 208
     public static let minTrackHeight: CGFloat = 34
-    public static let maxTrackHeight: CGFloat = 156
+    public static let maxTrackHeight: CGFloat = 220
+
+    /// Compute balanced track heights so all tracks fill the visible timeline viewport cleanly.
+    public static func computeFillHeights(
+        videoTrackCount: Int,
+        audioTrackCount: Int,
+        viewportHeight: CGFloat
+    ) -> (video: CGFloat, audio: CGFloat) {
+        let totalTracks = videoTrackCount + audioTrackCount
+        guard totalTracks > 0, viewportHeight.isFinite, viewportHeight > rulerHeight + 60 else {
+            return (TrackHeightPreset.tall.videoHeight, TrackHeightPreset.tall.audioHeight)
+        }
+        let dividerOverhead: CGFloat = (videoTrackCount > 0 && audioTrackCount > 0) ? vaDividerHeight : 0
+        let chromeOverhead = rulerHeight + 12 + dividerOverhead + CGFloat(totalTracks) * trackSpacing
+        let available = max(120, viewportHeight - chromeOverhead)
+        let perTrack = floor(available / CGFloat(totalTracks))
+        let videoH = clampHeight(perTrack)
+        let audioH = clampHeight(perTrack)
+        return (videoH, audioH)
+    }
 
     /// Compute pixel-exact Resolve track rows (`Vn..V1` above divider, `A1..Am` below).
     public static func computeRows(

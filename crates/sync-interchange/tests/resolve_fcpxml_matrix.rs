@@ -924,8 +924,15 @@ fn fcpxml_native_multicam_and_both_modes_pass_structural_validation() {
         );
         // Overflow angle created for overlapping Cam A clip (zero silent displacement!)
         assert!(xml.contains("angle_0_ov2"), "Expected overflow angle for overlapping clip");
-        // Dedicated Unmatched angle created for unmatched B-roll
-        assert!(xml.contains("angleID=\"angle_unmatched\""), "Expected dedicated Unmatched angle");
+        // Unmatched B-roll stays trailing on its own camera angle (no extra Unmatched track created!)
+        assert!(
+            !xml.contains("angleID=\"angle_unmatched\""),
+            "Should not create extra Unmatched angle by default; unmatched clips trail on their own camera angle"
+        );
+        assert!(
+            xml.contains("B099.MOV"),
+            "Expected unmatched B-roll preserved on its camera angle"
+        );
         // Exact 96 kHz and 44.1 kHz denominators preserved in audio gaps (not hardcoded 48000!)
         assert!(xml.contains("audioRate=\"96000\""), "Expected 96 kHz asset audioRate");
         assert!(xml.contains("audioRate=\"44100\""), "Expected 44.1 kHz asset audioRate");
