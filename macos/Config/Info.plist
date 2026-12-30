@@ -26,6 +26,8 @@
     <string>public.app-category.video</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>UIDesignRequiresCompatibility</key>
+    <true/>
     <key>SUFeedURL</key>
     <string>https://github.com/Vbizen/resolve-sync/releases/latest/download/appcast.xml</string>
     <key>SUEnableAutomaticChecks</key>

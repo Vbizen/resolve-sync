@@ -26,12 +26,12 @@ jobs:
     name: Rust Core, Multicam Bench, AAF Shim & Resolve Bridge
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo registry and build artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/
@@ -64,16 +64,16 @@ jobs:
   macos-universal-build:
     name: macOS Universal (arm64 + x86_64) Swift App Build
     if: github.actor != 'dependabot[bot]'
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo registry and macOS universal target artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index/
@@ -83,12 +83,18 @@ jobs:
             target/aarch64-apple-darwin/release/build/
             target/x86_64-apple-darwin/release/deps/
             target/x86_64-apple-darwin/release/build/
-          key: macos-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-arm64-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-universal-cargo-
+            macos-arm64-universal-cargo-
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install prebuilt XcodeGen (fast universal binary)
+        run: |
+          curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/xcodegen.zip"
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          mkdir -p "$RUNNER_TEMP/xcodegen-prefix"
+          "$RUNNER_TEMP/xcodegen/install.sh" "$RUNNER_TEMP/xcodegen-prefix"
+          echo "$RUNNER_TEMP/xcodegen-prefix/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/xcodegen-prefix/bin/xcodegen" --version
 
       - name: Ensure Metal Toolchain is installed (Xcode 26+)
         run: |
@@ -133,7 +139,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" dist/ResolveSync-macos-universal.zip
 
       - name: Upload downloadable ResolveSync.app artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ResolveSync-macos-universal
           path: dist/ResolveSync-macos-universal.zip
