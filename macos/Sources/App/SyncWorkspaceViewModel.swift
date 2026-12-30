@@ -65,6 +65,7 @@ public struct WorkspaceDerivedStats: Sendable {
     public let totalContentHeight: CGFloat
     public let timelineDurationSeconds: Double
     public let syncedClipsCount: Int
+    public let syncedClips: [FfiClip]
     public let unmatchedClips: [FfiClip]
     public let driftedClips: [FfiClip]
     public let vfrClips: [FfiClip]
@@ -96,7 +97,7 @@ public struct WorkspaceDerivedStats: Sendable {
         let rowByTrack = TimelineLayout.computeRowLookup(layout.rows)
 
         var maxEnd: Double = 0.0
-        var syncedCount = 0
+        var synced: [FfiClip] = []
         var hasCompleted = !snapshot.islands.isEmpty
         var unmatched: [FfiClip] = []
         var drifted: [FfiClip] = []
@@ -136,14 +137,14 @@ public struct WorkspaceDerivedStats: Sendable {
 
             switch clip.status {
             case .synced(let conf, _):
-                syncedCount += 1
+                synced.append(clip)
                 hasCompleted = true
                 if conf == .low {
                     lowConf.append(clip)
                     isIssue = true
                 }
             case .locked:
-                syncedCount += 1
+                synced.append(clip)
                 hasCompleted = true
             case .unmatched:
                 hasCompleted = true
@@ -157,6 +158,8 @@ public struct WorkspaceDerivedStats: Sendable {
                 issues.append(clip)
             }
         }
+
+        synced.sort { $0.timelineOffsetSeconds < $1.timelineOffsetSeconds }
 
         let cameraTracks = snapshot.tracks.filter { $0.kind == .camera }
         let allMuted = !cameraTracks.isEmpty && cameraTracks.allSatisfy(\.muteScratchAudioOnExport)
@@ -177,7 +180,8 @@ public struct WorkspaceDerivedStats: Sendable {
             dividerY: layout.dividerY,
             totalContentHeight: layout.totalContentHeight,
             timelineDurationSeconds: max(10.0, maxEnd),
-            syncedClipsCount: syncedCount,
+            syncedClipsCount: synced.count,
+            syncedClips: synced,
             unmatchedClips: unmatched,
             driftedClips: drifted,
             vfrClips: vfr,

@@ -13,6 +13,7 @@ struct SyncWorkspaceView: View {
     @State private var isDropTargeted = false
     @State private var showGroupsPopover = false
     @State private var activeIslandId: UInt32?
+    @State private var showSyncedPopover = false
     @State private var showUnmatchedPopover = false
     @State private var showDriftPopover = false
     @State private var showReviewPopover = false
@@ -523,16 +524,37 @@ struct SyncWorkspaceView: View {
                 }
             }
 
-            Text("Synced \(vm.derived.syncedClipsCount)")
-                .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(DesignTokens.Colors.syncedGreen)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2.5)
-                .background(DesignTokens.Colors.syncedGreen.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
-                        .strokeBorder(DesignTokens.Colors.syncedGreen.opacity(0.35), lineWidth: 1)
-                )
+            if !vm.derived.syncedClips.isEmpty {
+                Button {
+                    showSyncedPopover.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Synced \(vm.derived.syncedClipsCount)")
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(DesignTokens.Colors.syncedGreen)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(DesignTokens.Colors.syncedGreen.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                            .strokeBorder(DesignTokens.Colors.syncedGreen.opacity(0.38), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Browse all \(vm.derived.syncedClipsCount) synchronized clips and jump to any clip")
+                .popover(isPresented: $showSyncedPopover, arrowEdge: .bottom) {
+                    ClipCategoryListPopover(
+                        vm: vm,
+                        title: "Synced Clips",
+                        clips: vm.derived.syncedClips,
+                        accent: DesignTokens.Colors.syncedGreen,
+                        mode: .synced
+                    )
+                }
+            }
 
                 if !vm.derived.unmatchedClips.isEmpty {
                     Button {
@@ -898,10 +920,11 @@ private struct SyncGroupsListPopover: View {
     }
 }
 
-// MARK: - Full-List Popover for Unmatched / Drift / Review Clips
+// MARK: - Full-List Popover for Synced / Unmatched / Drift / Review Clips
 
 private struct ClipCategoryListPopover: View {
     enum Mode {
+        case synced
         case unmatched
         case drift
         case review
@@ -1028,6 +1051,24 @@ private struct ClipCategoryListPopover: View {
 
     private func detailLine(for clip: FfiClip) -> String {
         switch mode {
+        case .synced:
+            let tc = FrameRateFormatting.formatTimecode(
+                seconds: clip.timelineOffsetSeconds,
+                fps: vm.snapshot.timelineFps,
+                dropFrame: vm.snapshot.dropFrame ?? false
+            )
+            switch clip.status {
+            case .locked:
+                return "\(tc) · Locked Anchor"
+            case .synced(let conf, _):
+                switch conf {
+                case .high: return "\(tc) · Synced cleanly"
+                case .medium: return "\(tc) · Synced (Medium)"
+                case .low: return "\(tc) · 4-Band Rescue"
+                }
+            default:
+                return tc
+            }
         case .drift:
             if let dw = clip.driftWarning {
                 return String(format: "%+.2f frames (%+.1f ppm)", dw.estimatedSlipFrames, dw.ppm)
