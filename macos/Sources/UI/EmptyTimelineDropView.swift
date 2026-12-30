@@ -32,30 +32,17 @@ struct EmptyTimelineDropView: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Supported formats: XML, FCPXML, OpenTimelineIO, and Linked-Media AAF")
 
-                HStack(spacing: DesignTokens.Space.sm) {
-                    Button {
-                        TimelinePanels.openTimeline(vm: vm)
-                    } label: {
-                        Label("Import Timeline...", systemImage: "square.and.arrow.down")
-                            .padding(.horizontal, DesignTokens.Space.xs)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DesignTokens.Colors.syncAccent)
-                    .controlSize(.large)
-                    .accessibilityLabel("Import Timeline")
-                    .accessibilityHint("Choose a timeline file in OTIO, FCPXML, XML, AAF, or ResolveSync project format")
-
-                    Button {
-                        vm.pullFromResolveStudio()
-                    } label: {
-                        Label("Pull from Resolve Studio", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
-                    .disabled(vm.isResolveBridgeBusy)
-                    .accessibilityLabel("Pull from DaVinci Resolve Studio")
-                    .accessibilityHint("Imports the active timeline directly from a running DaVinci Resolve Studio session")
+                Button {
+                    TimelinePanels.openTimeline(vm: vm)
+                } label: {
+                    Label("Import Timeline...", systemImage: "square.and.arrow.down")
+                        .padding(.horizontal, DesignTokens.Space.xs)
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(DesignTokens.Colors.syncAccent)
+                .controlSize(.large)
+                .accessibilityLabel("Import Timeline")
+                .accessibilityHint("Choose a timeline file in OTIO, FCPXML, XML, AAF, or ResolveSync project format")
                 .padding(.top, DesignTokens.Space.xs)
 
                 if !vm.recentProjectURLs.isEmpty {

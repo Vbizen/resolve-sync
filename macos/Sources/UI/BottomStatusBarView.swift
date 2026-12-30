@@ -27,7 +27,7 @@ struct BottomStatusBarView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
             } else if vm.snapshot.clips.isEmpty {
-                Text(vm.resolveStatusText)
+                Text("Ready — XML, FCPXML, OTIO, or AAF")
                     .font(DesignTokens.Typography.caption)
                     .foregroundStyle(.secondary)
             } else {

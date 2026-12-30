@@ -214,7 +214,7 @@ struct SyncWorkspaceView: View {
                 }
                 .help("Import .otio, .fcpxml, .fcpxmld, .xml, or .aaf timeline (⌘I)")
 
-                // Dynamic Synchronize Button: Blue Ready -> Red Stop -> Green Synced Clean / Amber Synced With Issues
+                // Dynamic Synchronize Button: Blue Ready -> Red Stop -> Calm Green Synced ✓
                 if vm.progress.isSyncing {
                     daVinciButton(
                         title: "Stop",
@@ -228,14 +228,11 @@ struct SyncWorkspaceView: View {
                     }
                     .help("Stop Synchronization")
                 } else if vm.derived.hasCompletedSync {
-                    let hasIssues = vm.derived.issueCount > 0
-                    let title = hasIssues ? "Synced · \(vm.derived.issueCount) \(vm.derived.issueCount == 1 ? "Issue" : "Issues")" : "Synced ✓"
-                    let fill = hasIssues ? DesignTokens.Colors.syncedIssuesAccent : DesignTokens.Colors.syncedCleanAccent
                     daVinciButton(
-                        title: title,
-                        systemImage: hasIssues ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
-                        fill: fill,
-                        border: fill.opacity(0.9),
+                        title: "Synced ✓",
+                        systemImage: "checkmark.circle.fill",
+                        fill: DesignTokens.Colors.syncedCleanAccent,
+                        border: DesignTokens.Colors.syncedCleanAccent.opacity(0.9),
                         bold: true,
                         disabled: vm.snapshot.clips.isEmpty || vm.progress.isImporting
                     ) {

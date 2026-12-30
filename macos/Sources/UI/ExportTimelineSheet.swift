@@ -216,16 +216,6 @@ struct ExportTimelineSheet: View {
 
             // Footer Actions
             HStack(spacing: DesignTokens.Space.md) {
-                Button {
-                    vm.pushToResolveStudio()
-                    dismiss()
-                } label: {
-                    Label("Push to Resolve Studio", systemImage: "paperplane")
-                }
-                .buttonStyle(.bordered)
-                .disabled(progress.isExporting || vm.isResolveBridgeBusy)
-                .accessibilityLabel("Push Synced Timeline to DaVinci Resolve Studio")
-
                 Spacer()
 
                 if progress.isExporting {

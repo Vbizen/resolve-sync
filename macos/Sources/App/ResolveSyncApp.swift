@@ -38,11 +38,6 @@ struct ResolveSyncApp: App {
                 .keyboardShortcut("i", modifiers: [.command])
                 .disabled(vm.progress.isSyncing || vm.progress.isImporting)
 
-                Button("Pull Timeline from DaVinci Resolve Studio") {
-                    vm.pullFromResolveStudio()
-                }
-                .disabled(vm.progress.isSyncing || vm.isResolveBridgeBusy)
-
                 Divider()
 
                 Button("Open Project...") {
@@ -93,11 +88,6 @@ struct ResolveSyncApp: App {
                 }
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(vm.snapshot.clips.isEmpty || vm.progress.isSyncing || vm.progress.isExporting)
-
-                Button("Push to DaVinci Resolve Studio") {
-                    vm.pushToResolveStudio()
-                }
-                .disabled(vm.snapshot.clips.isEmpty || vm.progress.isSyncing || vm.isResolveBridgeBusy)
 
                 Divider()
 

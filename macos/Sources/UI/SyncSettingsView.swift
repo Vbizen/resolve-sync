@@ -116,7 +116,7 @@ struct SyncSettingsView: View {
                 }
 
                 HStack {
-                    Text("Cache & Resolve Studio in Settings (⌘,)")
+                    Text("Audio cache & storage in Settings (⌘,)")
                         .font(DesignTokens.Typography.caption)
                         .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     Spacer()
@@ -176,21 +176,6 @@ struct SyncSettingsView: View {
             Picker("Storage I/O", selection: $vm.storageIOMode) {
                 ForEach(StorageIOMode.allCases) { mode in
                     Text(mode.displayName).tag(mode)
-                }
-            }
-
-            LabeledContent("DaVinci Resolve Studio") {
-                HStack(spacing: DesignTokens.Space.sm) {
-                    Text(vm.resolveStatusText)
-                        .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Button("Check") {
-                        vm.refreshResolveStatus()
-                    }
-                    .controlSize(.small)
-                    .disabled(vm.isCheckingResolve)
-                    .accessibilityLabel("Check DaVinci Resolve Studio Connection")
                 }
             }
 
