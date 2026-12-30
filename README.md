@@ -13,9 +13,9 @@
 <br/>
 
 <p align="center">
-  <a href="#-one-click-terminal-install-recommended"><strong>⚡ One-Click Terminal Install</strong></a>
+  <a href="#-one-line-terminal-install-recommended"><strong>⚡ One-Line Terminal Install</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="https://github.com/Vbizen/resolve-sync/releases/latest"><strong>⬇️ Download Mac App (.dmg)</strong></a>
+  <a href="#-direct-dmg-install"><strong>⬇️ Direct DMG Install</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-3-step-timeline-roundtrip">Workflow</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -38,51 +38,36 @@
 
 ---
 
-## ⚡ One-Click Terminal Install (Recommended)
+## ⚡ One-Line Terminal Install (Recommended)
 
-> **Requirements:** macOS 14 Sonoma, 15 Sequoia, or 26 Tahoe (Universal **Apple Silicon M1–M4 + Intel**) · DaVinci Resolve (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
+> **Requirements:** macOS 14 Sonoma, 15 Sequoia, or 26 Tahoe (Apple Silicon M1–M4 or Intel) · DaVinci Resolve (Free or Studio), Adobe Premiere Pro, Final Cut Pro, or Avid Media Composer.
 
-Install, verify checksums & bundle signature, clear the macOS Gatekeeper warning automatically, move to `/Applications`, and launch **ResolveSync** in **one command**:
+This one command automatically downloads **ResolveSync**, installs it into your **Applications** folder, clears the macOS warning, and opens the app:
 
-1. Open the **Terminal** app on your Mac *(press `⌘ Space`, type **Terminal**, press **Enter**)*.
-2. Copy & paste this single line and press **Enter**:
+1. Open the **Terminal** app on your Mac.
+2. Copy and paste this line into Terminal:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash
+   ```
+3. Press **Enter** and wait a few seconds.
+4. **ResolveSync** installs itself and opens automatically.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash
-```
+---
 
-3. Done — **ResolveSync** installs itself to `/Applications/ResolveSync.app` and opens automatically.
+## ⬇️ Direct DMG Install
 
-<details>
-<summary><strong>Advanced Terminal Installer Options (Specific Version / Side-by-Side / Local File)</strong></summary>
+Prefer to download the app file yourself?
 
-```bash
-# Install a specific release side-by-side without replacing your existing app:
-curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --version v0.9.1 --name "ResolveSync 0.9.1"
-
-# Install from an already-downloaded .dmg or .zip:
-curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --local ~/Downloads/ResolveSync-0.9.1-universal.dmg
-
-# Install without auto-launching:
-curl -fsSL https://raw.githubusercontent.com/Vbizen/resolve-sync/main/scripts/install_macos.sh | bash -s -- --no-launch
-```
-
-</details>
-
-<details>
-<summary><strong>Manual DMG Install (Without Terminal Installer)</strong></summary>
-
-1. Download **`ResolveSync-0.9.1-universal.dmg`** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
+1. Download the latest **`.dmg` file** from [**GitHub Releases**](https://github.com/Vbizen/resolve-sync/releases/latest).
 2. Open the `.dmg` file and drag **ResolveSync** into your **Applications** folder.
-3. **One-time fix if macOS won't open it** *(because it's free & open-source without a paid Apple Developer ID)*:
+3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
    - Open the **Terminal** app on your Mac.
    - Paste this line and press **Enter** *(nothing will pop up — that means it worked)*:
      ```bash
      xattr -cr /Applications/ResolveSync.app
      ```
-   - Close Terminal and open **ResolveSync** from Applications.
-
-</details>
+   - Close Terminal.
+4. Open **ResolveSync** from your **Applications** folder.
 
 ---
 
