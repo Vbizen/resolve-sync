@@ -99,8 +99,8 @@ jobs:
           name: ResolveSync ${{ steps.ver.outputs.tag }}
           body: |
             ## What's New in ResolveSync ${{ steps.ver.outputs.tag }} — Precision, Reliability & FCP Native Multicam
-            - **DaVinci Resolve Flat Dark Studio UI** — Replaces Apple Liquid Glass chrome with a crisp 44pt charcoal top bar, separate dynamic workflow buttons (`Import`, dynamic `Synchronize`, `Reset`, `Settings`, `Export...`), 100% opaque solid video/audio timeline bars with bottom filename strips, maroon-red `V1/A1` track badges with Track & Clip Anchor Locking, and a wider 420pt Settings panel.
-            - **Final Cut Pro Native Multicam Export** — Exports `Standard Synchronized Timeline`, `Native Multicam Clip` (standalone `<mc-clip>` in `<event>` for instant Angle Viewer + ready `<project>`), or `Both Timeline & Multicam`, with overflow angles (zero silent displacement), smart earliest-camera & multi-recorder audio defaults, dedicated `Unmatched` angle, and full XML-reparse multicam validation.
+            - **DaVinci Resolve Flat Dark Studio UI** — Replaces Apple Liquid Glass chrome with a single 44pt charcoal top bar, calm dynamic workflow buttons (`Import`, `Synchronize` → green `Synced ✓`, `Reset`, `Settings`, `Export...`), `Fill Window` track sizing, 100% opaque solid video/audio timeline bars, unified dark popovers for `Groups / Synced / Unmatched / Drift`, and non-intrusive bottom-right status toasts.
+            - **Final Cut Pro Native Multicam Export** — Exports `Standard Synchronized Timeline`, `Native Multicam Clip` (standalone `<mc-clip>` in `<event>` for instant Angle Viewer + ready `<project>`), or `Both Timeline & Multicam`, with overflow angles (zero silent displacement), smart earliest-camera & multi-recorder audio defaults, unmatched clips trailing cleanly on each camera's own angle, and full XML-reparse multicam validation.
             - **Original Timeline Metadata & Mixed FPS Accuracy** — Preserves imported resolution (HD, UHD, DCI, vertical, custom), start timecode, DF/NDF, pixel aspect ratio, 44.1/48/96/192 kHz sample rates, multi-track 4ch/8ch audio counts, source trims, and HFR (`47.952`, `48`, `100`, `119.88`, `120` fps).
             - **Smart Re-Sync, Crash Recovery & NAS Optimization** — Adds `Retry Unmatched` (locking verified clips) + `Undo Sync`, atomic background autosave & crash recovery, redacted Diagnostic Reports, duplicate Sony filename relink protection, thread-local DSP FFT buffer reuse, and adaptive local SSD / external HDD / Synology NAS SMB concurrency.
             - **Safe Atomic Exports & Validation** — Pre-export and post-export validation across XML, FCPXML/FCPXMLD (v1.9–v1.14), OTIO, and AAF with overwrite confirmation and atomic file replacement.
@@ -114,10 +114,13 @@ jobs:
             **Or manual DMG install:**
             1. Download **`ResolveSync-${{ steps.ver.outputs.clean }}-universal.dmg`** below.
             2. Open the DMG and drag **ResolveSync.app** into your **Applications** folder.
-            3. *(One-time step for open-source ad-hoc builds)* If macOS Gatekeeper warns on first launch, run in Terminal:
-               ```bash
-               xattr -cr /Applications/ResolveSync.app
-               ```
+            3. **One-time fix if macOS won't open it** *(because it's free & open-source)*:
+               - Open the **Terminal** app on your Mac.
+               - Paste this line and press **Enter** *(nothing will pop up — that means it worked)*:
+                 ```bash
+                 xattr -cr /Applications/ResolveSync.app
+                 ```
+               - Close Terminal.
 
             Licensed under **GNU GPL-3.0** — free & open source forever.
           files: |
