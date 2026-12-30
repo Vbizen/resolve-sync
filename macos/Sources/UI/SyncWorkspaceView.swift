@@ -11,6 +11,8 @@ struct SyncWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
     let updater: UpdaterController
     @State private var isDropTargeted = false
+    @State private var showGroupsPopover = false
+    @State private var activeIslandId: UInt32?
     @State private var showUnmatchedPopover = false
     @State private var showDriftPopover = false
     @State private var showReviewPopover = false
@@ -487,56 +489,50 @@ struct SyncWorkspaceView: View {
         }
     }
 
-    // MARK: - Compact Single-Row Post-Sync Bar (Groups Dropdown + Full-List Unmatched/Drift Popovers)
+    // MARK: - Compact Single-Row Post-Sync Bar (Unified Pill Popovers for Groups / Unmatched / Drift / Review)
 
     private var syncGroupJumpBar: some View {
-        HStack(spacing: DesignTokens.Space.sm) {
+        HStack(spacing: 6) {
             if !vm.snapshot.islands.isEmpty {
-                Menu {
-                    ForEach(vm.snapshot.islands, id: \.id) { island in
-                        let tc = FrameRateFormatting.formatTimecode(
-                            seconds: island.startSeconds,
-                            fps: vm.snapshot.timelineFps,
-                            dropFrame: vm.snapshot.dropFrame ?? false
-                        )
-                        Button {
-                            vm.jumpToIsland(island)
-                        } label: {
-                            Text("\(island.name)  ·  \(tc)  (\(island.clipIds.count) clips)")
-                        }
-                    }
+                Button {
+                    showGroupsPopover.toggle()
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "rectangle.3.group")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(DesignTokens.Colors.syncAccent)
-                        Text("Groups (\(vm.snapshot.islands.count))")
-                            .font(DesignTokens.Typography.caption.weight(.semibold))
-                            .foregroundStyle(.white)
+                    HStack(spacing: 4) {
+                        Text("Groups \(vm.snapshot.islands.count)")
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                            .font(.system(size: 8, weight: .bold))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
-                            .strokeBorder(DesignTokens.Colors.studioBorder, lineWidth: 1)
-                    )
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Jump to any synchronized recording group on the timeline")
-            }
-
-            HStack(spacing: 6) {
-                Text("Synced \(vm.derived.syncedClipsCount)")
                     .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(DesignTokens.Colors.syncedGreen)
+                    .foregroundStyle(DesignTokens.Colors.syncAccent)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2.5)
-                    .background(DesignTokens.Colors.syncedGreen.opacity(0.13), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                    .background(DesignTokens.Colors.syncAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                            .strokeBorder(DesignTokens.Colors.syncAccent.opacity(0.38), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Browse all \(vm.snapshot.islands.count) synchronized recording groups and jump to any group")
+                .popover(isPresented: $showGroupsPopover, arrowEdge: .bottom) {
+                    SyncGroupsListPopover(
+                        vm: vm,
+                        islands: vm.snapshot.islands,
+                        activeIslandId: $activeIslandId
+                    )
+                }
+            }
+
+            Text("Synced \(vm.derived.syncedClipsCount)")
+                .font(DesignTokens.Typography.caption.weight(.semibold).monospacedDigit())
+                .foregroundStyle(DesignTokens.Colors.syncedGreen)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(DesignTokens.Colors.syncedGreen.opacity(0.14), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.badge)
+                        .strokeBorder(DesignTokens.Colors.syncedGreen.opacity(0.35), lineWidth: 1)
+                )
 
                 if !vm.derived.unmatchedClips.isEmpty {
                     Button {
@@ -636,7 +632,6 @@ struct SyncWorkspaceView: View {
                         )
                     }
                 }
-            }
 
             Spacer(minLength: DesignTokens.Space.sm)
 
@@ -767,6 +762,139 @@ struct SyncWorkspaceView: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - Full-List Popover for Sync Groups (Matches ClipCategoryListPopover Style)
+
+private struct SyncGroupsListPopover: View {
+    @Bindable var vm: SyncWorkspaceViewModel
+    let islands: [FfiSyncIsland]
+    @Binding var activeIslandId: UInt32?
+
+    private var currentIndex: Int? {
+        guard let active = activeIslandId else { return nil }
+        return islands.firstIndex(where: { $0.id == active })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Sync Groups (\(islands.count))")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                Spacer()
+                if !islands.isEmpty {
+                    HStack(spacing: 4) {
+                        Button {
+                            step(delta: -1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 20)
+                                .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Previous group")
+
+                        Text(currentIndex.map { "\($0 + 1)/\(islands.count)" } ?? "—/\(islands.count)")
+                            .font(DesignTokens.Typography.monoMetric)
+                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                            .frame(minWidth: 38, alignment: .center)
+
+                        Button {
+                            step(delta: 1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 22, height: 20)
+                                .background(DesignTokens.Colors.studioElevatedSurface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.badge))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Next group")
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(DesignTokens.Colors.studioHeaderSurface)
+
+            Rectangle()
+                .fill(DesignTokens.Colors.studioBorder)
+                .frame(height: 1)
+
+            ScrollView {
+                LazyVStack(spacing: 1) {
+                    ForEach(islands, id: \.id) { island in
+                        let isSelected = activeIslandId == island.id
+                        let tc = FrameRateFormatting.formatTimecode(
+                            seconds: island.startSeconds,
+                            fps: vm.snapshot.timelineFps,
+                            dropFrame: vm.snapshot.dropFrame ?? false
+                        )
+                        Button {
+                            activeIslandId = island.id
+                            vm.jumpToIsland(island)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(DesignTokens.Colors.islandSwiftUIColor(islandId: island.id))
+                                    .frame(width: 6, height: 6)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(island.name)
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 4)
+                                        Text(FrameRateFormatting.formatShortDuration(island.durationSeconds))
+                                            .font(DesignTokens.Typography.monoMetric)
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                    }
+
+                                    HStack(spacing: 6) {
+                                        Text(tc)
+                                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                        Text("·")
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                        Text("\(island.clipIds.count) \(island.clipIds.count == 1 ? "clip" : "clips")")
+                                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(isSelected ? DesignTokens.Colors.syncAccent.opacity(0.22) : DesignTokens.Colors.studioPanelSurface)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .background(DesignTokens.Colors.studioPanelSurface)
+        }
+        .frame(width: 390, height: min(380, max(150, CGFloat(islands.count) * 44 + 44)))
+        .background(DesignTokens.Colors.studioPanelSurface)
+        .preferredColorScheme(.dark)
+    }
+
+    private func step(delta: Int) {
+        guard !islands.isEmpty else { return }
+        let nextIdx: Int
+        if let cur = currentIndex {
+            nextIdx = (cur + delta + islands.count) % islands.count
+        } else {
+            nextIdx = delta >= 0 ? 0 : islands.count - 1
+        }
+        let target = islands[nextIdx]
+        activeIslandId = target.id
+        vm.jumpToIsland(target)
     }
 }
 
