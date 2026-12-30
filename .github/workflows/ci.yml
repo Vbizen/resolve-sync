@@ -84,9 +84,9 @@ jobs:
             target/aarch64-apple-darwin/release/build/
             target/x86_64-apple-darwin/release/deps/
             target/x86_64-apple-darwin/release/build/
-          key: macos-universal-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: macos-universal-cargo-mac14-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            macos-universal-cargo-
+            macos-universal-cargo-mac14-
 
       - name: Install prebuilt XcodeGen (fast universal binary)
         run: |

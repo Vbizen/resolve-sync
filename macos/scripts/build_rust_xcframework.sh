@@ -9,10 +9,15 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "==> Building resolve_sync_core for aarch64-apple-darwin..."
+# Ensure all Rust, C/C++ (AAF shim), and SIMD assembly (blake3) object files match
+# the Xcode project's macOS 14.0 Sonoma minimum deployment target on newer SDK hosts.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+export CMAKE_OSX_DEPLOYMENT_TARGET="${CMAKE_OSX_DEPLOYMENT_TARGET:-14.0}"
+
+echo "==> Building resolve_sync_core for aarch64-apple-darwin (macOS ${MACOSX_DEPLOYMENT_TARGET}+)..."
 cargo build --release -p sync-ffi --lib --target aarch64-apple-darwin
 
-echo "==> Building resolve_sync_core for x86_64-apple-darwin..."
+echo "==> Building resolve_sync_core for x86_64-apple-darwin (macOS ${MACOSX_DEPLOYMENT_TARGET}+)..."
 cargo build --release -p sync-ffi --lib --target x86_64-apple-darwin
 
 echo "==> Regenerating Swift UniFFI bindings..."
