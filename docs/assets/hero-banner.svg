@@ -1,396 +1,904 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 520" width="1200" height="520" role="img" aria-label="ResolveSync v0.9.0 — Native macOS Multicam Audio Sync Workspace">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 500" width="1200" height="500" role="img" aria-label="ResolveSync — Minimal Flat Dark Studio Multicam Audio Sync">
   <defs>
-    <clipPath id="canvasClip">
-      <rect x="0" y="0" width="1200" height="520" rx="20"/>
+    <clipPath id="bgClip">
+      <rect x="0" y="0" width="1200" height="500" rx="16"/>
     </clipPath>
-    <clipPath id="windowClip">
-      <rect x="510" y="34" width="654" height="452" rx="13"/>
+    <clipPath id="winClip">
+      <rect x="462" y="42" width="690" height="416" rx="10"/>
     </clipPath>
-    <clipPath id="clipRect0"><rect x="658" y="122" width="132" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect1"><rect x="840" y="122" width="126" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect2"><rect x="1110" y="122" width="46" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect3"><rect x="644" y="186" width="158" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect4"><rect x="822" y="186" width="150" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect5"><rect x="1002" y="186" width="98" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect6"><rect x="666" y="250" width="102" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect7"><rect x="814" y="250" width="85" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect8"><rect x="903" y="250" width="85" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect9"><rect x="1008" y="250" width="92" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect10"><rect x="644" y="322" width="158" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect11"><rect x="814" y="322" width="174" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect12"><rect x="654" y="386" width="140" height="58" rx="5"/></clipPath>
-    <clipPath id="clipRect13"><rect x="1002" y="386" width="100" height="58" rx="5"/></clipPath>
-    <linearGradient id="chassisGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#161920"/>
-      <stop offset="100%" stop-color="#101216"/>
-    </linearGradient>
-    <radialGradient id="glowCyan" cx="15%" cy="6%" r="48%">
-      <stop offset="0%" stop-color="#29b8d6" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#29b8d6" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="glowEmerald" cx="88%" cy="94%" r="42%">
-      <stop offset="0%" stop-color="#33bd85" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#33bd85" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="topRuleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#29b8d6"/>
-      <stop offset="52%" stop-color="#33bd85"/>
-      <stop offset="100%" stop-color="#db9e38"/>
-    </linearGradient>
-    <linearGradient id="iconGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#2c313d"/>
-      <stop offset="100%" stop-color="#1b1e26"/>
-    </linearGradient>
-    <linearGradient id="primaryBtnGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#2d86f7"/>
-      <stop offset="100%" stop-color="#1767d6"/>
-    </linearGradient>
-    <linearGradient id="macosBtnGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.11"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.05"/>
-    </linearGradient>
+    <clipPath id="laneClip">
+      <rect x="578" y="154" width="574" height="270"/>
+    </clipPath>
+    <filter id="winShadow" x="-10%" y="-10%" width="120%" height="128%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
   </defs>
 
-  <!-- Outer Studio Chassis -->
-  <g clip-path="url(#canvasClip)">
-    <rect x="0" y="0" width="1200" height="520" fill="url(#chassisGrad)"/>
-    <rect x="0" y="0" width="1200" height="520" fill="url(#glowCyan)"/>
-    <rect x="0" y="0" width="1200" height="520" fill="url(#glowEmerald)"/>
-    <!-- Crisp Top Calibration Hairline -->
-    <rect x="0" y="0" width="1200" height="3" fill="url(#topRuleGrad)" fill-opacity="0.90"/>
+  <!-- Minimal Flat Charcoal Canvas -->
+  <g clip-path="url(#bgClip)">
+    <rect x="0" y="0" width="1200" height="500" fill="#131313"/>
+    <!-- Subtle architectural grid dots -->
+    <rect x="0" y="0" width="1200" height="1" fill="#2A2A2A"/>
   </g>
-  <rect x="0.75" y="0.75" width="1198.5" height="518.5" rx="19.25" fill="none" stroke="#28313f" stroke-width="1.5"/>
+  <rect x="0.5" y="0.5" width="1199" height="499" rx="15.5" fill="none" stroke="#262626" stroke-width="1"/>
 
-  <!-- LEFT EDITORIAL COLUMN (x = 40..478, exact 438px Swiss grid) -->
-  <g transform="translate(40, 40)">
-    <!-- ResolveSync Squircle Mark (58x58) -->
+  <!-- LEFT COLUMN: MINIMAL BRAND & VALUE (x=48..424) -->
+  <g transform="translate(48, 86)">
+    <!-- Minimal Flat Squircle Mark (48x48) -->
     <g>
-      <rect x="0" y="0" width="58" height="58" rx="14" fill="url(#iconGrad)" stroke="#4c5568" stroke-width="1.4"/>
-      <rect x="8.5" y="12" width="41" height="9" rx="3" fill="#29b8d6"/>
-      <path d="M12 16.5 h3.5 l1.8 -2.6 l1.8 5.2 l1.8 -3.4 l1.8 3.4 l1.8 -1.8 h9 l1.8 -2.6 l1.8 5.2 l1.8 -2.6 h3.5" fill="none" stroke="#e0f7fc" stroke-width="1.2" stroke-linecap="round"/>
-      <rect x="8.5" y="24.5" width="41" height="9" rx="3" fill="#33bd85"/>
-      <path d="M12 29 h4.2 l1.8 -3.4 l1.8 6 l1.8 -3.4 l1.8 2.6 h7.6 l1.8 -3.4 l1.8 6 l1.8 -2.6 h4.2" fill="none" stroke="#d8faec" stroke-width="1.2" stroke-linecap="round"/>
-      <rect x="8.5" y="37" width="41" height="9" rx="3" fill="#db9e38"/>
-      <path d="M12 41.5 h3.5 l1.8 -2.6 l1.8 5.2 l1.8 -4.2 l1.8 3.4 h8.4 l1.8 -2.6 l1.8 5.2 l1.8 -3.4 h4.2" fill="none" stroke="#fef3d6" stroke-width="1.2" stroke-linecap="round"/>
-      <line x1="29" y1="6.8" x2="29" y2="51.2" stroke="#f8fafc" stroke-width="2.1" stroke-linecap="round"/>
-      <line x1="24" y1="8.5" x2="34" y2="8.5" stroke="#cbd5e1" stroke-width="1.7" stroke-linecap="round"/>
-      <line x1="24" y1="49.5" x2="34" y2="49.5" stroke="#cbd5e1" stroke-width="1.7" stroke-linecap="round"/>
+      <rect x="0" y="0" width="48" height="48" rx="11" fill="#202020" stroke="#3A3A3A" stroke-width="1"/>
+      <rect x="8" y="11" width="32" height="7" rx="1.8" fill="#2A4B66"/>
+      <rect x="8" y="11" width="32" height="1.8" rx="0.9" fill="#2EC7E0"/>
+      <rect x="8" y="20.5" width="32" height="7" rx="1.8" fill="#1E6340"/>
+      <rect x="8" y="20.5" width="32" height="1.8" rx="0.9" fill="#38CC85"/>
+      <rect x="8" y="30" width="32" height="7" rx="1.8" fill="#3A2D18"/>
+      <rect x="8" y="30" width="32" height="1.8" rx="0.9" fill="#D98C26"/>
+      <line x1="24" y1="6.5" x2="24" y2="41.5" stroke="#F4F4F5" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+    <!-- Wordmark -->
+    <text x="62" y="27" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Helvetica Neue', sans-serif" font-size="29" font-weight="700" fill="#F5F5F5" letter-spacing="-0.7">ResolveSync</text>
+    <text x="62" y="44" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.5" font-weight="500" fill="#7D838C" letter-spacing="0.4">NATIVE MACOS · UNIVERSAL</text>
+
+    <!-- Minimal Headline -->
+    <text x="0" y="114" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="31" font-weight="600" fill="#FFFFFF" letter-spacing="-0.8">Sync multicam audio.</text>
+    <text x="0" y="152" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif" font-size="31" font-weight="600" fill="#8C929C" letter-spacing="-0.8">No timecode needed.</text>
+
+    <!-- Supported NLEs -->
+    <text x="0" y="194" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="13.5" fill="#9AA0A8">DaVinci Resolve  ·  Premiere Pro  ·  Final Cut Pro  ·  Avid</text>
+
+    <!-- Minimal Format Pills -->
+    <g transform="translate(0, 224)">
+      <rect x="0" y="0" width="56" height="26" rx="4" fill="#1E1E1E" stroke="#323232" stroke-width="1"/>
+      <text x="28" y="17" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#D4D8DF">OTIO</text>
+
+      <rect x="64" y="0" width="76" height="26" rx="4" fill="#1E1E1E" stroke="#323232" stroke-width="1"/>
+      <text x="102" y="17" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#D4D8DF">FCPXML</text>
+
+      <rect x="148" y="0" width="52" height="26" rx="4" fill="#1E1E1E" stroke="#323232" stroke-width="1"/>
+      <text x="174" y="17" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#D4D8DF">XML</text>
+
+      <rect x="208" y="0" width="52" height="26" rx="4" fill="#1E1E1E" stroke="#323232" stroke-width="1"/>
+      <text x="234" y="17" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#D4D8DF">AAF</text>
     </g>
 
-    <!-- Brand Wordmark & Version -->
-    <text x="72" y="29" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="30" font-weight="800" fill="#ffffff" letter-spacing="-0.8">ResolveSync</text>
-    <rect x="266" y="8" width="62" height="24" rx="6" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
-    <text x="297" y="24" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#a8b7cc">v0.9.0</text>
-    <text x="72" y="51" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#7f93ad" letter-spacing="0.9">NATIVE MACOS · SWIFT 6 + METAL + RUST</text>
-
-    <!-- Solid High-Contrast Headline -->
-    <text x="0" y="112" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="25.5" font-weight="700" fill="#f8fafc" letter-spacing="-0.6">Pure-Audio Multicam Sync.</text>
-    <text x="0" y="143" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="25.5" font-weight="700" fill="#f8fafc" letter-spacing="-0.6">Zero Timecode Required.</text>
-
-    <!-- Editorial Value Proposition -->
-    <text x="0" y="175" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.2" fill="#9aa6b8">Built for Sony FX3 / A7S, cinema cameras, and external</text>
-    <text x="0" y="195" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.2" fill="#9aa6b8">recorders with unset clocks. Drop a rough timeline, lock</text>
-    <text x="0" y="215" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.2" fill="#9aa6b8">unlimited tracks with 5-layer DSP, export clean.</text>
-
-    <!-- Pure 4-Format Roundtrip Strip (Flush 438px width: 68 + 10 + 162 + 10 + 114 + 10 + 64 = 438) -->
-    <text x="0" y="255" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#7b899e">Pure 4-Format Timeline Roundtrip</text>
-    <g transform="translate(0, 267)">
-      <rect x="0" y="0" width="68" height="28" rx="6" fill="#29b8d6" fill-opacity="0.16" stroke="#29b8d6" stroke-opacity="0.38" stroke-width="1"/>
-      <text x="34" y="18" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="600" fill="#7ee2f7">.otio</text>
-
-      <rect x="78" y="0" width="162" height="28" rx="6" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
-      <text x="159" y="18" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#d5deea">.fcpxml / .fcpxmld</text>
-
-      <rect x="250" y="0" width="114" height="28" rx="6" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
-      <text x="307" y="18" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#d5deea">Stereo .xml</text>
-
-      <rect x="374" y="0" width="64" height="28" rx="6" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
-      <text x="406" y="18" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" fill="#d5deea">.aaf</text>
-    </g>
-
-    <!-- Calibrated Hardware Metrics Row (Exact 438px alignment) -->
-    <line x1="0" y1="342" x2="438" y2="342" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1"/>
-    <g transform="translate(0, 360)">
-      <text x="0" y="21" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19.5" font-weight="700" fill="#4ad0ec">0.011 ms</text>
-      <text x="0" y="40" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b98ac">Median Audio Lock</text>
-
-      <line x1="150" y1="2" x2="150" y2="43" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1"/>
-      <text x="166" y="21" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19.5" font-weight="700" fill="#45d99c">0</text>
-      <text x="166" y="40" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b98ac">Compound Clips</text>
-
-      <line x1="298" y1="2" x2="298" y2="43" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1"/>
-      <text x="314" y="21" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19.5" font-weight="700" fill="#ebb24c">&lt;100 ms</text>
-      <text x="314" y="40" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" fill="#8b98ac">Timeline Open</text>
-    </g>
-
-    <!-- Open Source License Footnote -->
-    <text x="0" y="438" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#6b788d">GNU GPL-3.0  ·  macOS 14+ Apple Silicon &amp; Intel  ·  Unlimited Clips</text>
+    <!-- Ultra-Minimal Footer -->
+    <line x1="0" y1="286" x2="366" y2="286" stroke="#262626" stroke-width="1"/>
+    <text x="0" y="310" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="10.5" fill="#707680">Free &amp; open source (GPL-3.0)  ·  100% offline</text>
   </g>
 
-  <!-- RIGHT COLUMN: AUTHENTIC MACOS v0.9.0 APP WINDOW (510,34 -> 1164,486) -->
-  <!-- Soft elevation shadow -->
-  <rect x="514" y="42" width="646" height="450" rx="14" fill="#000000" fill-opacity="0.46"/>
+  <!-- RIGHT COLUMN: DAVINCI FLAT DARK STUDIO WINDOW -->
+  <rect x="462" y="42" width="690" height="416" rx="10" fill="#181818" filter="url(#winShadow)"/>
 
-  <g clip-path="url(#windowClip)">
-    <!-- Window Body Base -->
-    <rect x="510" y="34" width="654" height="452" fill="#16171c"/>
+  <g clip-path="url(#winClip)">
+    <!-- Canvas Base -->
+    <rect x="462" y="42" width="690" height="416" fill="#181818"/>
 
-    <!-- Top Single Clean 3-Button macOS Toolbar (y = 34..78) -->
-    <rect x="510" y="34" width="654" height="44" fill="#21232b"/>
-    <line x1="510" y1="78" x2="1164" y2="78" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
+    <!-- Top 44pt Flat Charcoal Toolbar (y=42..86) -->
+    <rect x="462" y="42" width="690" height="44" fill="#1F1F1F"/>
+    <line x1="462" y1="86" x2="1152" y2="86" stroke="#323232" stroke-width="1"/>
 
     <!-- Traffic Lights -->
-    <circle cx="527" cy="56" r="4.6" fill="#ff5f57"/>
-    <circle cx="542" cy="56" r="4.6" fill="#febc2e"/>
-    <circle cx="557" cy="56" r="4.6" fill="#28c840"/>
+    <circle cx="480" cy="64" r="4.6" fill="#FF5F57"/>
+    <circle cx="495" cy="64" r="4.6" fill="#FEBC2E"/>
+    <circle cx="510" cy="64" r="4.6" fill="#28C840"/>
 
-    <!-- Timeline Name + FPS Badge -->
-    <text x="572" y="60" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#f1f5f9">Wedding_Main.otio</text>
-    <rect x="688" y="46" width="52" height="20" rx="10" fill="#ffffff" fill-opacity="0.07"/>
-    <text x="714" y="59.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" font-weight="500" fill="#9aa4b2">23.976</text>
+    <!-- Timeline Title + Subtle Subtitle -->
+    <text x="528" y="61.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="11.5" font-weight="600" fill="#F0F0F0">Wedding_Main.fcpxml</text>
+    <text x="528" y="74.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.6" fill="#7F858F">3840×2160 · 23.976 fps · 48 kHz</text>
 
-    <!-- Center 3 Core Actions: Import -> Synchronize (+ Reset + Settings) -> Export... -->
-    <rect x="762" y="43" width="60" height="26" rx="6" fill="url(#macosBtnGrad)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
-    <text x="792" y="59.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#eef2f6">Import</text>
+    <!-- Minimal Calm Action Buttons (Import -> Synced ✓ -> Export...) -->
+    <g transform="translate(886, 51)">
+      <rect x="0" y="0" width="58" height="26" rx="5" fill="#2B2B2B" stroke="#3E3E3E" stroke-width="1"/>
+      <text x="29" y="16.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.5" font-weight="500" fill="#EAEAEA">Import</text>
 
-    <rect x="829" y="43" width="96" height="26" rx="6" fill="url(#primaryBtnGrad)" stroke="#7cc0ff" stroke-opacity="0.38" stroke-width="1"/>
-    <text x="877" y="59.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600" fill="#ffffff">Synchronize</text>
+      <rect x="65" y="0" width="76" height="26" rx="5" fill="#22A868"/>
+      <text x="103" y="16.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.5" font-weight="600" fill="#FFFFFF">Synced ✓</text>
 
-    <!-- Reset (↺ vector icon) -->
-    <rect x="932" y="43" width="28" height="26" rx="6" fill="url(#macosBtnGrad)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
-    <path d="M948.8 52.8 a4.6 4.6 0 1 1 -5.6 0.6 M943.2 50.8 v3 h3" fill="none" stroke="#d5deea" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="148" y="0" width="66" height="26" rx="5" fill="#1E9B63" fill-opacity="0.18" stroke="#1E9B63" stroke-width="1"/>
+      <text x="181" y="16.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.5" font-weight="600" fill="#5ADBA0">Export…</text>
+    </g>
 
-    <!-- Settings (⚙ vector gear icon) -->
-    <rect x="967" y="43" width="28" height="26" rx="6" fill="url(#macosBtnGrad)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
-    <circle cx="981" cy="56" r="2.2" fill="none" stroke="#d5deea" stroke-width="1.3"/>
-    <path d="M981 50.6 v1.4 M981 60 v1.4 M975.6 56 h1.4 M985 56 h1.4 M977.2 52.2 l1 1 M983.8 58.8 l1 1 M984.8 52.2 l-1 1 M978.2 58.8 l-1 1" stroke="#d5deea" stroke-width="1.3" stroke-linecap="round"/>
+    <!-- Post-Sync Compact Pill Bar (y=86..126) -->
+    <rect x="462" y="86" width="690" height="40" fill="#1A1A1A"/>
+    <line x1="462" y1="126" x2="1152" y2="126" stroke="#2D2D2D" stroke-width="1"/>
+    <g transform="translate(476, 95)">
+      <rect x="0" y="0" width="74" height="22" rx="4" fill="#252525" stroke="#393939" stroke-width="1"/>
+      <text x="37" y="14.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9.5" font-weight="500" fill="#D8DCDF">Groups  ▾</text>
 
-    <!-- Export... -->
-    <rect x="1002" y="43" width="68" height="26" rx="6" fill="url(#macosBtnGrad)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
-    <text x="1036" y="59.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="500" fill="#eef2f6">Export…</text>
+      <rect x="82" y="0" width="72" height="22" rx="4" fill="#1B3025" stroke="#22A868" stroke-opacity="0.45" stroke-width="1"/>
+      <circle cx="94" cy="11" r="2.6" fill="#22A868"/>
+      <text x="122" y="14.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9.5" font-weight="500" fill="#7CE0B0">Synced 14</text>
 
-    <!-- Right Compact View Controls: Fit + Inspector toggle -->
-    <line x1="1081" y1="47" x2="1081" y2="65" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1"/>
-    <rect x="1091" y="45" width="32" height="22" rx="5" fill="url(#macosBtnGrad)" stroke="#ffffff" stroke-opacity="0.11" stroke-width="1"/>
-    <text x="1107" y="59" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#cbd5e1">Fit</text>
-    <rect x="1132" y="49" width="16" height="14" rx="3" fill="none" stroke="#8b98ac" stroke-width="1.25"/>
-    <line x1="1143" y1="49" x2="1143" y2="63" stroke="#8b98ac" stroke-width="1.25"/>
+      <rect x="162" y="0" width="84" height="22" rx="4" fill="#252525" stroke="#363636" stroke-width="1"/>
+      <text x="204" y="14.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9.5" font-weight="500" fill="#9AA0A8">Unmatched 0</text>
 
-    <!-- LEFT READ-ONLY TRACK HEADER COLUMN (x = 510..634, ZERO M/S buttons) -->
-    <rect x="510" y="78" width="124" height="376" fill="#1b1d23"/>
-    <line x1="634" y1="78" x2="634" y2="454" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
+      <rect x="254" y="0" width="60" height="22" rx="4" fill="#2E2314" stroke="#D98C26" stroke-opacity="0.55" stroke-width="1"/>
+      <circle cx="266" cy="11" r="2.6" fill="#D98C26"/>
+      <text x="289" y="14.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9.5" font-weight="500" fill="#F0B14A">Drift 1</text>
 
-    <rect x="510" y="78" width="124" height="36" fill="#1f2128"/>
-    <line x1="510" y1="114" x2="634" y2="114" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
-    <text x="522" y="100" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600" fill="#7e8796">TRACKS</text>
-    <text x="622" y="100" text-anchor="end" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="600" fill="#7e8796">5</text>
+      <!-- Minimal Fill Window + Zoom Indicator on right -->
+      <rect x="574" y="0" width="88" height="22" rx="4" fill="#232323" stroke="#363636" stroke-width="1"/>
+      <text x="618" y="14.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9.2" font-weight="500" fill="#B2B7BF">Fill Window ▾</text>
+    </g>
 
-    <!-- Track Header Rows (V3..V1, A1..A2) -->
+    <!-- Track Header Column Header (x=462..578, y=126..154) -->
+    <rect x="462" y="126" width="116" height="28" fill="#202020"/>
+    <text x="476" y="143" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.5" font-weight="600" fill="#7D838C" letter-spacing="0.6">TRACKS</text>
+
+    <!-- Timecode Ruler (x=578..1152, y=126..154) -->
+    <rect x="578" y="126" width="574" height="28" fill="#202020"/>
+    <line x1="462" y1="154" x2="1152" y2="154" stroke="#363636" stroke-width="1"/>
+    <line x1="578" y1="145" x2="578" y2="154" stroke="#686E78" stroke-width="1"/>
+    <line x1="596" y1="150" x2="596" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="614" y1="150" x2="614" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="632" y1="150" x2="632" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="650" y1="150" x2="650" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="668" y1="150" x2="668" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="686" y1="145" x2="686" y2="154" stroke="#686E78" stroke-width="1"/>
+    <line x1="704" y1="150" x2="704" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="722" y1="150" x2="722" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="740" y1="150" x2="740" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="758" y1="150" x2="758" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="776" y1="150" x2="776" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="794" y1="145" x2="794" y2="154" stroke="#686E78" stroke-width="1"/>
+    <line x1="812" y1="150" x2="812" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="830" y1="150" x2="830" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="848" y1="150" x2="848" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="866" y1="150" x2="866" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="884" y1="150" x2="884" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="902" y1="145" x2="902" y2="154" stroke="#686E78" stroke-width="1"/>
+    <line x1="920" y1="150" x2="920" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="938" y1="150" x2="938" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="956" y1="150" x2="956" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="974" y1="150" x2="974" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="992" y1="150" x2="992" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="1010" y1="145" x2="1010" y2="154" stroke="#686E78" stroke-width="1"/>
+    <line x1="1028" y1="150" x2="1028" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="1046" y1="150" x2="1046" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="1064" y1="150" x2="1064" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="1082" y1="150" x2="1082" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="1100" y1="150" x2="1100" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <line x1="1118" y1="145" x2="1118" y2="154" stroke="#686E78" stroke-width="1"/>
+    <line x1="1136" y1="150" x2="1136" y2="154" stroke="#3F434A" stroke-width="1"/>
+    <text x="584" y="140" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" font-weight="500" fill="#90969E">01:00:00:00</text>
+    <text x="692" y="140" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" font-weight="500" fill="#90969E">01:05:00:00</text>
+    <text x="800" y="140" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" font-weight="500" fill="#90969E">01:10:00:00</text>
+    <text x="908" y="140" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" font-weight="500" fill="#90969E">01:15:00:00</text>
+    <text x="1016" y="140" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" font-weight="500" fill="#90969E">01:20:00:00</text>
+    
+    <line x1="590" y1="154" x2="764" y2="154" stroke="#2EC7E0" stroke-width="1.5"/>
+    <line x1="780" y1="154" x2="954" y2="154" stroke="#38CC85" stroke-width="1.5"/>
+    <line x1="982" y1="154" x2="1120" y2="154" stroke="#9E7AF5" stroke-width="1.5"/>
+
+
+    <!-- Track Headers: Video (V1..V3) -->
+    <rect x="462" y="154" width="116" height="150" fill="#232323"/>
+    <rect x="462" y="154" width="116" height="50" fill="#262626"/>
+    <line x1="462" y1="204" x2="1152" y2="204" stroke="#2D2D2D" stroke-width="1"/>
+    <line x1="462" y1="254" x2="1152" y2="254" stroke="#2D2D2D" stroke-width="1"/>
+
+    <!-- V1 Badge + Label -->
+    <rect x="474" y="169" width="26" height="20" rx="3" fill="#2D2225" stroke="#A63744" stroke-width="1"/>
+    <text x="487" y="182.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#F0D8DC">V1</text>
+    <text x="507" y="177.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.2" font-weight="500" fill="#ECEEF1">Cam A</text>
+    <text x="507" y="189.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" fill="#828891">Sony FX3</text>
+
+    <!-- V2 Badge + Label -->
+    <rect x="474" y="219" width="26" height="20" rx="3" fill="#2D2225" stroke="#A63744" stroke-width="1"/>
+    <text x="487" y="232.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#F0D8DC">V2</text>
+    <text x="507" y="227.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.2" font-weight="500" fill="#ECEEF1">Cam B</text>
+    <text x="507" y="239.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" fill="#828891">FX30</text>
+
+    <!-- V3 Badge + Label -->
+    <rect x="474" y="269" width="26" height="20" rx="3" fill="#2D2225" stroke="#A63744" stroke-width="1"/>
+    <text x="487" y="282.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#F0D8DC">V3</text>
+    <text x="507" y="277.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.2" font-weight="500" fill="#ECEEF1">Cam C</text>
+    <text x="507" y="289.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" fill="#828891">A7S III</text>
+
+    <!-- Video Lanes Background -->
+    <rect x="578" y="154" width="574" height="150" fill="#1E1E1E"/>
+    <line x1="578" y1="204" x2="1152" y2="204" stroke="#2D2D2D" stroke-width="1"/>
+    <line x1="578" y1="254" x2="1152" y2="254" stroke="#2D2D2D" stroke-width="1"/>
+
+    <!-- Video / Audio Divider Band (#121212) -->
+    <rect x="462" y="304" width="690" height="10" fill="#121212"/>
+    <line x1="462" y1="304" x2="1152" y2="304" stroke="#383838" stroke-width="1"/>
+    <line x1="462" y1="314" x2="1152" y2="314" stroke="#383838" stroke-width="1"/>
+
+    <!-- Track Headers: Audio (A1..A2) -->
+    <rect x="462" y="314" width="116" height="110" fill="#232323"/>
+    <line x1="462" y1="368" x2="1152" y2="368" stroke="#2D2D2D" stroke-width="1"/>
+
+    <!-- A1 Badge + Label -->
+    <rect x="474" y="331" width="26" height="20" rx="3" fill="#2D2225" stroke="#A63744" stroke-width="1"/>
+    <text x="487" y="344.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#F0D8DC">A1</text>
+    <text x="507" y="339.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.2" font-weight="500" fill="#ECEEF1">Zoom F6</text>
+    <text x="507" y="351.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" fill="#828891">48k · 2ch</text>
+
+    <!-- A2 Badge + Label -->
+    <rect x="474" y="385" width="26" height="20" rx="3" fill="#2D2225" stroke="#A63744" stroke-width="1"/>
+    <text x="487" y="398.5" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#F0D8DC">A2</text>
+    <text x="507" y="393.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="10.2" font-weight="500" fill="#ECEEF1">MixPre</text>
+    <text x="507" y="405.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="8.2" fill="#828891">96k · 4ch</text>
+
+    <!-- Audio Lanes Background -->
+    <rect x="578" y="314" width="574" height="110" fill="#1B1B1B"/>
+    <line x1="578" y1="368" x2="1152" y2="368" stroke="#2D2D2D" stroke-width="1"/>
+
+    <!-- Vertical Header Divider -->
+    <line x1="578" y1="126" x2="578" y2="424" stroke="#383838" stroke-width="1"/>
+
+    <!-- Solid Opaque Clips & Waveforms -->
+    <g clip-path="url(#laneClip)">
+      
     <g>
-      <g>
-        <rect x="518" y="122" width="108" height="58" rx="6" fill="#ffffff" fill-opacity="0.028" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
-        <rect x="526" y="133" width="26" height="17" rx="4" fill="#3d8fe0" fill-opacity="0.22"/>
-        <text x="539" y="145" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#78bbf9">V3</text>
-        <text x="558" y="145.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#eef2f6">FX3-B</text>
-        <text x="527" y="166" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#7e8796">3 clips</text>
-      </g>
-      <g>
-        <rect x="518" y="186" width="108" height="58" rx="6" fill="#ffffff" fill-opacity="0.028" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
-        <rect x="526" y="197" width="26" height="17" rx="4" fill="#3d8fe0" fill-opacity="0.22"/>
-        <text x="539" y="209" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#78bbf9">V2</text>
-        <text x="558" y="209.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#eef2f6">FX3-A</text>
-        <text x="527" y="230" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#7e8796">3 clips</text>
-      </g>
-      <g>
-        <rect x="518" y="250" width="108" height="58" rx="6" fill="#ffffff" fill-opacity="0.028" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
-        <rect x="526" y="261" width="26" height="17" rx="4" fill="#3d8fe0" fill-opacity="0.22"/>
-        <text x="539" y="273" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#78bbf9">V1</text>
-        <text x="558" y="273.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#eef2f6">A7S III</text>
-        <text x="527" y="294" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#7e8796">4 clips</text>
-      </g>
-      <g>
-        <rect x="518" y="322" width="108" height="58" rx="6" fill="#ffffff" fill-opacity="0.028" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
-        <rect x="526" y="333" width="26" height="17" rx="4" fill="#2ead8a" fill-opacity="0.22"/>
-        <text x="539" y="345" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#62dbb7">A1</text>
-        <text x="558" y="345.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#eef2f6">Zoom F8n</text>
-        <text x="527" y="366" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#7e8796">2 WAVs</text>
-      </g>
-      <g>
-        <rect x="518" y="386" width="108" height="58" rx="6" fill="#ffffff" fill-opacity="0.028" stroke="#ffffff" stroke-opacity="0.06" stroke-width="1"/>
-        <rect x="526" y="397" width="26" height="17" rx="4" fill="#2ead8a" fill-opacity="0.22"/>
-        <text x="539" y="409" text-anchor="middle" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#62dbb7">A2</text>
-        <text x="558" y="409.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#eef2f6">MixPre-6</text>
-        <text x="527" y="430" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" fill="#7e8796">2 WAVs</text>
-      </g>
+      <rect x="606" y="158" width="150" height="42" rx="2" fill="#375F80" stroke="#5A93BF" stroke-width="1"/>
+      <rect x="606" y="158" width="150" height="3" rx="1" fill="#2EC7E0"/>
+      <text x="613" y="172.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">C0041.MP4</text>
+      <rect x="611.0" y="191.8" width="1.8" height="4.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="614.2" y="187.4" width="1.8" height="8.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="617.4" y="186.7" width="1.8" height="9.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="620.6" y="190.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="623.8" y="187.3" width="1.8" height="8.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="627.0" y="184.3" width="1.8" height="11.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="630.2" y="187.1" width="1.8" height="8.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="633.4" y="190.5" width="1.8" height="5.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="636.6" y="186.1" width="1.8" height="9.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="639.8" y="187.0" width="1.8" height="9.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="643.0" y="191.8" width="1.8" height="4.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="646.2" y="191.3" width="1.8" height="4.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="649.4" y="191.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="652.6" y="190.9" width="1.8" height="5.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="655.8" y="192.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="659.0" y="186.2" width="1.8" height="9.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="662.2" y="183.9" width="1.8" height="12.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="665.4" y="188.1" width="1.8" height="7.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="668.6" y="184.8" width="1.8" height="11.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="671.8" y="180.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="675.0" y="181.7" width="1.8" height="14.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="678.2" y="188.4" width="1.8" height="7.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="681.4" y="180.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="684.6" y="180.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="687.8" y="186.6" width="1.8" height="9.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="691.0" y="185.9" width="1.8" height="10.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="694.2" y="182.9" width="1.8" height="13.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="697.4" y="186.6" width="1.8" height="9.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="700.6" y="192.4" width="1.8" height="3.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="703.8" y="189.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="707.0" y="190.7" width="1.8" height="5.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="710.2" y="192.7" width="1.8" height="3.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="713.4" y="191.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="716.6" y="187.8" width="1.8" height="8.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="719.8" y="188.0" width="1.8" height="8.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="723.0" y="192.5" width="1.8" height="3.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="726.2" y="187.1" width="1.8" height="8.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="729.4" y="185.7" width="1.8" height="10.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="732.6" y="189.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="735.8" y="190.1" width="1.8" height="5.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="739.0" y="187.4" width="1.8" height="8.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="742.2" y="189.1" width="1.8" height="6.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="745.4" y="193.3" width="1.8" height="2.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="748.6" y="191.0" width="1.8" height="5.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
     </g>
-
-    <!-- RIGHT COLOR-CODED METAL TIMELINE MAP (x = 634..1164, ZERO Playhead) -->
-    <rect x="634" y="78" width="530" height="36" fill="#22242c"/>
-    <line x1="634" y1="114" x2="1164" y2="114" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1"/>
-
-    <g font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="9.5" fill="#8f99a8">
-      <text x="644" y="92">00:00</text>
-      <text x="772" y="92">04:00</text>
-      <text x="900" y="92">08:00</text>
-      <text x="1028" y="92">12:00</text>
-      <text x="1128" y="92">16:00</text>
-    </g>
-
-    <!-- Sync Group Header Bands -->
     <g>
-      <rect x="644" y="99" width="158" height="14" fill="#29b8d6" fill-opacity="0.26"/>
-      <rect x="644" y="99" width="158" height="2" fill="#29b8d6"/>
-      <text x="650" y="110" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#9be8f8">Group 1 · Ceremony</text>
-
-      <rect x="814" y="99" width="174" height="14" fill="#33bd85" fill-opacity="0.26"/>
-      <rect x="814" y="99" width="174" height="2" fill="#33bd85"/>
-      <text x="820" y="110" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#9bf0cb">Group 2 · Vows</text>
-
-      <rect x="1002" y="99" width="100" height="14" fill="#db9e38" fill-opacity="0.26"/>
-      <rect x="1002" y="99" width="100" height="2" fill="#db9e38"/>
-      <text x="1008" y="110" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="600" fill="#fae0a5">Group 3 · Toast</text>
+      <rect x="780" y="158" width="174" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="780" y="158" width="174" height="3" rx="1" fill="#38CC85"/>
+      <text x="787" y="172.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">C0042.MP4</text>
+      <rect x="785.0" y="186.2" width="1.8" height="9.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="788.2" y="185.9" width="1.8" height="10.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="791.4" y="190.3" width="1.8" height="5.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="794.6" y="191.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="797.8" y="190.5" width="1.8" height="5.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="801.0" y="191.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="804.2" y="193.7" width="1.8" height="2.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="807.4" y="191.0" width="1.8" height="5.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="810.6" y="189.6" width="1.8" height="6.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="813.8" y="191.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="817.0" y="192.5" width="1.8" height="3.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="820.2" y="190.5" width="1.8" height="5.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="823.4" y="191.4" width="1.8" height="4.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="826.6" y="193.9" width="1.8" height="2.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="829.8" y="191.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="833.0" y="189.6" width="1.8" height="6.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="836.2" y="190.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="839.4" y="192.0" width="1.8" height="4.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="842.6" y="188.4" width="1.8" height="7.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="845.8" y="188.5" width="1.8" height="7.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="849.0" y="192.3" width="1.8" height="3.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="852.2" y="190.5" width="1.8" height="5.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="855.4" y="189.7" width="1.8" height="6.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="858.6" y="192.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="861.8" y="193.4" width="1.8" height="2.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="865.0" y="189.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="868.2" y="187.8" width="1.8" height="8.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="871.4" y="190.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="874.6" y="187.0" width="1.8" height="9.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="877.8" y="182.1" width="1.8" height="13.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="881.0" y="184.1" width="1.8" height="11.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="884.2" y="188.6" width="1.8" height="7.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="887.4" y="180.4" width="1.8" height="15.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="890.6" y="180.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="893.8" y="186.5" width="1.8" height="9.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="897.0" y="184.1" width="1.8" height="11.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="900.2" y="180.2" width="1.8" height="15.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="903.4" y="184.3" width="1.8" height="11.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="906.6" y="190.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="909.8" y="186.2" width="1.8" height="9.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="913.0" y="187.5" width="1.8" height="8.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="916.2" y="192.2" width="1.8" height="3.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="919.4" y="192.8" width="1.8" height="3.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="922.6" y="189.2" width="1.8" height="6.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="925.8" y="188.7" width="1.8" height="7.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="929.0" y="191.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="932.2" y="185.5" width="1.8" height="10.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="935.4" y="183.2" width="1.8" height="12.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="938.6" y="187.6" width="1.8" height="8.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="941.8" y="186.9" width="1.8" height="9.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="945.0" y="182.2" width="1.8" height="13.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="948.2" y="184.5" width="1.8" height="11.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
     </g>
-
-    <!-- Subtle Ruler Time Ticks Down Canvas -->
-    <g stroke="#ffffff" stroke-opacity="0.045" stroke-width="1">
-      <line x1="644" y1="114" x2="644" y2="454"/>
-      <line x1="772" y1="114" x2="772" y2="454"/>
-      <line x1="900" y1="114" x2="900" y2="454"/>
-      <line x1="1028" y1="114" x2="1028" y2="454"/>
-      <line x1="1128" y1="114" x2="1128" y2="454"/>
-    </g>
-
-    <!-- V / A Divider -->
-    <line x1="510" y1="315" x2="1164" y2="315" stroke="#ffffff" stroke-opacity="0.16" stroke-width="1"/>
-
-    <!-- Color-Coded Clips + High-Density Metal Waveforms -->
     <g>
-      <g clip-path="url(#clipRect0)">
-        <rect x="658" y="122" width="132" height="58" fill="#29b8d6" fill-opacity="0.35"/>
-        <rect x="658" y="122" width="132" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="658" y="122" width="132" height="2.6" fill="#3ddb85"/>
-        <path d="M662.0 158.1v3.0M664.5 156.8v5.5M667.0 157.7v3.7M669.5 157.5v4.2M672.0 155.5v7.8M674.5 156.0v6.9M677.0 154.9v9.0M679.5 155.7v7.4M682.0 156.5v6.1M684.5 156.9v5.2M687.0 154.2v10.2M689.5 153.3v12.0M692.0 152.6v13.3M694.5 152.4v13.8M697.0 157.2v4.7M699.5 153.2v12.2M702.0 154.2v10.4M704.5 154.4v10.0M707.0 155.2v8.4M709.5 156.1v6.7M712.0 157.3v4.4M714.5 154.3v10.1M717.0 155.8v7.3M719.5 156.5v5.9M722.0 155.2v8.4M724.5 155.4v8.0M727.0 151.9v14.6M729.5 155.9v7.1M732.0 151.6v15.2M734.5 157.6v3.8M737.0 158.1v3.0M739.5 158.1v3.0M742.0 157.9v3.3M744.5 157.7v3.8M747.0 158.1v3.0M749.5 157.0v5.1M752.0 157.7v3.8M754.5 158.1v3.0M757.0 158.1v3.0M759.5 157.6v3.8M762.0 158.0v3.1M764.5 158.1v3.0M767.0 158.1v3.0M769.5 158.1v3.0M772.0 158.1v3.0M774.5 158.1v3.0M777.0 158.1v3.0M779.5 158.1v3.0M782.0 158.1v3.0M784.5 158.1v3.0" fill="none" stroke="#9be8f8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="663.5" y="135.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">FX3B_C0011.MP4</text>
-      </g>
-      <rect x="658.5" y="122.5" width="131" height="57" rx="4.5" fill="none" stroke="#29b8d6" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect1)">
-        <rect x="840" y="122" width="126" height="58" fill="#33bd85" fill-opacity="0.35"/>
-        <rect x="840" y="122" width="126" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="840" y="122" width="126" height="2.6" fill="#3ddb85"/>
-        <path d="M844.0 158.1v3.0M846.5 157.0v5.0M849.0 158.1v3.0M851.5 157.4v4.3M854.0 158.1v3.0M856.5 158.1v3.0M859.0 156.4v6.1M861.5 157.9v3.4M864.0 158.1v3.0M866.5 157.1v4.9M869.0 155.6v7.6M871.5 158.0v3.2M874.0 156.8v5.5M876.5 154.5v9.7M879.0 156.7v5.5M881.5 157.9v3.3M884.0 154.6v9.6M886.5 157.6v3.8M889.0 158.1v3.0M891.5 155.4v8.0M894.0 147.2v23.5M896.5 151.5v15.4M899.0 154.9v9.0M901.5 150.4v17.5M904.0 156.3v6.3M906.5 156.9v5.3M909.0 157.4v4.3M911.5 152.5v13.4M914.0 152.3v13.9M916.5 154.3v10.2M919.0 155.7v7.5M921.5 156.2v6.5M924.0 150.5v17.3M926.5 152.7v13.1M929.0 147.6v22.8M931.5 154.1v10.6M934.0 146.9v24.1M936.5 147.5v22.8M939.0 144.6v28.4M941.5 146.7v24.4M944.0 148.5v21.1M946.5 152.7v13.1M949.0 154.6v9.6M951.5 150.0v18.2M954.0 155.0v8.8M956.5 155.8v7.2M959.0 152.9v12.7M961.5 153.2v12.2" fill="none" stroke="#a3f3d0" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="845.5" y="135.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">FX3B_C0012.MP4</text>
-      </g>
-      <rect x="840.5" y="122.5" width="125" height="57" rx="4.5" fill="none" stroke="#33bd85" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect2)">
-        <rect x="1110" y="122" width="46" height="58" fill="#ad473d" fill-opacity="0.26"/>
-        <rect x="1110" y="122" width="46" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="1110" y="122" width="46" height="2.6" fill="#f5524d"/>
-        <path d="M1114.0 154.6v9.6M1116.5 157.9v3.4M1119.0 154.9v9.0M1121.5 156.6v5.9M1124.0 157.1v4.9M1126.5 154.2v10.4M1129.0 157.7v3.8M1131.5 156.9v5.2M1134.0 156.5v5.9M1136.5 156.1v6.8M1139.0 157.9v3.4M1141.5 156.7v5.6M1144.0 157.7v3.7M1146.5 153.0v12.6M1149.0 150.9v16.5M1151.5 152.0v14.4" fill="none" stroke="#e8a29b" stroke-width="1.05" stroke-opacity="0.42" stroke-linecap="round"/>
-        <text x="1115.5" y="135.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="500" fill="#f8fafc" fill-opacity="0.95">B-Roll</text>
-      </g>
-      <rect x="1110.5" y="122.5" width="45" height="57" rx="4.5" fill="none" stroke="#ad473d" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect3)">
-        <rect x="644" y="186" width="158" height="58" fill="#29b8d6" fill-opacity="0.35"/>
-        <rect x="644" y="186" width="158" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="644" y="186" width="158" height="2.6" fill="#3ddb85"/>
-        <path d="M648.0 220.1v6.7M650.5 220.3v6.4M653.0 219.3v8.3M655.5 220.6v5.7M658.0 218.1v10.5M660.5 218.1v10.5M663.0 220.4v6.2M665.5 221.8v3.5M668.0 222.1v3.0M670.5 220.8v5.4M673.0 221.4v4.4M675.5 221.7v3.7M678.0 220.5v6.0M680.5 220.1v6.8M683.0 216.2v14.0M685.5 218.3v10.1M688.0 216.3v13.9M690.5 217.8v11.0M693.0 220.2v6.6M695.5 214.9v16.4M698.0 218.4v10.0M700.5 218.8v9.2M703.0 220.4v6.2M705.5 220.8v5.5M708.0 220.0v6.9M710.5 217.3v12.1M713.0 217.0v12.5M715.5 221.8v3.5M718.0 218.5v9.8M720.5 216.6v13.3M723.0 218.6v9.6M725.5 214.2v17.7M728.0 215.1v16.2M730.5 221.2v4.6M733.0 220.8v5.4M735.5 218.5v9.7M738.0 222.1v3.0M740.5 221.6v4.0M743.0 220.3v6.4M745.5 222.1v3.0M748.0 220.1v6.7M750.5 221.0v5.0M753.0 219.5v7.8M755.5 221.2v4.6M758.0 220.8v5.5M760.5 221.9v3.4M763.0 220.5v5.9M765.5 218.6v9.5M768.0 221.7v3.6M770.5 218.6v9.5M773.0 218.6v9.6M775.5 219.3v8.2M778.0 220.2v6.5M780.5 220.6v5.7M783.0 213.0v20.2M785.5 215.7v15.0M788.0 216.8v12.9M790.5 221.7v3.7M793.0 221.1v4.9M795.5 222.1v3.0M798.0 221.9v3.4" fill="none" stroke="#9be8f8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="649.5" y="199.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">FX3A_C0014.MP4</text>
-      </g>
-      <rect x="644.5" y="186.5" width="157" height="57" rx="4.5" fill="none" stroke="#29b8d6" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect4)">
-        <rect x="822" y="186" width="150" height="58" fill="#33bd85" fill-opacity="0.35"/>
-        <rect x="822" y="186" width="150" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="822" y="186" width="150" height="2.6" fill="#3ddb85"/>
-        <path d="M826.0 222.1v3.0M828.5 220.6v5.9M831.0 221.3v4.4M833.5 222.1v3.0M836.0 221.4v4.2M838.5 221.6v4.0M841.0 221.8v3.5M843.5 217.2v12.1M846.0 219.2v8.4M848.5 220.9v5.3M851.0 216.5v13.6M853.5 218.3v10.0M856.0 220.6v5.7M858.5 218.6v9.6M861.0 217.9v10.8M863.5 220.0v7.0M866.0 220.9v5.3M868.5 220.4v6.2M871.0 220.9v5.3M873.5 220.4v6.1M876.0 220.5v6.0M878.5 222.1v3.0M881.0 222.1v3.0M883.5 222.1v3.0M886.0 219.4v8.1M888.5 219.5v7.8M891.0 219.7v7.4M893.5 218.1v10.6M896.0 219.6v7.7M898.5 213.3v19.6M901.0 219.7v7.5M903.5 218.6v9.5M906.0 215.0v16.3M908.5 222.1v3.0M911.0 222.1v3.0M913.5 221.5v4.1M916.0 222.1v3.0M918.5 219.1v8.7M921.0 218.2v10.3M923.5 221.5v4.1M926.0 220.3v6.4M928.5 221.1v4.9M931.0 219.3v8.2M933.5 220.8v5.5M936.0 222.1v3.0M938.5 220.0v6.9M941.0 222.1v3.0M943.5 220.8v5.5M946.0 218.5v9.8M948.5 221.4v4.3M951.0 221.8v3.5M953.5 220.9v5.2M956.0 221.2v4.6M958.5 218.1v10.5M961.0 219.1v8.6M963.5 218.1v10.5M966.0 218.9v8.9" fill="none" stroke="#a3f3d0" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="827.5" y="199.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">FX3A_C0015.MP4</text>
-      </g>
-      <rect x="822.5" y="186.5" width="149" height="57" rx="4.5" fill="none" stroke="#33bd85" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect5)">
-        <rect x="1002" y="186" width="98" height="58" fill="#db9e38" fill-opacity="0.35"/>
-        <rect x="1002" y="186" width="98" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="1002" y="186" width="98" height="2.6" fill="#3ddb85"/>
-        <path d="M1006.0 221.8v3.5M1008.5 222.1v3.0M1011.0 222.1v3.0M1013.5 220.9v5.3M1016.0 221.4v4.2M1018.5 220.7v5.6M1021.0 220.4v6.1M1023.5 220.1v6.7M1026.0 219.9v7.2M1028.5 219.1v8.5M1031.0 219.9v7.1M1033.5 220.5v6.0M1036.0 220.5v6.0M1038.5 221.3v4.5M1041.0 217.7v11.2M1043.5 219.7v7.4M1046.0 218.1v10.6M1048.5 219.4v8.0M1051.0 219.7v7.6M1053.5 218.4v10.0M1056.0 219.2v8.4M1058.5 219.0v8.9M1061.0 220.1v6.6M1063.5 220.0v6.9M1066.0 220.0v7.0M1068.5 221.1v4.8M1071.0 222.1v3.0M1073.5 220.4v6.2M1076.0 221.0v5.1M1078.5 220.6v5.8M1081.0 221.5v4.2M1083.5 219.4v8.1M1086.0 220.1v6.8M1088.5 215.3v15.8M1091.0 221.1v4.9M1093.5 220.5v5.9M1096.0 219.8v7.2" fill="none" stroke="#fbe3a8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="1007.5" y="199.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">FX3A_C0016.MP4</text>
-      </g>
-      <rect x="1002.5" y="186.5" width="97" height="57" rx="4.5" fill="none" stroke="#db9e38" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect6)">
-        <rect x="666" y="250" width="102" height="58" fill="#29b8d6" fill-opacity="0.35"/>
-        <rect x="666" y="250" width="102" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="666" y="250" width="102" height="2.6" fill="#3ddb85"/>
-        <path d="M670.0 282.6v9.6M672.5 283.3v8.3M675.0 286.1v3.0M677.5 286.1v3.0M680.0 285.0v5.0M682.5 285.4v4.4M685.0 286.0v3.1M687.5 286.1v3.0M690.0 286.1v3.0M692.5 285.9v3.3M695.0 286.1v3.0M697.5 286.1v3.0M700.0 286.1v3.0M702.5 285.5v4.1M705.0 286.0v3.2M707.5 286.1v3.0M710.0 286.1v3.0M712.5 286.1v3.0M715.0 285.9v3.3M717.5 286.1v3.0M720.0 283.9v7.1M722.5 285.4v4.3M725.0 284.1v6.7M727.5 286.1v3.0M730.0 284.6v5.8M732.5 285.8v3.6M735.0 285.5v4.0M737.5 286.0v3.1M740.0 286.1v3.0M742.5 285.9v3.3M745.0 285.4v4.3M747.5 285.7v3.7M750.0 285.7v3.7M752.5 285.4v4.4M755.0 285.2v4.7M757.5 285.1v4.8M760.0 285.3v4.6M762.5 286.0v3.2" fill="none" stroke="#9be8f8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="671.5" y="263.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">A7S_C0108.MP4</text>
-      </g>
-      <rect x="666.5" y="250.5" width="101" height="57" rx="4.5" fill="none" stroke="#29b8d6" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect7)">
-        <rect x="814" y="250" width="85" height="58" fill="#33bd85" fill-opacity="0.35"/>
-        <rect x="814" y="250" width="85" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="814" y="250" width="85" height="2.6" fill="#3ddb85"/>
-        <path d="M818.0 284.1v6.7M820.5 285.7v3.6M823.0 282.1v10.6M825.5 283.1v8.5M828.0 284.8v5.5M830.5 284.8v5.5M833.0 279.1v16.1M835.5 281.8v11.0M838.0 282.0v10.7M840.5 280.9v12.7M843.0 283.4v8.1M845.5 281.1v12.5M848.0 283.2v8.4M850.5 285.9v3.4M853.0 283.1v8.5M855.5 285.3v4.5M858.0 283.7v7.4M860.5 283.1v8.7M863.0 285.4v4.3M865.5 284.0v6.9M868.0 285.2v4.8M870.5 284.6v5.8M873.0 285.0v5.0M875.5 285.0v5.0M878.0 283.1v8.5M880.5 279.2v15.9M883.0 278.8v16.6M885.5 279.4v15.6M888.0 282.6v9.6M890.5 280.7v13.1M893.0 279.0v16.3" fill="none" stroke="#a3f3d0" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="819.5" y="263.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="500" fill="#f8fafc" fill-opacity="0.95">A7S_C0109.MP4</text>
-      </g>
-      <rect x="814.5" y="250.5" width="84" height="57" rx="4.5" fill="none" stroke="#33bd85" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect8)">
-        <rect x="903" y="250" width="85" height="58" fill="#33bd85" fill-opacity="0.35"/>
-        <rect x="903" y="250" width="85" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="903" y="250" width="85" height="2.6" fill="#3ddb85"/>
-        <path d="M907.0 286.1v3.0M909.5 285.5v4.2M912.0 284.6v5.9M914.5 285.0v5.0M917.0 283.2v8.5M919.5 284.7v5.7M922.0 282.7v9.3M924.5 284.3v6.4M927.0 278.3v17.7M929.5 278.9v16.6M932.0 278.3v17.5M934.5 280.3v14.0M937.0 279.0v16.2M939.5 282.4v10.0M942.0 281.1v12.3M944.5 281.7v11.2M947.0 281.5v11.5M949.5 285.4v4.2M952.0 283.7v7.5M954.5 286.1v3.0M957.0 284.6v5.7M959.5 285.4v4.2M962.0 286.1v3.0M964.5 286.1v3.0M967.0 285.0v5.0M969.5 284.5v6.1M972.0 285.6v3.9M974.5 283.3v8.3M977.0 284.8v5.4M979.5 282.4v10.0M982.0 282.7v9.4" fill="none" stroke="#a3f3d0" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="908.5" y="263.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="500" fill="#f8fafc" fill-opacity="0.95">A7S_C0110.MP4</text>
-      </g>
-      <rect x="903.5" y="250.5" width="84" height="57" rx="4.5" fill="none" stroke="#33bd85" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect9)">
-        <rect x="1008" y="250" width="92" height="58" fill="#db9e38" fill-opacity="0.35"/>
-        <rect x="1008" y="250" width="92" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="1008" y="250" width="92" height="2.6" fill="#3ddb85"/>
-        <path d="M1012.0 282.3v10.1M1014.5 284.3v6.3M1017.0 282.4v9.9M1019.5 284.8v5.5M1022.0 286.1v3.0M1024.5 285.5v4.0M1027.0 284.8v5.5M1029.5 285.4v4.3M1032.0 285.0v5.0M1034.5 286.1v3.0M1037.0 286.1v3.0M1039.5 285.4v4.3M1042.0 286.1v3.0M1044.5 286.1v3.0M1047.0 286.1v3.0M1049.5 284.6v5.9M1052.0 285.5v4.1M1054.5 280.5v13.5M1057.0 281.3v12.0M1059.5 282.1v10.4M1062.0 281.6v11.4M1064.5 281.6v11.5M1067.0 279.2v15.9M1069.5 281.7v11.2M1072.0 283.4v8.0M1074.5 283.3v8.3M1077.0 285.1v4.8M1079.5 283.0v8.8M1082.0 282.7v9.3M1084.5 282.3v10.1M1087.0 286.0v3.2M1089.5 283.5v7.9M1092.0 285.8v3.6M1094.5 284.6v5.8" fill="none" stroke="#fbe3a8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="1013.5" y="263.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">A7S_C0111.MP4</text>
-      </g>
-      <rect x="1008.5" y="250.5" width="91" height="57" rx="4.5" fill="none" stroke="#db9e38" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect10)">
-        <rect x="644" y="322" width="158" height="58" fill="#29b8d6" fill-opacity="0.35"/>
-        <rect x="644" y="322" width="158" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="644" y="322" width="158" height="2.6" fill="#3ddb85"/>
-        <path d="M648.0 357.0v5.1M650.5 356.2v6.5M653.0 356.4v6.1M655.5 355.1v8.7M658.0 356.1v6.8M660.5 354.5v9.8M663.0 353.9v10.9M665.5 357.1v4.9M668.0 354.2v10.2M670.5 357.4v4.3M673.0 357.8v3.6M675.5 355.0v8.9M678.0 355.4v8.0M680.5 357.3v4.5M683.0 357.3v4.6M685.5 355.9v7.2M688.0 357.9v3.3M690.5 355.7v7.4M693.0 357.2v4.6M695.5 353.2v12.2M698.0 357.0v5.1M700.5 354.3v10.2M703.0 354.8v9.2M705.5 352.8v13.0M708.0 357.1v4.8M710.5 352.5v13.5M713.0 355.2v8.4M715.5 351.7v15.1M718.0 356.4v6.2M720.5 356.7v5.6M723.0 349.0v20.1M725.5 356.3v6.3M728.0 352.3v13.9M730.5 350.6v17.0M733.0 348.0v21.9M735.5 354.6v9.5M738.0 355.0v8.7M740.5 353.3v11.9M743.0 352.8v13.0M745.5 357.9v3.4M748.0 358.1v3.0M750.5 358.1v3.0M753.0 358.1v3.0M755.5 358.1v3.0M758.0 358.1v3.0M760.5 358.1v3.0M763.0 358.1v3.0M765.5 358.1v3.0M768.0 357.9v3.4M770.5 358.1v3.0M773.0 358.0v3.2M775.5 358.1v3.0M778.0 357.9v3.3M780.5 358.1v3.0M783.0 357.2v4.7M785.5 357.7v3.8M788.0 358.0v3.2M790.5 358.1v3.0M793.0 356.7v5.6M795.5 356.9v5.3M798.0 357.1v4.8" fill="none" stroke="#9be8f8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="649.5" y="335.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">ZoomF8n_001.WAV</text>
-      </g>
-      <rect x="644.5" y="322.5" width="157" height="57" rx="4.5" fill="none" stroke="#29b8d6" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect11)">
-        <rect x="814" y="322" width="174" height="58" fill="#33bd85" fill-opacity="0.44"/>
-        <rect x="814" y="322" width="174" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="814" y="322" width="174" height="2.6" fill="#fa9929"/>
-        <path d="M818.0 357.8v3.6M820.5 358.1v3.0M823.0 357.8v3.5M825.5 356.5v6.0M828.0 357.4v4.2M830.5 355.4v8.1M833.0 355.2v8.4M835.5 352.6v13.4M838.0 355.9v7.0M840.5 350.6v17.0M843.0 355.2v8.5M845.5 351.7v15.0M848.0 353.8v11.0M850.5 354.6v9.5M853.0 354.8v9.2M855.5 349.1v19.8M858.0 355.0v8.8M860.5 355.4v8.1M863.0 356.6v5.8M865.5 353.9v10.9M868.0 352.0v14.5M870.5 357.3v4.5M873.0 355.5v7.9M875.5 354.5v9.8M878.0 356.9v5.2M880.5 356.3v6.3M883.0 357.8v3.6M885.5 357.8v3.5M888.0 354.6v9.6M890.5 357.1v4.9M893.0 353.7v11.2M895.5 353.3v12.0M898.0 355.2v8.4M900.5 353.1v12.5M903.0 352.3v13.8M905.5 349.7v18.7M908.0 349.0v20.1M910.5 349.8v18.5M913.0 354.8v9.3M915.5 355.6v7.7M918.0 356.2v6.5M920.5 355.7v7.5M923.0 357.0v5.0M925.5 356.0v6.8M928.0 357.5v4.1M930.5 358.0v3.2M933.0 357.4v4.3M935.5 356.1v6.8M938.0 355.9v7.0M940.5 358.1v3.0M943.0 355.5v7.9M945.5 355.9v7.2M948.0 357.1v4.8M950.5 355.6v7.6M953.0 351.1v16.1M955.5 354.2v10.2M958.0 352.3v13.8M960.5 351.3v15.8M963.0 353.9v10.8M965.5 348.0v21.9M968.0 354.2v10.2M970.5 348.6v20.8M973.0 353.3v12.1M975.5 356.1v6.7M978.0 353.5v11.6M980.5 355.1v8.6M983.0 354.4v9.9" fill="none" stroke="#a3f3d0" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="819.5" y="335.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">ZoomF8n_002.WAV</text>
-        <path d="M929.2 328.0 L925.8 332.8 H928.4 L927.4 336.6 L931.4 331.6 H928.8 Z" fill="#fbbf24"/>
-        <text x="934.5" y="335.3" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="8.8" font-weight="600" fill="#fbbf24">-34.8 ppm</text>
-      </g>
-      <rect x="814.5" y="322.5" width="173" height="57" rx="4.5" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-opacity="0.95"/>
-      <g clip-path="url(#clipRect12)">
-        <rect x="654" y="386" width="140" height="58" fill="#29b8d6" fill-opacity="0.35"/>
-        <rect x="654" y="386" width="140" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="654" y="386" width="140" height="2.6" fill="#3ddb85"/>
-        <path d="M658.0 421.5v4.0M660.5 420.0v7.0M663.0 421.4v4.2M665.5 420.6v5.8M668.0 421.4v4.2M670.5 421.3v4.5M673.0 421.9v3.4M675.5 416.5v13.4M678.0 420.0v7.0M680.5 420.3v6.4M683.0 419.0v8.9M685.5 419.7v7.5M688.0 418.0v10.6M690.5 416.3v14.0M693.0 418.7v9.4M695.5 417.0v12.6M698.0 416.3v14.0M700.5 415.6v15.2M703.0 419.3v8.3M705.5 420.5v6.0M708.0 416.2v14.1M710.5 420.2v6.5M713.0 418.9v8.9M715.5 421.4v4.3M718.0 418.8v9.2M720.5 418.2v10.3M723.0 420.9v5.3M725.5 421.3v4.5M728.0 421.6v4.0M730.5 422.1v3.0M733.0 422.1v3.0M735.5 420.5v5.9M738.0 420.4v6.2M740.5 421.0v5.0M743.0 421.8v3.6M745.5 418.3v10.1M748.0 418.5v9.7M750.5 421.4v4.3M753.0 421.9v3.3M755.5 422.1v3.0M758.0 417.3v12.0M760.5 414.1v18.0M763.0 413.1v19.9M765.5 417.8v11.0M768.0 411.3v23.3M770.5 422.1v3.0M773.0 422.1v3.0M775.5 421.3v4.5M778.0 422.1v3.0M780.5 422.1v3.0M783.0 421.1v4.8M785.5 420.4v6.1M788.0 421.9v3.4" fill="none" stroke="#9be8f8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="659.5" y="399.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">MixPre6_T04.WAV</text>
-      </g>
-      <rect x="654.5" y="386.5" width="139" height="57" rx="4.5" fill="none" stroke="#29b8d6" stroke-width="0.95" stroke-opacity="0.85"/>
-      <g clip-path="url(#clipRect13)">
-        <rect x="1002" y="386" width="100" height="58" fill="#db9e38" fill-opacity="0.35"/>
-        <rect x="1002" y="386" width="100" height="18" fill="#090b0f" fill-opacity="0.52"/>
-        <rect x="1002" y="386" width="100" height="2.6" fill="#3ddb85"/>
-        <path d="M1006.0 411.2v23.5M1008.5 417.5v11.7M1011.0 411.2v23.5M1013.5 410.5v24.8M1016.0 410.9v24.0M1018.5 416.8v12.9M1021.0 417.9v10.9M1023.5 417.5v11.5M1026.0 415.4v15.6M1028.5 419.3v8.3M1031.0 415.6v15.2M1033.5 419.8v7.2M1036.0 421.2v4.7M1038.5 421.5v4.0M1041.0 420.8v5.4M1043.5 422.0v3.2M1046.0 421.0v4.9M1048.5 419.5v7.9M1051.0 421.3v4.4M1053.5 419.5v7.9M1056.0 417.8v11.1M1058.5 416.6v13.3M1061.0 416.8v12.9M1063.5 421.1v4.9M1066.0 417.5v11.6M1068.5 418.3v10.2M1071.0 415.4v15.6M1073.5 415.2v15.9M1076.0 417.3v12.0M1078.5 419.8v7.3M1081.0 418.9v9.0M1083.5 419.0v8.9M1086.0 417.3v12.1M1088.5 416.7v13.1M1091.0 420.0v6.9M1093.5 422.1v3.0M1096.0 421.9v3.4" fill="none" stroke="#fbe3a8" stroke-width="1.05" stroke-opacity="0.74" stroke-linecap="round"/>
-        <text x="1007.5" y="399.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="500" fill="#f8fafc" fill-opacity="0.95">MixPre6_T05.WAV</text>
-      </g>
-      <rect x="1002.5" y="386.5" width="99" height="57" rx="4.5" fill="none" stroke="#db9e38" stroke-width="0.95" stroke-opacity="0.85"/>
+      <rect x="982" y="158" width="128" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="982" y="158" width="128" height="3" rx="1" fill="#9E7AF5"/>
+      <text x="989" y="172.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">C0043.MP4</text>
+      <rect x="987.0" y="185.2" width="1.8" height="10.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="990.2" y="189.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="993.4" y="184.6" width="1.8" height="11.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="996.6" y="180.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="999.8" y="183.2" width="1.8" height="12.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1003.0" y="187.7" width="1.8" height="8.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1006.2" y="180.2" width="1.8" height="15.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1009.4" y="180.5" width="1.8" height="15.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1012.6" y="188.0" width="1.8" height="8.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1015.8" y="185.5" width="1.8" height="10.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1019.0" y="183.1" width="1.8" height="12.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1022.2" y="187.2" width="1.8" height="8.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1025.4" y="191.7" width="1.8" height="4.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1028.6" y="188.8" width="1.8" height="7.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1031.8" y="190.1" width="1.8" height="5.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1035.0" y="193.4" width="1.8" height="2.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1038.2" y="192.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1041.4" y="189.6" width="1.8" height="6.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1044.6" y="190.3" width="1.8" height="5.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1047.8" y="192.9" width="1.8" height="3.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1051.0" y="189.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1054.2" y="189.0" width="1.8" height="7.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1057.4" y="192.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1060.6" y="191.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1063.8" y="190.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1067.0" y="192.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1070.2" y="193.9" width="1.8" height="2.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1073.4" y="190.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1076.6" y="189.4" width="1.8" height="6.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1079.8" y="191.7" width="1.8" height="4.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1083.0" y="191.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1086.2" y="189.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1089.4" y="190.7" width="1.8" height="5.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1092.6" y="194.0" width="1.8" height="2.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1095.8" y="191.8" width="1.8" height="4.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1099.0" y="189.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1102.2" y="190.9" width="1.8" height="5.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="590" y="208" width="174" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="590" y="208" width="174" height="3" rx="1" fill="#2EC7E0"/>
+      <text x="597" y="222.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">A014.MOV</text>
+      <rect x="595.0" y="238.3" width="1.8" height="7.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="598.2" y="234.0" width="1.8" height="12.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="601.4" y="235.8" width="1.8" height="10.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="604.6" y="241.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="607.8" y="237.2" width="1.8" height="8.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="611.0" y="236.7" width="1.8" height="9.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="614.2" y="240.5" width="1.8" height="5.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="617.4" y="241.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="620.6" y="239.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="623.8" y="241.1" width="1.8" height="4.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="627.0" y="244.0" width="1.8" height="2.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="630.2" y="242.2" width="1.8" height="3.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="633.4" y="241.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="636.6" y="242.8" width="1.8" height="3.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="639.8" y="243.1" width="1.8" height="2.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="643.0" y="240.3" width="1.8" height="5.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="646.2" y="239.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="649.4" y="242.6" width="1.8" height="3.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="652.6" y="238.7" width="1.8" height="7.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="655.8" y="235.8" width="1.8" height="10.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="659.0" y="237.9" width="1.8" height="8.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="662.2" y="239.4" width="1.8" height="6.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="665.4" y="233.7" width="1.8" height="12.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="668.6" y="233.8" width="1.8" height="12.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="671.8" y="239.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="675.0" y="235.9" width="1.8" height="10.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="678.2" y="233.7" width="1.8" height="12.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="681.4" y="237.7" width="1.8" height="8.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="684.6" y="241.1" width="1.8" height="4.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="687.8" y="238.5" width="1.8" height="7.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="691.0" y="240.3" width="1.8" height="5.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="694.2" y="243.5" width="1.8" height="2.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="697.4" y="240.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="700.6" y="236.5" width="1.8" height="9.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="703.8" y="237.1" width="1.8" height="8.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="707.0" y="239.7" width="1.8" height="6.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="710.2" y="232.1" width="1.8" height="13.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="713.4" y="230.5" width="1.8" height="15.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="716.6" y="236.9" width="1.8" height="9.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="719.8" y="233.3" width="1.8" height="12.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="723.0" y="230.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="726.2" y="232.3" width="1.8" height="13.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="729.4" y="238.8" width="1.8" height="7.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="732.6" y="232.2" width="1.8" height="13.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="735.8" y="232.8" width="1.8" height="13.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="739.0" y="239.2" width="1.8" height="6.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="742.2" y="238.9" width="1.8" height="7.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="745.4" y="237.7" width="1.8" height="8.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="748.6" y="240.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="751.8" y="244.0" width="1.8" height="2.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="755.0" y="241.0" width="1.8" height="5.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="758.2" y="239.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="792" y="208" width="150" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="792" y="208" width="150" height="3" rx="1" fill="#38CC85"/>
+      <text x="799" y="222.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">A015.MOV</text>
+      <rect x="797.0" y="233.0" width="1.8" height="13.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="800.2" y="238.1" width="1.8" height="7.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="803.4" y="241.2" width="1.8" height="4.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="806.6" y="239.6" width="1.8" height="6.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="809.8" y="241.8" width="1.8" height="4.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="813.0" y="242.9" width="1.8" height="3.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="816.2" y="239.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="819.4" y="235.9" width="1.8" height="10.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="822.6" y="237.4" width="1.8" height="8.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="825.8" y="239.7" width="1.8" height="6.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="829.0" y="233.7" width="1.8" height="12.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="832.2" y="233.5" width="1.8" height="12.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="835.4" y="239.4" width="1.8" height="6.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="838.6" y="236.5" width="1.8" height="9.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="841.8" y="234.0" width="1.8" height="12.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="845.0" y="237.5" width="1.8" height="8.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="848.2" y="241.3" width="1.8" height="4.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="851.4" y="237.9" width="1.8" height="8.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="854.6" y="238.7" width="1.8" height="7.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="857.8" y="242.5" width="1.8" height="3.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="861.0" y="241.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="864.2" y="241.0" width="1.8" height="5.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="867.4" y="242.3" width="1.8" height="3.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="870.6" y="244.0" width="1.8" height="2.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="873.8" y="241.8" width="1.8" height="4.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="877.0" y="241.1" width="1.8" height="4.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="880.2" y="242.8" width="1.8" height="3.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="883.4" y="241.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="886.6" y="238.5" width="1.8" height="7.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="889.8" y="238.9" width="1.8" height="7.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="893.0" y="242.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="896.2" y="236.6" width="1.8" height="9.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="899.4" y="234.9" width="1.8" height="11.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="902.6" y="238.8" width="1.8" height="7.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="905.8" y="237.9" width="1.8" height="8.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="909.0" y="234.0" width="1.8" height="12.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="912.2" y="236.1" width="1.8" height="9.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="915.4" y="242.0" width="1.8" height="4.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="918.6" y="237.6" width="1.8" height="8.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="921.8" y="237.9" width="1.8" height="8.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="925.0" y="241.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="928.2" y="243.1" width="1.8" height="2.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="931.4" y="239.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="934.6" y="238.4" width="1.8" height="7.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="996" y="208" width="124" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="996" y="208" width="124" height="3" rx="1" fill="#9E7AF5"/>
+      <text x="1003" y="222.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">A016.MOV</text>
+      <rect x="1001.0" y="243.7" width="1.8" height="2.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1004.2" y="242.0" width="1.8" height="4.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1007.4" y="240.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1010.6" y="242.1" width="1.8" height="3.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1013.8" y="241.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1017.0" y="239.0" width="1.8" height="7.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1020.2" y="240.1" width="1.8" height="5.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1023.4" y="243.7" width="1.8" height="2.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1026.6" y="240.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1029.8" y="240.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1033.0" y="243.1" width="1.8" height="2.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1036.2" y="242.7" width="1.8" height="3.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1039.4" y="239.9" width="1.8" height="6.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1042.6" y="240.0" width="1.8" height="6.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1045.8" y="243.2" width="1.8" height="2.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1049.0" y="239.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1052.2" y="238.7" width="1.8" height="7.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1055.4" y="241.3" width="1.8" height="4.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1058.6" y="242.4" width="1.8" height="3.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1061.8" y="241.0" width="1.8" height="5.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1065.0" y="241.4" width="1.8" height="4.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1068.2" y="243.3" width="1.8" height="2.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1071.4" y="239.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1074.6" y="236.1" width="1.8" height="9.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1077.8" y="237.8" width="1.8" height="8.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1081.0" y="238.6" width="1.8" height="7.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1084.2" y="231.9" width="1.8" height="14.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1087.4" y="231.6" width="1.8" height="14.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1090.6" y="238.5" width="1.8" height="7.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1093.8" y="232.6" width="1.8" height="13.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1097.0" y="230.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1100.2" y="233.8" width="1.8" height="12.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1103.4" y="237.7" width="1.8" height="8.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1106.6" y="232.2" width="1.8" height="13.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1109.8" y="233.9" width="1.8" height="12.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1113.0" y="240.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="618" y="258" width="128" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="618" y="258" width="128" height="3" rx="1" fill="#2EC7E0"/>
+      <text x="625" y="272.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">FX30_08.MP4</text>
+      <rect x="623.0" y="281.4" width="1.8" height="14.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="626.2" y="280.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="629.4" y="285.1" width="1.8" height="10.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="632.6" y="284.5" width="1.8" height="11.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="635.8" y="280.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="639.0" y="282.1" width="1.8" height="13.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="642.2" y="290.7" width="1.8" height="5.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="645.4" y="284.4" width="1.8" height="11.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="648.6" y="284.4" width="1.8" height="11.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="651.8" y="289.7" width="1.8" height="6.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="655.0" y="291.1" width="1.8" height="4.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="658.2" y="290.0" width="1.8" height="6.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="661.4" y="291.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="664.6" y="293.6" width="1.8" height="2.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="667.8" y="289.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="671.0" y="287.7" width="1.8" height="8.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="674.2" y="289.9" width="1.8" height="6.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="677.4" y="290.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="680.6" y="287.0" width="1.8" height="9.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="683.8" y="288.0" width="1.8" height="8.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="687.0" y="292.5" width="1.8" height="3.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="690.2" y="289.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="693.4" y="289.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="696.6" y="291.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="699.8" y="293.2" width="1.8" height="2.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="703.0" y="291.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="706.2" y="291.2" width="1.8" height="4.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="709.4" y="293.5" width="1.8" height="2.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="712.6" y="291.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="715.8" y="290.7" width="1.8" height="5.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="719.0" y="292.5" width="1.8" height="3.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="722.2" y="293.4" width="1.8" height="2.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="725.4" y="290.2" width="1.8" height="5.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="728.6" y="289.1" width="1.8" height="6.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="731.8" y="291.7" width="1.8" height="4.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="735.0" y="288.2" width="1.8" height="7.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="738.2" y="284.3" width="1.8" height="11.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="780" y="258" width="92" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="780" y="258" width="92" height="3" rx="1" fill="#38CC85"/>
+      <text x="787" y="272.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">FX30_09.MP4</text>
+      <rect x="785.0" y="289.6" width="1.8" height="6.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="788.2" y="288.8" width="1.8" height="7.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="791.4" y="286.8" width="1.8" height="9.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="794.6" y="289.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="797.8" y="293.1" width="1.8" height="2.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="801.0" y="290.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="804.2" y="290.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="807.4" y="293.1" width="1.8" height="2.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="810.6" y="293.0" width="1.8" height="3.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="813.8" y="291.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="817.0" y="291.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="820.2" y="294.0" width="1.8" height="2.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="823.4" y="290.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="826.6" y="289.0" width="1.8" height="7.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="829.8" y="290.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="833.0" y="290.1" width="1.8" height="5.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="836.2" y="285.8" width="1.8" height="10.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="839.4" y="286.2" width="1.8" height="9.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="842.6" y="291.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="845.8" y="285.4" width="1.8" height="10.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="849.0" y="283.4" width="1.8" height="12.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="852.2" y="287.8" width="1.8" height="8.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="855.4" y="288.8" width="1.8" height="7.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="858.6" y="285.3" width="1.8" height="10.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="861.8" y="287.4" width="1.8" height="8.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="865.0" y="292.8" width="1.8" height="3.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="878" y="258" width="76" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="878" y="258" width="76" height="3" rx="1" fill="#38CC85"/>
+      <text x="885" y="272.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">FX30_10.MP4</text>
+      <rect x="883.0" y="288.3" width="1.8" height="7.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="886.2" y="291.9" width="1.8" height="4.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="889.4" y="289.8" width="1.8" height="6.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="892.6" y="291.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="895.8" y="292.6" width="1.8" height="3.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="899.0" y="289.7" width="1.8" height="6.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="902.2" y="285.2" width="1.8" height="10.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="905.4" y="286.0" width="1.8" height="10.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="908.6" y="289.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="911.8" y="281.5" width="1.8" height="14.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="915.0" y="280.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="918.2" y="286.3" width="1.8" height="9.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="921.4" y="283.5" width="1.8" height="12.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="924.6" y="280.0" width="1.8" height="16.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="927.8" y="282.3" width="1.8" height="13.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="931.0" y="289.4" width="1.8" height="6.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="934.2" y="283.1" width="1.8" height="12.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="937.4" y="283.6" width="1.8" height="12.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="940.6" y="289.5" width="1.8" height="6.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="943.8" y="289.9" width="1.8" height="6.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="947.0" y="288.8" width="1.8" height="7.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+    <g>
+      <rect x="982" y="258" width="114" height="42" rx="2" fill="#2A4B66" stroke="#1E364A" stroke-width="1"/>
+      <rect x="982" y="258" width="114" height="3" rx="1" fill="#9E7AF5"/>
+      <text x="989" y="272.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#E6F0F7">FX30_11.MP4</text>
+      <rect x="987.0" y="290.9" width="1.8" height="5.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="990.2" y="289.2" width="1.8" height="6.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="993.4" y="291.7" width="1.8" height="4.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="996.6" y="287.9" width="1.8" height="8.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="999.8" y="284.4" width="1.8" height="11.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1003.0" y="286.8" width="1.8" height="9.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1006.2" y="289.7" width="1.8" height="6.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1009.4" y="284.1" width="1.8" height="11.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1012.6" y="284.4" width="1.8" height="11.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1015.8" y="290.1" width="1.8" height="5.9" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1019.0" y="287.9" width="1.8" height="8.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1022.2" y="286.2" width="1.8" height="9.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1025.4" y="289.3" width="1.8" height="6.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1028.6" y="292.5" width="1.8" height="3.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1031.8" y="289.9" width="1.8" height="6.1" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1035.0" y="290.6" width="1.8" height="5.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1038.2" y="293.3" width="1.8" height="2.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1041.4" y="292.7" width="1.8" height="3.3" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1044.6" y="291.5" width="1.8" height="4.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1047.8" y="292.3" width="1.8" height="3.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1051.0" y="293.8" width="1.8" height="2.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1054.2" y="290.8" width="1.8" height="5.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1057.4" y="289.6" width="1.8" height="6.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1060.6" y="291.6" width="1.8" height="4.4" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1063.8" y="290.0" width="1.8" height="6.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1067.0" y="286.2" width="1.8" height="9.8" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1070.2" y="287.0" width="1.8" height="9.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1073.4" y="291.3" width="1.8" height="4.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1076.6" y="285.0" width="1.8" height="11.0" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1079.8" y="283.5" width="1.8" height="12.5" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1083.0" y="288.3" width="1.8" height="7.7" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1086.2" y="287.8" width="1.8" height="8.2" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+      <rect x="1089.4" y="284.4" width="1.8" height="11.6" rx="0.6" fill="#B9D7EC" fill-opacity="0.45"/>
+    </g>
+      
+    <g>
+      <rect x="590" y="318" width="174" height="46" rx="2" fill="#1E6340" stroke="#164A30" stroke-width="1"/>
+      <rect x="590" y="318" width="174" height="3" rx="1" fill="#2EC7E0"/>
+      <text x="597" y="332" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#DCF4E6">ZOOM_001.WAV</text>
+      <rect x="595.0" y="344.8" width="1.8" height="4.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="598.0" y="345.0" width="1.8" height="4.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="601.0" y="343.8" width="1.8" height="6.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="604.0" y="343.6" width="1.8" height="6.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="607.0" y="345.3" width="1.8" height="3.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="610.0" y="342.2" width="1.8" height="9.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="613.0" y="340.5" width="1.8" height="12.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="616.0" y="342.1" width="1.8" height="9.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="619.0" y="342.0" width="1.8" height="10.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="622.0" y="338.1" width="1.8" height="17.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="625.0" y="338.4" width="1.8" height="17.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="628.0" y="343.0" width="1.8" height="8.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="631.0" y="338.5" width="1.8" height="16.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="634.0" y="336.9" width="1.8" height="20.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="637.0" y="340.3" width="1.8" height="13.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="640.0" y="341.8" width="1.8" height="10.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="643.0" y="339.1" width="1.8" height="15.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="646.0" y="340.6" width="1.8" height="12.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="649.0" y="344.5" width="1.8" height="5.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="652.0" y="343.5" width="1.8" height="7.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="655.0" y="343.9" width="1.8" height="6.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="658.0" y="343.7" width="1.8" height="6.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="661.0" y="343.7" width="1.8" height="6.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="664.0" y="339.9" width="1.8" height="14.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="667.0" y="339.0" width="1.8" height="16.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="670.0" y="342.5" width="1.8" height="9.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="673.0" y="338.9" width="1.8" height="16.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="676.0" y="336.1" width="1.8" height="21.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="679.0" y="338.8" width="1.8" height="16.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="682.0" y="341.4" width="1.8" height="11.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="685.0" y="337.0" width="1.8" height="20.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="688.0" y="337.6" width="1.8" height="18.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="691.0" y="342.4" width="1.8" height="9.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="694.0" y="340.8" width="1.8" height="12.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="697.0" y="339.7" width="1.8" height="14.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="700.0" y="342.2" width="1.8" height="9.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="703.0" y="344.6" width="1.8" height="4.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="706.0" y="343.2" width="1.8" height="7.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="709.0" y="343.9" width="1.8" height="6.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="712.0" y="345.2" width="1.8" height="3.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="715.0" y="344.1" width="1.8" height="5.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="718.0" y="342.7" width="1.8" height="8.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="721.0" y="343.5" width="1.8" height="7.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="724.0" y="345.1" width="1.8" height="3.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="727.0" y="343.3" width="1.8" height="7.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="730.0" y="343.4" width="1.8" height="7.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="733.0" y="345.2" width="1.8" height="3.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="736.0" y="344.7" width="1.8" height="4.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="739.0" y="343.1" width="1.8" height="7.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="742.0" y="343.4" width="1.8" height="7.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="745.0" y="345.0" width="1.8" height="3.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="748.0" y="342.4" width="1.8" height="9.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="751.0" y="341.9" width="1.8" height="10.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="754.0" y="343.9" width="1.8" height="6.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="757.0" y="343.7" width="1.8" height="6.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+    </g>
+    <g>
+      <rect x="780" y="318" width="174" height="46" rx="2" fill="#1E6340" stroke="#164A30" stroke-width="1"/>
+      <rect x="780" y="318" width="174" height="3" rx="1" fill="#38CC85"/>
+      <text x="787" y="332" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#DCF4E6">ZOOM_002.WAV</text>
+      <rect x="900" y="323" width="48" height="12.5" rx="3" fill="#2A2013" stroke="#D98C26" stroke-width="0.9"/>
+      <text x="924" y="332" text-anchor="middle" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="7.8" font-weight="600" fill="#F0B14A">+35 ppm</text>
+      <rect x="785.0" y="342.3" width="1.8" height="9.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="788.0" y="344.6" width="1.8" height="4.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="791.0" y="341.3" width="1.8" height="11.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="794.0" y="340.6" width="1.8" height="12.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="797.0" y="343.1" width="1.8" height="7.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="800.0" y="343.0" width="1.8" height="7.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="803.0" y="341.5" width="1.8" height="10.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="806.0" y="342.9" width="1.8" height="8.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="809.0" y="345.6" width="1.8" height="2.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="812.0" y="344.1" width="1.8" height="5.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="815.0" y="342.5" width="1.8" height="9.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="818.0" y="343.3" width="1.8" height="7.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="821.0" y="342.6" width="1.8" height="8.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="824.0" y="338.8" width="1.8" height="16.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="827.0" y="338.7" width="1.8" height="16.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="830.0" y="343.0" width="1.8" height="7.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="833.0" y="337.6" width="1.8" height="18.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="836.0" y="336.0" width="1.8" height="22.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="839.0" y="339.0" width="1.8" height="16.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="842.0" y="340.0" width="1.8" height="13.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="845.0" y="336.0" width="1.8" height="22.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="848.0" y="337.3" width="1.8" height="19.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="851.0" y="342.9" width="1.8" height="8.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="854.0" y="339.8" width="1.8" height="14.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="857.0" y="339.5" width="1.8" height="15.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="860.0" y="342.7" width="1.8" height="8.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="863.0" y="344.4" width="1.8" height="5.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="866.0" y="343.9" width="1.8" height="6.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="869.0" y="343.3" width="1.8" height="7.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="872.0" y="344.6" width="1.8" height="4.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="875.0" y="342.0" width="1.8" height="10.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="878.0" y="339.8" width="1.8" height="14.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="881.0" y="341.3" width="1.8" height="11.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="884.0" y="342.7" width="1.8" height="8.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="887.0" y="339.2" width="1.8" height="15.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="890.0" y="339.4" width="1.8" height="15.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="893.0" y="343.2" width="1.8" height="7.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="896.0" y="341.4" width="1.8" height="11.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="899.0" y="340.3" width="1.8" height="13.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="902.0" y="342.4" width="1.8" height="9.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="905.0" y="344.4" width="1.8" height="5.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="908.0" y="342.7" width="1.8" height="8.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="911.0" y="343.2" width="1.8" height="7.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="914.0" y="345.2" width="1.8" height="3.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="917.0" y="344.7" width="1.8" height="4.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="920.0" y="344.0" width="1.8" height="6.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="923.0" y="344.6" width="1.8" height="4.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="926.0" y="345.5" width="1.8" height="3.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="929.0" y="343.7" width="1.8" height="6.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="932.0" y="343.0" width="1.8" height="8.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="935.0" y="344.3" width="1.8" height="5.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="938.0" y="343.0" width="1.8" height="7.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="941.0" y="340.6" width="1.8" height="12.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="944.0" y="341.3" width="1.8" height="11.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="947.0" y="343.7" width="1.8" height="6.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+    </g>
+    <g>
+      <rect x="602" y="372" width="156" height="46" rx="2" fill="#1E6340" stroke="#164A30" stroke-width="1"/>
+      <rect x="602" y="372" width="156" height="3" rx="1" fill="#2EC7E0"/>
+      <text x="609" y="386" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#DCF4E6">MIXPRE_01.WAV</text>
+      <rect x="607.0" y="396.8" width="1.8" height="8.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="610.0" y="398.1" width="1.8" height="5.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="613.0" y="396.8" width="1.8" height="8.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="616.0" y="394.1" width="1.8" height="13.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="619.0" y="394.6" width="1.8" height="12.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="622.0" y="397.5" width="1.8" height="7.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="625.0" y="392.8" width="1.8" height="16.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="628.0" y="391.6" width="1.8" height="18.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="631.0" y="395.1" width="1.8" height="11.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="634.0" y="394.4" width="1.8" height="13.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="637.0" y="391.5" width="1.8" height="19.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="640.0" y="393.4" width="1.8" height="15.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="643.0" y="397.9" width="1.8" height="6.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="646.0" y="394.8" width="1.8" height="12.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="649.0" y="395.2" width="1.8" height="11.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="652.0" y="398.2" width="1.8" height="5.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="655.0" y="399.1" width="1.8" height="3.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="658.0" y="396.6" width="1.8" height="8.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="661.0" y="395.9" width="1.8" height="10.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="664.0" y="398.3" width="1.8" height="5.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="667.0" y="393.7" width="1.8" height="14.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="670.0" y="391.5" width="1.8" height="19.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="673.0" y="394.1" width="1.8" height="13.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="676.0" y="394.4" width="1.8" height="13.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="679.0" y="390.0" width="1.8" height="22.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="682.0" y="391.0" width="1.8" height="19.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="685.0" y="396.6" width="1.8" height="8.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="688.0" y="392.4" width="1.8" height="17.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="691.0" y="391.4" width="1.8" height="19.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="694.0" y="395.0" width="1.8" height="12.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="697.0" y="396.6" width="1.8" height="8.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="700.0" y="394.6" width="1.8" height="12.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="703.0" y="396.1" width="1.8" height="9.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="706.0" y="399.1" width="1.8" height="3.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="709.0" y="398.2" width="1.8" height="5.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="712.0" y="397.6" width="1.8" height="6.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="715.0" y="398.1" width="1.8" height="5.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="718.0" y="398.6" width="1.8" height="4.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="721.0" y="396.5" width="1.8" height="9.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="724.0" y="396.6" width="1.8" height="8.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="727.0" y="398.8" width="1.8" height="4.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="730.0" y="397.7" width="1.8" height="6.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="733.0" y="397.1" width="1.8" height="7.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="736.0" y="398.5" width="1.8" height="5.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="739.0" y="399.4" width="1.8" height="3.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="742.0" y="397.5" width="1.8" height="7.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="745.0" y="397.0" width="1.8" height="8.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="748.0" y="398.7" width="1.8" height="4.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="751.0" y="397.4" width="1.8" height="7.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+    </g>
+    <g>
+      <rect x="982" y="372" width="138" height="46" rx="2" fill="#1E6340" stroke="#164A30" stroke-width="1"/>
+      <rect x="982" y="372" width="138" height="3" rx="1" fill="#9E7AF5"/>
+      <text x="989" y="386" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="9" font-weight="500" fill="#DCF4E6">MIXPRE_02.WAV</text>
+      <rect x="987.0" y="392.0" width="1.8" height="18.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="990.0" y="395.7" width="1.8" height="10.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="993.0" y="391.2" width="1.8" height="19.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="996.0" y="391.9" width="1.8" height="18.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="999.0" y="396.5" width="1.8" height="9.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1002.0" y="395.9" width="1.8" height="10.3" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1005.0" y="395.3" width="1.8" height="11.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1008.0" y="397.6" width="1.8" height="6.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1011.0" y="399.6" width="1.8" height="2.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1014.0" y="396.9" width="1.8" height="8.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1017.0" y="395.5" width="1.8" height="11.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1020.0" y="397.2" width="1.8" height="7.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1023.0" y="395.8" width="1.8" height="10.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1026.0" y="393.0" width="1.8" height="16.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1029.0" y="394.1" width="1.8" height="13.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1032.0" y="397.6" width="1.8" height="6.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1035.0" y="393.6" width="1.8" height="14.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1038.0" y="393.3" width="1.8" height="15.5" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1041.0" y="396.6" width="1.8" height="8.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1044.0" y="396.5" width="1.8" height="8.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1047.0" y="395.0" width="1.8" height="12.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1050.0" y="396.5" width="1.8" height="9.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1053.0" y="399.3" width="1.8" height="3.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1056.0" y="397.5" width="1.8" height="6.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1059.0" y="397.6" width="1.8" height="6.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1062.0" y="399.0" width="1.8" height="4.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1065.0" y="399.1" width="1.8" height="3.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1068.0" y="398.0" width="1.8" height="6.0" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1071.0" y="398.2" width="1.8" height="5.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1074.0" y="399.7" width="1.8" height="2.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1077.0" y="397.4" width="1.8" height="7.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1080.0" y="396.2" width="1.8" height="9.7" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1083.0" y="397.3" width="1.8" height="7.4" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1086.0" y="397.2" width="1.8" height="7.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1089.0" y="394.1" width="1.8" height="13.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1092.0" y="394.2" width="1.8" height="13.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1095.0" y="397.7" width="1.8" height="6.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1098.0" y="394.0" width="1.8" height="13.9" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1101.0" y="392.5" width="1.8" height="17.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1104.0" y="395.2" width="1.8" height="11.6" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1107.0" y="396.4" width="1.8" height="9.1" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1110.0" y="393.9" width="1.8" height="14.2" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+      <rect x="1113.0" y="395.1" width="1.8" height="11.8" rx="0.6" fill="#A5E2BE" fill-opacity="0.58"/>
+    </g>
     </g>
 
-    <!-- Bottom Status Bar + Clickable Sync Log & Issues -->
-    <rect x="510" y="454" width="654" height="32" fill="#1d1f26"/>
-    <line x1="510" y1="454" x2="1164" y2="454" stroke="#ffffff" stroke-opacity="0.09" stroke-width="1"/>
-    <text x="524" y="474" font-family="'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#9aa4b2">
-      5 tracks  ·  14 clips  ·  <tspan fill="#45d99c" font-weight="600">13 synced</tspan>  ·  3 groups  ·  1.8s
-    </text>
-    <rect x="1018" y="460" width="134" height="20" rx="5" fill="#ffffff" fill-opacity="0.07" stroke="#ffffff" stroke-opacity="0.12" stroke-width="1"/>
-    <text x="1085" y="473.5" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10" font-weight="500" fill="#d6dee9">Sync Log &amp; Issues (2)</text>
+    <!-- Bottom 34px Status Bar (y=424..458) -->
+    <rect x="462" y="424" width="690" height="34" fill="#1F1F1F"/>
+    <line x1="462" y1="424" x2="1152" y2="424" stroke="#323232" stroke-width="1"/>
+    <text x="478" y="444.5" font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="9.2" fill="#8A9098">5 tracks  •  14 clips  •  <tspan fill="#22A868" font-weight="600">14 synced</tspan>  •  3 group(s)  •  18.4 GB  •  15.2s</text>
+
+    <rect x="1072" y="431" width="66" height="20" rx="3" fill="#2A2A2A" stroke="#3C3C3C" stroke-width="1"/>
+    <text x="1105" y="444.2" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', sans-serif" font-size="8.8" font-weight="500" fill="#F0B14A">Sync Log (1)</text>
   </g>
 
-  <!-- Crisp Window Outer Frame -->
-  <rect x="510.5" y="34.5" width="653" height="451" rx="12.5" fill="none" stroke="#ffffff" stroke-opacity="0.13" stroke-width="1"/>
+  <!-- Crisp Window Outer Border -->
+  <rect x="462.5" y="42.5" width="689" height="415" rx="9.5" fill="none" stroke="#353535" stroke-width="1"/>
 </svg>
