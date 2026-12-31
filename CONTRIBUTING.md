@@ -10,7 +10,7 @@ Whether you are a video editor reporting real-world camera footage edge cases or
 
 1. **Report real-world footage issues** — Include camera models, codec/container (`MP4`, `MOV`, `MXF`, `BRAW`, poly-WAV), frame rate, and an exported Diagnostic Report (`ResolveSync → Export Diagnostic Report...`, which strips all file paths and private media).
 2. **Test releases on macOS** — Download the latest `.dmg` from [GitHub Releases](https://github.com/Vbizen/resolve-sync/releases) and share feedback on wedding/event/podcast multicam projects.
-3. **Submit Pull Requests** — Help tackle items on our open-source roadmap (e.g., `symphonia`/`rubato` pure-Rust audio decoding, `MPVKit`/`FFmpegKit` universal codec preview, `OpenTimelineIO` interchange, timeline UX polish).
+3. **Submit Pull Requests** — Help improve camera format/timecode edge cases, NLE roundtrip compatibility, localization, automated tests, and native macOS UX polish.
 
 ---
 
