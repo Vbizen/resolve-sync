@@ -15,7 +15,7 @@
 <p align="center">
   <a href="#-one-line-terminal-install-recommended"><strong>⚡ One-Line Terminal Install</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
-  <a href="#-direct-dmg-install"><strong>⬇️ Direct DMG Install</strong></a>
+  <a href="#-direct-dmg-install"><strong>📥 Direct DMG Install</strong></a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
   <a href="#-3-step-timeline-roundtrip">Workflow</a>
   &nbsp;&nbsp;•&nbsp;&nbsp;
@@ -54,7 +54,7 @@ This one command automatically downloads **ResolveSync**, installs it into your 
 
 ---
 
-## ⬇️ Direct DMG Install
+## 📥 Direct DMG Install
 
 Prefer to download the app file yourself?
 
