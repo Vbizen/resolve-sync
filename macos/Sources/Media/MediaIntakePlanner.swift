@@ -42,10 +42,10 @@ public enum MediaIntakePlanner {
     ]
 
     /// Camera card wrapper folders whose internal structure should be unwrapped transparently
-    /// instead of becoming track names.
+    /// instead of becoming track names. Real user folders like AUDIO / VIDEO / MEDIA are NOT wrappers.
     private static let cardWrapperDirectoryNames: Set<String> = [
-        "private", "m4root", "clip", "dcim", "contents", "video", "audio",
-        "xdroot", "avchd", "bdmv", "stream", "bpav", "clpr", "bmd", "media"
+        "private", "m4root", "clip", "dcim", "contents",
+        "xdroot", "avchd", "bdmv", "stream", "bpav", "clpr", "bmd"
     ]
 
     /// Non-media proxy/photo/sidecar extensions explicitly counted as skipped junk.
@@ -443,7 +443,8 @@ public enum MediaIntakePlanner {
         }
 
         if !audios.isEmpty {
-            // Separate multiple distinct BWF recorders if Originator tags differ (e.g. ZOOM F6 vs TASCAM)
+            // Separate multiple distinct BWF recorders if Originator tags identify real hardware
+            // (e.g. ZOOM F6, TASCAM, Sound Devices); otherwise default cleanly to "Audio" / "Audio 2".
             var byRec: [String: [URL]] = [:]
             var recOrder: [String] = []
             var untaggedAudio: [URL] = []
@@ -451,7 +452,7 @@ public enum MediaIntakePlanner {
             for url in audios {
                 let ext = url.pathExtension.lowercased()
                 if (ext == "wav" || ext == "bwf"),
-                   let orig = TimecodeParsers.readBwfOriginator(url: url)
+                   let orig = cleanRecorderOriginator(TimecodeParsers.readBwfOriginator(url: url))
                 {
                     if byRec[orig] == nil { recOrder.append(orig) }
                     byRec[orig, default: []].append(url)
@@ -477,12 +478,24 @@ public enum MediaIntakePlanner {
                         filePaths: sortedPaths(untaggedAudio)
                     ))
                 }
-            } else {
-                let name = recOrder.first ?? (audios.count == 1
-                    ? cleanTrackName(audios[0].deletingPathExtension().lastPathComponent)
-                    : "External Audio")
+            } else if let singleRecorder = recOrder.first {
                 batches.append(FfiMediaTrackBatch(
-                    trackName: name.isEmpty ? "External Audio" : name,
+                    trackName: singleRecorder,
+                    kind: .externalAudio,
+                    targetTrackId: nil,
+                    filePaths: sortedPaths(byRec[singleRecorder] ?? [])
+                ))
+                if !untaggedAudio.isEmpty {
+                    batches.append(FfiMediaTrackBatch(
+                        trackName: "Audio 2",
+                        kind: .externalAudio,
+                        targetTrackId: nil,
+                        filePaths: sortedPaths(untaggedAudio)
+                    ))
+                }
+            } else {
+                batches.append(FfiMediaTrackBatch(
+                    trackName: "Audio",
                     kind: .externalAudio,
                     targetTrackId: nil,
                     filePaths: sortedPaths(audios)
@@ -491,6 +504,26 @@ public enum MediaIntakePlanner {
         }
 
         return batches
+    }
+
+    private static let genericAudioOriginators: [String] = [
+        "lavf", "ffmpeg", "adobe", "premiere", "resolve", "davinci", "logic",
+        "audition", "pro tools", "protools", "reaper", "quicktime", "apple",
+        "macos", "unknown", "recorder", "audio", "default", "none"
+    ]
+
+    private static func cleanRecorderOriginator(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let collapsed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard collapsed.count >= 2, collapsed.count <= 32 else { return nil }
+        let lower = collapsed.lowercased()
+        for noise in genericAudioOriginators where lower.contains(noise) {
+            return nil
+        }
+        return collapsed
     }
 
     // MARK: - Helpers

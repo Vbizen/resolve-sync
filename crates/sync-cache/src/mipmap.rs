@@ -123,17 +123,29 @@ fn compute_base_peaks(samples: &[f32], bucket: usize) -> Vec<[f32; 2]> {
     samples
         .chunks(bucket)
         .map(|chunk| {
-            let mut min = f32::INFINITY;
-            let mut max = f32::NEG_INFINITY;
-            for &s in chunk {
-                if s < min {
+            let mut min = 1.0f32;
+            let mut max = -1.0f32;
+            let mut any = false;
+            for &raw in chunk {
+                let s = if raw.is_finite() {
+                    raw.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                if !any {
                     min = s;
-                }
-                if s > max {
                     max = s;
+                    any = true;
+                } else {
+                    if s < min {
+                        min = s;
+                    }
+                    if s > max {
+                        max = s;
+                    }
                 }
             }
-            [min, max]
+            if any { [min, max] } else { [0.0, 0.0] }
         })
         .collect()
 }
@@ -142,17 +154,34 @@ fn decimate_peaks(peaks: &[[f32; 2]], factor: usize) -> Vec<[f32; 2]> {
     peaks
         .chunks(factor.max(1))
         .map(|chunk| {
-            let mut min = f32::INFINITY;
-            let mut max = f32::NEG_INFINITY;
-            for &[lo, hi] in chunk {
-                if lo < min {
+            let mut min = 1.0f32;
+            let mut max = -1.0f32;
+            let mut any = false;
+            for &[raw_lo, raw_hi] in chunk {
+                let lo = if raw_lo.is_finite() {
+                    raw_lo.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let hi = if raw_hi.is_finite() {
+                    raw_hi.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                if !any {
                     min = lo;
-                }
-                if hi > max {
                     max = hi;
+                    any = true;
+                } else {
+                    if lo < min {
+                        min = lo;
+                    }
+                    if hi > max {
+                        max = hi;
+                    }
                 }
             }
-            [min, max]
+            if any { [min, max] } else { [0.0, 0.0] }
         })
         .collect()
 }
@@ -171,5 +200,15 @@ mod tests {
         assert_eq!(mm.levels[3].peaks[0], [-0.85, 0.95]);
         let decoded = WaveformMipmaps::from_bytes(&mm.to_bytes()).unwrap();
         assert_eq!(mm, decoded);
+    }
+
+    #[test]
+    fn mipmap_clamps_32bit_float_overshoot_within_unit_bounds() {
+        let mut samples = vec![0.0f32; 1024];
+        samples[10] = 1.45;
+        samples[11] = -1.32;
+        samples[12] = f32::NAN;
+        let mm = WaveformMipmaps::build(8_000, &samples);
+        assert_eq!(mm.levels[0].peaks[0], [-1.0, 1.0]);
     }
 }

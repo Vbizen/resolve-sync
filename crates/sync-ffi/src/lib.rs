@@ -1806,16 +1806,40 @@ impl SyncSession {
                     continue;
                 }
                 let batch = &batches[batch_idx];
+                let batch_kind: TrackKind = batch.kind.into();
+                let norm_batch_name: String = batch
+                    .track_name
+                    .trim()
+                    .to_lowercase()
+                    .replace(['_', '-'], " ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let track_id = if let Some(existing_tid) = batch.target_track_id {
                     if (existing_tid as usize) < guard.tracks.len() {
                         TrackId(existing_tid)
                     } else {
                         tracks_created += 1;
-                        guard.add_track(batch.track_name.clone(), batch.kind.into())
+                        guard.add_track(batch.track_name.clone(), batch_kind)
                     }
+                } else if let Some(matched) = guard.tracks.iter().find(|t| {
+                    if t.kind != batch_kind {
+                        return false;
+                    }
+                    let existing_norm: String = t
+                        .name
+                        .trim()
+                        .to_lowercase()
+                        .replace(['_', '-'], " ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    !norm_batch_name.is_empty() && existing_norm == norm_batch_name
+                }) {
+                    matched.id
                 } else {
                     tracks_created += 1;
-                    guard.add_track(batch.track_name.clone(), batch.kind.into())
+                    guard.add_track(batch.track_name.clone(), batch_kind)
                 };
                 if !touched_track_ids.contains(&track_id) {
                     touched_track_ids.push(track_id);
@@ -2868,6 +2892,29 @@ mod tests {
         assert_eq!(updated.timeline_fps, FfiFrameRate::Fps29_97);
         assert_eq!(updated.drop_frame, Some(true));
         assert_eq!(updated.start_timecode_seconds, Some(0.0));
+
+        // Auto-append matching normalized track name & kind ("cam_a" merges into existing "Cam A")
+        let fa2 = tmp.join("cam_a_card3_23976.mp4");
+        std::fs::write(&fa2, b"camA_card3_media").unwrap();
+        let append_report = session
+            .batch_import_media_tracks(
+                vec![FfiMediaTrackBatch {
+                    track_name: "cam_a".into(),
+                    kind: FfiTrackKind::Camera,
+                    target_track_id: None,
+                    file_paths: vec![fa2.to_string_lossy().into_owned()],
+                }],
+                Box::new(MixedFpsProbeDecoder {
+                    probe_calls: Arc::clone(&probe_calls),
+                }),
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(append_report.added_clips, 1);
+        assert_eq!(append_report.tracks_created, 0);
+        assert_eq!(session.snapshot().tracks.len(), 3);
+        assert_eq!(session.snapshot().clips.len(), 4);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

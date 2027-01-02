@@ -77,6 +77,7 @@ public struct WorkspaceDerivedStats: Sendable {
     public let issueCount: Int
     public let allCameraScratchMutedOnExport: Bool
     public let hasCompletedSync: Bool
+    public let hasPendingClips: Bool
     public let totalMediaBytes: UInt64
     public let formattedTotalMediaSize: String
 
@@ -99,6 +100,7 @@ public struct WorkspaceDerivedStats: Sendable {
         var maxEnd: Double = 0.0
         var synced: [FfiClip] = []
         var hasCompleted = !snapshot.islands.isEmpty
+        var hasPending = false
         var unmatched: [FfiClip] = []
         var drifted: [FfiClip] = []
         var vfr: [FfiClip] = []
@@ -151,7 +153,7 @@ public struct WorkspaceDerivedStats: Sendable {
                 unmatched.append(clip)
                 isIssue = true
             case .pending:
-                break
+                hasPending = true
             }
 
             if isIssue {
@@ -193,6 +195,7 @@ public struct WorkspaceDerivedStats: Sendable {
             issueCount: issues.count,
             allCameraScratchMutedOnExport: allMuted,
             hasCompletedSync: hasCompleted,
+            hasPendingClips: hasPending,
             totalMediaBytes: totalMediaBytes,
             formattedTotalMediaSize: formattedSize
         )
@@ -533,9 +536,8 @@ public final class SyncWorkspaceViewModel {
             snapshot = session.snapshot()
             if trackHeightPreset == .fillWindow {
                 applyFillWindowHeights()
-            } else {
-                rebuildDerivedStats()
             }
+            rebuildDerivedStats()
             hasUnsavedChanges = true
             scheduleBackgroundAutosave()
             statusBanner = "Merged '\(srcName)' into '\(dstName)'."
@@ -562,9 +564,8 @@ public final class SyncWorkspaceViewModel {
             }
             if trackHeightPreset == .fillWindow {
                 applyFillWindowHeights()
-            } else {
-                rebuildDerivedStats()
             }
+            rebuildDerivedStats()
             hasUnsavedChanges = !snapshot.clips.isEmpty
             scheduleBackgroundAutosave()
             statusBanner = "Removed track '\(trackName)'."
@@ -972,7 +973,7 @@ public final class SyncWorkspaceViewModel {
                             vm.undoSyncProjectJson = nil
                             vm.canUndoSync = false
                             vm.exportConfig.prefill(
-                                from: firstDirURL,
+                                from: nil,
                                 timelineName: finalSnap.name,
                                 importedFormat: finalSnap.importedFormat,
                                 importedFormatVersion: nil
@@ -984,9 +985,8 @@ public final class SyncWorkspaceViewModel {
 
                         if vm.trackHeightPreset == .fillWindow {
                             vm.applyFillWindowHeights()
-                        } else {
-                            vm.rebuildDerivedStats()
                         }
+                        vm.rebuildDerivedStats()
                         if wasEmpty {
                             vm.zoomToFitTimeline()
                         }

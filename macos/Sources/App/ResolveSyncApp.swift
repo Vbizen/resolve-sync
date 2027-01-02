@@ -104,7 +104,7 @@ struct ResolveSyncApp: App {
                 }
             }
 
-            CommandMenu("View") {
+            CommandGroup(before: .toolbar) {
                 Button("Fit Timeline to Window") {
                     vm.zoomToFitTimeline()
                 }

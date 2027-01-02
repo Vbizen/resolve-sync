@@ -270,7 +270,7 @@ struct SyncWorkspaceView: View {
                         vm.cancelSync()
                     }
                     .help("Stop Synchronization")
-                } else if vm.derived.hasCompletedSync {
+                } else if vm.derived.hasCompletedSync && !vm.derived.hasPendingClips {
                     daVinciButton(
                         title: "Synced ✓",
                         systemImage: "checkmark.circle.fill",
@@ -284,6 +284,7 @@ struct SyncWorkspaceView: View {
                     .help("Re-run full synchronization")
                 } else {
                     let canSync = !vm.snapshot.clips.isEmpty && !vm.progress.isImporting
+                    let incrementalHint = vm.derived.hasCompletedSync && vm.derived.hasPendingClips
                     daVinciButton(
                         title: "Synchronize",
                         systemImage: "waveform.path.ecg",
@@ -294,7 +295,9 @@ struct SyncWorkspaceView: View {
                     ) {
                         vm.runSync()
                     }
-                    .help("Synchronize all camera and audio tracks")
+                    .help(incrementalHint
+                        ? "Sync newly added clips while keeping verified clips locked"
+                        : "Synchronize all camera and audio tracks")
                 }
 
                 if vm.derived.hasCompletedSync && !vm.progress.isSyncing {
@@ -893,7 +896,7 @@ private struct DirectMediaTimelinePopover: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Frame Rate")
                     .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.Colors.studioSubtleText)
@@ -903,6 +906,7 @@ private struct DirectMediaTimelinePopover: View {
                     }
                 }
                 .labelsHidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .onChange(of: selectedFps) { _, next in
                     if !FrameRateFormatting.isDropFrameCapable(next) {
                         dropFrame = false
@@ -923,14 +927,15 @@ private struct DirectMediaTimelinePopover: View {
                 HStack(spacing: 6) {
                     TextField("Width", text: $widthText)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 76)
+                        .frame(width: 72)
                         .font(DesignTokens.Typography.monoMetric)
                     Text("×")
                         .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                     TextField("Height", text: $heightText)
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 76)
+                        .frame(width: 72)
                         .font(DesignTokens.Typography.monoMetric)
+                    Spacer(minLength: 4)
                     Menu("Presets") {
                         ForEach(Self.resolutionPresets, id: \.label) { preset in
                             Button(preset.label) {
@@ -940,19 +945,25 @@ private struct DirectMediaTimelinePopover: View {
                         }
                     }
                     .controlSize(.small)
+                    .fixedSize()
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 5) {
                 Text("Start Timecode")
                     .font(DesignTokens.Typography.caption.weight(.medium))
                     .foregroundStyle(DesignTokens.Colors.studioSubtleText)
                 Picker("Start Timecode", selection: $startTcPreset) {
-                    Text("01:00:00:00 (Broadcast Default)").tag(3600.0)
-                    Text("00:00:00:00 (Zero Start)").tag(0.0)
+                    Text("01:00:00:00").tag(3600.0)
+                    Text("00:00:00:00").tag(0.0)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
+                .frame(maxWidth: .infinity)
+                Text("01:00:00:00 (Broadcast default) or 00:00:00:00 (Zero start)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                    .lineLimit(1)
             }
 
             HStack {
@@ -979,10 +990,11 @@ private struct DirectMediaTimelinePopover: View {
                 .tint(DesignTokens.Colors.syncAccent)
                 .controlSize(.small)
             }
-            .padding(.top, 2)
+            .padding(.top, 4)
         }
-        .padding(14)
-        .frame(width: 320)
+        .padding(16)
+        .frame(width: 340, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .background(DesignTokens.Colors.studioPanelSurface)
         .preferredColorScheme(.dark)
     }

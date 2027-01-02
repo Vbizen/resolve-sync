@@ -139,8 +139,8 @@ public final class MetalWaveformRenderer {
             let color = DesignTokens.Colors.clipWaveformSIMD(for: clip, kind: row.track.kind)
             let bucketSec = Double(level.samplesPerBucket) / Double(mm.sampleRate)
             guard bucketSec.isFinite, bucketSec > 0 else { continue }
-            let startX = floor(max(clipMinX, visibleMinX))
-            let endX = ceil(min(clipMaxX, visibleMaxX))
+            let startX = ceil(max(clipMinX + 1.0, visibleMinX))
+            let endX = floor(min(clipMaxX - 1.0, visibleMaxX))
             guard startX.isFinite, endX.isFinite, endX >= startX else { continue }
 
             var x = startX
@@ -149,14 +149,18 @@ public final class MetalWaveformRenderer {
                 let rawIdx = localSec / bucketSec
                 if rawIdx.isFinite, rawIdx >= 0, rawIdx < Double(bucketCount) {
                     let bIdx = Int(rawIdx)
+                    let rawMin = level.mins[bIdx]
+                    let rawMax = level.maxs[bIdx]
+                    let lo = rawMin.isFinite ? max(-1.0, min(1.0, rawMin)) : 0.0
+                    let hi = rawMax.isFinite ? max(-1.0, min(1.0, rawMax)) : 0.0
                     bars.append(
                         MetalWaveformBarInstance(
                             x: Float(x - visibleMinX + 0.5),
                             width: 1.0,
                             midY: midY,
                             halfHeight: halfH,
-                            minVal: level.mins[bIdx],
-                            maxVal: level.maxs[bIdx],
+                            minVal: lo,
+                            maxVal: hi,
                             color: color
                         )
                     )

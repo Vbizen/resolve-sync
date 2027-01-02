@@ -293,15 +293,17 @@ public final class ExportConfiguration {
             fcpxmlVersion = parsedVer
         }
 
-        format = detectedSourceFormat != nil ? .auto : (Self.loadLastSuccessfulFormat() ?? .otio)
+        format = detectedSourceFormat != nil ? .auto : (Self.loadLastSuccessfulFormat() ?? .fcpxml)
 
-        if let src = sourceURL {
+        if let src = sourceURL, importedFormat != .directMedia {
             directoryURL = src.deletingLastPathComponent()
             let stem = src.deletingPathExtension().lastPathComponent
             fileBaseName = stem.hasSuffix("_synced") ? stem : "\(stem)_synced"
         } else {
             let safeName = timelineName.trimmingCharacters(in: .whitespacesAndNewlines)
-            fileBaseName = safeName.isEmpty ? "Timeline_synced" : "\(safeName)_synced"
+            fileBaseName = safeName.isEmpty
+                ? "Timeline_synced"
+                : (safeName.hasSuffix("_synced") ? safeName : "\(safeName)_synced")
         }
     }
 

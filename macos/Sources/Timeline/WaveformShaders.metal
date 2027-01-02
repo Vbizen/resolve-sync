@@ -42,8 +42,12 @@ vertex VertexOut waveform_bar_vertex(
     WaveformBarInstance bar = bars[instanceID];
     float2 q = kUnitQuad[vertexID];
 
-    float yTop = bar.midY - bar.maxVal * bar.halfHeight;
-    float yBot = bar.midY - bar.minVal * bar.halfHeight;
+    float clampedMax = clamp(bar.maxVal, -1.0f, 1.0f);
+    float clampedMin = clamp(bar.minVal, -1.0f, 1.0f);
+    float laneMinY = bar.midY - bar.halfHeight;
+    float laneMaxY = bar.midY + bar.halfHeight;
+    float yTop = clamp(bar.midY - clampedMax * bar.halfHeight, laneMinY, laneMaxY);
+    float yBot = clamp(bar.midY - clampedMin * bar.halfHeight, laneMinY, laneMaxY);
     // Guarantee at least 1pt visibility on quiet sections
     if (abs(yBot - yTop) < 1.0) {
         yTop = bar.midY - 0.5;

@@ -1360,8 +1360,10 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             let rawIdx = localSec / bucketSec
             if rawIdx.isFinite, rawIdx >= 0, rawIdx < Double(bucketCount) {
                 let bIdx = Int(rawIdx)
-                let lo = CGFloat(level.mins[bIdx])
-                let hi = CGFloat(level.maxs[bIdx])
+                let rawMin = level.mins[bIdx]
+                let rawMax = level.maxs[bIdx]
+                let lo = CGFloat(rawMin.isFinite ? max(-1.0, min(1.0, rawMin)) : 0.0)
+                let hi = CGFloat(rawMax.isFinite ? max(-1.0, min(1.0, rawMax)) : 0.0)
                 ctx.move(to: CGPoint(x: x + 0.5, y: midY - hi * halfH))
                 ctx.addLine(to: CGPoint(x: x + 0.5, y: midY - lo * halfH))
             }
