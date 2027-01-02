@@ -652,7 +652,7 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
             let sub = NSMenu()
             for target in mergeTargets {
                 let item = NSMenuItem(
-                    title: "\(target.badgeLabel)  \(target.track.name)",
+                    title: "\(target.badge)  \(target.track.name)",
                     action: #selector(ctxMergeTrack(_:)),
                     keyEquivalent: ""
                 )

@@ -960,7 +960,7 @@ public final class SyncWorkspaceViewModel {
                         vm.snapshot = finalSnap
                         vm.mipmaps = meta.mipmaps
                         vm.offlineClipIds = meta.offlineClipIds
-                        vm.totalMediaBytes = meta.totalMediaBytes
+                        vm.cachedTotalMediaBytes = meta.totalMediaBytes
                         vm.progress.isImporting = false
                         vm.progress.progressText = "Ready"
                         vm.hasUnsavedChanges = !finalSnap.clips.isEmpty
