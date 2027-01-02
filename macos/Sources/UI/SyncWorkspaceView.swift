@@ -11,6 +11,7 @@ struct SyncWorkspaceView: View {
     @Bindable var vm: SyncWorkspaceViewModel
     let updater: UpdaterController
     @State private var isDropTargeted = false
+    @State private var showTimelineSettingsPopover = false
     @State private var showGroupsPopover = false
     @State private var activeIslandId: UInt32?
     @State private var showSyncedPopover = false
@@ -87,7 +88,26 @@ struct SyncWorkspaceView: View {
                                 }
                             case .toggleLock(let cid):
                                 vm.toggleClipLock(clipId: cid)
+                            case .removeClip(let cid):
+                                vm.removeClip(clipId: cid)
                             }
+                        },
+                        onTrackContextAction: { action in
+                            switch action {
+                            case .rename(let tid, let currentName):
+                                TimelinePanels.promptRenameTrack(vm: vm, trackId: tid, currentName: currentName)
+                            case .addMedia(let tid):
+                                TimelinePanels.addMediaToTrack(vm: vm, trackId: tid)
+                            case .mergeInto(let srcTid, let dstTid):
+                                vm.mergeTrack(sourceTrackId: srcTid, into: dstTid)
+                            case .toggleLock(let tid):
+                                vm.toggleTrackLock(trackId: tid)
+                            case .removeTrack(let tid):
+                                vm.removeTrack(trackId: tid)
+                            }
+                        },
+                        onDropURLsOnTrack: { urls, tid in
+                            vm.importDroppedOrPickedURLs(urls, targetTrackId: tid)
                         },
                         onZoomToFit: {
                             vm.zoomToFitTimeline()
@@ -188,14 +208,37 @@ struct SyncWorkspaceView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if !vm.windowSubtitle.isEmpty {
-                        Text(vm.windowSubtitle)
-                            .font(.system(size: 10.0, weight: .regular).monospacedDigit())
-                            .foregroundStyle(DesignTokens.Colors.studioSubtleText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        if vm.isDirectMediaProject {
+                            Button {
+                                showTimelineSettingsPopover.toggle()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text(vm.windowSubtitle)
+                                        .font(.system(size: 10.0, weight: .regular).monospacedDigit())
+                                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(vm.progress.isSyncing)
+                            .help("Edit Timeline FPS, Resolution, Drop-Frame, and Start Timecode")
+                            .popover(isPresented: $showTimelineSettingsPopover, arrowEdge: .bottom) {
+                                DirectMediaTimelinePopover(vm: vm)
+                            }
+                        } else {
+                            Text(vm.windowSubtitle)
+                                .font(.system(size: 10.0, weight: .regular).monospacedDigit())
+                                .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
-                .frame(minWidth: 48, maxWidth: 265, alignment: .leading)
+                .frame(minWidth: 48, maxWidth: 275, alignment: .leading)
             }
             .layoutPriority(-1)
 
@@ -212,7 +255,7 @@ struct SyncWorkspaceView: View {
                 ) {
                     TimelinePanels.openTimeline(vm: vm)
                 }
-                .help("Import .otio, .fcpxml, .fcpxmld, .xml, or .aaf timeline (⌘I)")
+                .help("Import timeline (.otio, .fcpxml, .xml, .aaf) or camera folders & media files (⌘I)")
 
                 // Dynamic Synchronize Button: Blue Ready -> Red Stop -> Calm Green Synced ✓
                 if vm.progress.isSyncing {
@@ -743,44 +786,205 @@ struct SyncWorkspaceView: View {
         .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
     }
 
-    // MARK: - File Drop Handling
+    // MARK: - Multi-Item File & Folder Drop Handling
 
     private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
+        let matching = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !matching.isEmpty else { return false }
         let viewModel = vm
-        var matched = false
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                matched = true
-                Self.loadDroppedFileURL(from: provider) { url in
-                    viewModel.importTimelineURLs([url])
-                }
-                break
+        Self.loadAllDroppedFileURLs(from: matching) { urls in
+            if !urls.isEmpty {
+                viewModel.importDroppedOrPickedURLs(urls)
             }
         }
-        return matched
+        return true
     }
 
-    /// Loads a dropped file URL from a `nonisolated` context so Swift 6 does not infer `@MainActor`
-    /// isolation on `NSItemProvider.loadItem`'s background XPC completion block.
-    private nonisolated static func loadDroppedFileURL(
-        from provider: NSItemProvider,
-        onURL: @escaping @MainActor @Sendable (URL) -> Void
+    /// Loads ALL dropped file/folder URLs from a `nonisolated` context so Swift 6 does not infer
+    /// `@MainActor` isolation on `NSItemProvider.loadItem`'s background XPC completion blocks.
+    private nonisolated static func loadAllDroppedFileURLs(
+        from providers: [NSItemProvider],
+        onURLs: @escaping @MainActor @Sendable ([URL]) -> Void
     ) {
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            let resolvedURL: URL?
-            if let data = item as? Data {
-                resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
-            } else if let url = item as? URL {
-                resolvedURL = url
-            } else {
-                resolvedURL = nil
+        final class URLCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var urls: [URL] = []
+            func append(_ url: URL) {
+                lock.lock()
+                urls.append(url)
+                lock.unlock()
             }
-            if let url = resolvedURL {
-                Task { @MainActor in
-                    onURL(url)
-                }
+            func snapshot() -> [URL] {
+                lock.lock()
+                let copy = urls
+                lock.unlock()
+                return copy
             }
         }
+
+        let collector = URLCollector()
+        let group = DispatchGroup()
+        for provider in providers {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                if let data = item as? Data,
+                   let url = URL(dataRepresentation: data, relativeTo: nil)
+                {
+                    collector.append(url)
+                } else if let url = item as? URL {
+                    collector.append(url)
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            let gathered = collector.snapshot()
+            Task { @MainActor in
+                onURLs(gathered)
+            }
+        }
+    }
+}
+
+// MARK: - Flat Dark Direct-Media Timeline Settings Popover (FPS / Resolution / Start TC)
+
+private struct DirectMediaTimelinePopover: View {
+    @Bindable var vm: SyncWorkspaceViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedFps: FfiFrameRate
+    @State private var dropFrame: Bool
+    @State private var widthText: String
+    @State private var heightText: String
+    @State private var startTcPreset: Double
+
+    private static let resolutionPresets: [(label: String, w: UInt32, h: UInt32)] = [
+        ("1920×1080 (HD)", 1920, 1080),
+        ("3840×2160 (4K UHD)", 3840, 2160),
+        ("4096×2160 (4K DCI)", 4096, 2160),
+        ("1080×1920 (Vertical HD)", 1080, 1920),
+        ("2160×3840 (Vertical 4K)", 2160, 3840),
+    ]
+
+    private static let baseFrameRates: [FfiFrameRate] = [
+        .fps23976, .fps24, .fps25, .fps2997, .fps30, .fps48, .fps50, .fps5994, .fps60, .fps100, .fps11988, .fps120,
+    ]
+
+    private var frameRateOptions: [FfiFrameRate] {
+        Self.baseFrameRates.contains(selectedFps)
+            ? Self.baseFrameRates
+            : Self.baseFrameRates + [selectedFps]
+    }
+
+    init(vm: SyncWorkspaceViewModel) {
+        self.vm = vm
+        _selectedFps = State(initialValue: vm.snapshot.timelineFps)
+        _dropFrame = State(initialValue: vm.snapshot.dropFrame ?? false)
+        _widthText = State(initialValue: String(vm.snapshot.width ?? 1920))
+        _heightText = State(initialValue: String(vm.snapshot.height ?? 1080))
+        _startTcPreset = State(initialValue: vm.snapshot.startTimecodeSeconds ?? 3600.0)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Timeline Properties")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Frame Rate")
+                    .font(DesignTokens.Typography.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                Picker("Frame Rate", selection: $selectedFps) {
+                    ForEach(frameRateOptions, id: \.self) { rate in
+                        Text("\(FrameRateFormatting.label(for: rate)) fps").tag(rate)
+                    }
+                }
+                .labelsHidden()
+                .onChange(of: selectedFps) { _, next in
+                    if !FrameRateFormatting.isDropFrameCapable(next) {
+                        dropFrame = false
+                    }
+                }
+            }
+
+            if FrameRateFormatting.isDropFrameCapable(selectedFps) {
+                Toggle("Drop-Frame Timecode (DF)", isOn: $dropFrame)
+                    .font(DesignTokens.Typography.caption)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Resolution")
+                    .font(DesignTokens.Typography.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+
+                HStack(spacing: 6) {
+                    TextField("Width", text: $widthText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 76)
+                        .font(DesignTokens.Typography.monoMetric)
+                    Text("×")
+                        .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                    TextField("Height", text: $heightText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 76)
+                        .font(DesignTokens.Typography.monoMetric)
+                    Menu("Presets") {
+                        ForEach(Self.resolutionPresets, id: \.label) { preset in
+                            Button(preset.label) {
+                                widthText = String(preset.w)
+                                heightText = String(preset.h)
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Start Timecode")
+                    .font(DesignTokens.Typography.caption.weight(.medium))
+                    .foregroundStyle(DesignTokens.Colors.studioSubtleText)
+                Picker("Start Timecode", selection: $startTcPreset) {
+                    Text("01:00:00:00 (Broadcast Default)").tag(3600.0)
+                    Text("00:00:00:00 (Zero Start)").tag(0.0)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            HStack {
+                Spacer()
+                Button("Cancel") {
+                    dismiss()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Apply") {
+                    let w = UInt32(widthText.trimmingCharacters(in: .whitespaces)) ?? (vm.snapshot.width ?? 1920)
+                    let h = UInt32(heightText.trimmingCharacters(in: .whitespaces)) ?? (vm.snapshot.height ?? 1080)
+                    vm.updateTimelineMetadata(
+                        width: max(16, w),
+                        height: max(16, h),
+                        fps: selectedFps,
+                        dropFrame: FrameRateFormatting.isDropFrameCapable(selectedFps) ? dropFrame : false,
+                        startTimecodeSeconds: startTcPreset
+                    )
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(DesignTokens.Colors.syncAccent)
+                .controlSize(.small)
+            }
+            .padding(.top, 2)
+        }
+        .padding(14)
+        .frame(width: 320)
+        .background(DesignTokens.Colors.studioPanelSurface)
+        .preferredColorScheme(.dark)
     }
 }
 

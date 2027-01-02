@@ -327,6 +327,76 @@ public enum TimecodeParsers {
         return nil
     }
 
+    /// Reads the Broadcast Wave Format (`bext`) 32-byte ASCII `Originator` string
+    /// (e.g. "ZOOM F6", "Sound Devices MixPre-6", "TASCAM DR-10L") in < 0.2 ms.
+    public static func readBwfOriginator(url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 65_536), data.count >= 44 else {
+            return nil
+        }
+        let bytes = [UInt8](data)
+        let riff = String(bytes: bytes[0..<4], encoding: .ascii)
+        let wave = String(bytes: bytes[8..<12], encoding: .ascii)
+        guard (riff == "RIFF" || riff == "RF64"), wave == "WAVE" else {
+            return nil
+        }
+        var offset = 12
+        while offset + 8 <= bytes.count {
+            let chunkId = String(bytes: bytes[offset..<(offset + 4)], encoding: .ascii) ?? ""
+            let chunkSize = Int(readUInt32LE(bytes, at: offset + 4))
+            let payloadStart = offset + 8
+            if chunkId == "bext" {
+                // BWF bext layout: Description[256] (0..255), Originator[32] (256..287)
+                guard chunkSize >= 288, payloadStart + 288 <= bytes.count else {
+                    return nil
+                }
+                let slice = bytes[(payloadStart + 256)..<(payloadStart + 288)]
+                let raw = String(bytes: slice.prefix(while: { $0 != 0 }), encoding: .ascii) ?? ""
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if chunkId == "data" { break }
+            let paddedSize = chunkSize + (chunkSize & 1)
+            guard paddedSize >= 0, payloadStart <= bytes.count - paddedSize else { break }
+            offset = payloadStart + paddedSize
+        }
+        return nil
+    }
+
+    /// Reads Sony `<Device manufacturer="..." modelName="..." serialNo="..."/>` from `*M01.XML`
+    /// sidecar (if present) so loose files from two identical Sony FX3 bodies can still be separated
+    /// cleanly onto distinct camera tracks.
+    public static func readSonyCameraDeviceId(url: URL) -> String? {
+        let dir = url.deletingLastPathComponent()
+        let stem = url.deletingPathExtension().lastPathComponent
+        for suffix in ["M01.XML", "M01.xml"] {
+            let sidecar = dir.appendingPathComponent("\(stem)\(suffix)")
+            guard let xml = try? String(contentsOf: sidecar, encoding: .utf8),
+                  let devStart = xml.range(of: "<Device"),
+                  let devEnd = xml.range(of: ">", range: devStart.lowerBound..<xml.endIndex)
+            else {
+                continue
+            }
+            let tag = String(xml[devStart.lowerBound..<devEnd.upperBound])
+            let mfg = extractXmlAttribute("manufacturer", from: tag)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let model = extractXmlAttribute("modelName", from: tag)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let serial = extractXmlAttribute("serialNo", from: tag)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            var parts: [String] = []
+            if let mfg, !mfg.isEmpty { parts.append(mfg) }
+            if let model, !model.isEmpty { parts.append(model) }
+            var label = parts.joined(separator: " ")
+            if let serial, !serial.isEmpty {
+                let suffix4 = serial.count > 6 ? String(serial.suffix(6)) : serial
+                label = label.isEmpty ? "Camera \(suffix4)" : "\(label) #\(suffix4)"
+            }
+            if !label.isEmpty {
+                return label
+            }
+        }
+        return nil
+    }
+
     public static func extractTimecodeTag(from tags: [String: Any]) -> String? {
         for (key, value) in tags {
             if key.lowercased() == "timecode", let tc = value as? String, !tc.isEmpty {

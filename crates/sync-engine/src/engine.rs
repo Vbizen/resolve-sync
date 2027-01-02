@@ -117,14 +117,19 @@ impl SyncEngine {
             content_hash: String,
             path: PathBuf,
             clip_count: usize,
+            known_zero_audio: bool,
         }
         let mut unique_sources: Vec<UniqueSource> = Vec::new();
         let mut hash_to_unique: HashMap<String, usize> = HashMap::new();
         let mut clip_to_unique: Vec<usize> = Vec::with_capacity(n);
 
         for clip in &project.clips {
+            let clip_zero_audio = clip.media.channels == 0
+                && clip.media.file_size > 0
+                && clip.media.duration_seconds > 0.0;
             if let Some(&u_idx) = hash_to_unique.get(&clip.content_hash) {
                 unique_sources[u_idx].clip_count += 1;
+                unique_sources[u_idx].known_zero_audio &= clip_zero_audio;
                 clip_to_unique.push(u_idx);
             } else {
                 let u_idx = unique_sources.len();
@@ -133,6 +138,7 @@ impl SyncEngine {
                     content_hash: clip.content_hash.clone(),
                     path: clip.media.path.clone(),
                     clip_count: 1,
+                    known_zero_audio: clip_zero_audio,
                 });
                 clip_to_unique.push(u_idx);
             }
@@ -153,6 +159,23 @@ impl SyncEngine {
             .map(|src| {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(SyncError::Cancelled);
+                }
+
+                // Zero-CPU fast path for probed 0-channel clips (e.g. Sony S&Q silent HFR B-roll)
+                if src.known_zero_audio {
+                    let done = ingest_done.fetch_add(src.clip_count, Ordering::Relaxed)
+                        + src.clip_count;
+                    on_progress(SyncProgress {
+                        phase: SyncPhase::Ingesting,
+                        completed: done,
+                        total: n,
+                    });
+                    return Ok(IngestedSource {
+                        pcm: Arc::new(Vec::new()),
+                        fp: ClipFingerprint::empty(sr),
+                        detected_ltc: None,
+                        decode_issue: Some("No audio track (silent / S&Q)".to_string()),
+                    });
                 }
 
                 if let Some(cache) = &self.cache {
@@ -901,6 +924,15 @@ impl SyncEngine {
         }
         project.islands = solved.islands;
 
+        // Auto-stitch contiguous spanned recording continuations (e.g. Zoom/Tascam 2 GB WAV splits
+        // & 4 GB camera splits) whose embedded TC/BWF TimeReference continues seamlessly from a
+        // synced predecessor on the same track — keeping long ceremonies locked through quiet pauses.
+        let spanned_attached = attach_spanned_continuations(project);
+        if spanned_attached > 0 {
+            synced_clips += spanned_attached;
+            unmatched_clips = unmatched_clips.saturating_sub(spanned_attached);
+        }
+
         let total_ms = total_start.elapsed().as_millis();
 
         on_progress(SyncProgress {
@@ -1053,6 +1085,117 @@ fn build_timecode_sync_edges(
         }
     }
     out
+}
+
+/// Auto-stitch contiguous spanned recording continuations (e.g. Zoom/Tascam 2 GB BWF WAV splits
+/// and 4 GB camera splits) whose embedded `start_timecode` continues within `±0.06s` of a synced
+/// predecessor's exact end on the same track. Iterates to fixed point so 3+ part splits chain cleanly
+/// without ever overriding an audio match or creating same-track overlaps.
+fn attach_spanned_continuations(project: &mut Project) -> usize {
+    const MIN_PREDECESSOR_DURATION_SEC: f64 = 30.0;
+    const CONTIGUITY_TOLERANCE_SEC: f64 = 0.06;
+    const SECONDS_PER_DAY: f64 = 86_400.0;
+
+    let mut total_attached = 0usize;
+    loop {
+        let mut attached_this_pass = 0usize;
+        let n = project.clips.len();
+
+        for cand_idx in 0..n {
+            if project.clips[cand_idx].status != SyncStatus::Unmatched {
+                continue;
+            }
+            let Some(cand_tc_rt) = project.clips[cand_idx].media.start_timecode else {
+                continue;
+            };
+            let cand_tc = cand_tc_rt.to_seconds();
+            let cand_track = project.clips[cand_idx].track_id;
+            let cand_dur = project.clips[cand_idx].active_duration_seconds();
+
+            let mut best_pred: Option<(usize, f64)> = None;
+            for pred_idx in 0..n {
+                if pred_idx == cand_idx || project.clips[pred_idx].track_id != cand_track {
+                    continue;
+                }
+                let is_anchored = matches!(
+                    project.clips[pred_idx].status,
+                    SyncStatus::Synced { .. } | SyncStatus::Locked
+                );
+                if !is_anchored {
+                    continue;
+                }
+                let pred_dur = project.clips[pred_idx].active_duration_seconds();
+                if pred_dur < MIN_PREDECESSOR_DURATION_SEC {
+                    continue;
+                }
+                let Some(pred_tc_rt) = project.clips[pred_idx].media.start_timecode else {
+                    continue;
+                };
+                let pred_end_tc = pred_tc_rt.to_seconds() + pred_dur;
+                let mut diff = (cand_tc - pred_end_tc).abs();
+                if diff > SECONDS_PER_DAY * 0.5 {
+                    diff = (diff - SECONDS_PER_DAY).abs();
+                }
+                if diff <= CONTIGUITY_TOLERANCE_SEC {
+                    if best_pred.map(|(_, d)| diff < d).unwrap_or(true) {
+                        best_pred = Some((pred_idx, diff));
+                    }
+                }
+            }
+
+            let Some((pred_idx, _)) = best_pred else {
+                continue;
+            };
+
+            let target_start = project.clips[pred_idx].timeline_offset_seconds
+                + project.clips[pred_idx].active_duration_seconds();
+            let target_end = target_start + cand_dur;
+
+            // Refuse placement if it would overlap an existing synced/locked clip on the same track
+            let overlaps = project.clips.iter().enumerate().any(|(other_idx, other)| {
+                other_idx != cand_idx
+                    && other.track_id == cand_track
+                    && matches!(other.status, SyncStatus::Synced { .. } | SyncStatus::Locked)
+                    && (other.timeline_offset_seconds + other.active_duration_seconds())
+                        .min(target_end)
+                        - other.timeline_offset_seconds.max(target_start)
+                        > 0.05
+            });
+            if overlaps {
+                continue;
+            }
+
+            let pred_island = project.clips[pred_idx].island_id;
+            let cand_id = project.clips[cand_idx].id;
+            project.clips[cand_idx].timeline_offset_seconds = target_start;
+            project.clips[cand_idx].island_id = pred_island;
+            project.clips[cand_idx].status = SyncStatus::Synced {
+                confidence: SyncConfidence::High,
+                z_score: 25.0,
+            };
+            project.clips[cand_idx].sync_note =
+                Some("Spanned continuation (contiguous TC/BWF)".to_string());
+
+            if let Some(isl_id) = pred_island {
+                if let Some(isl) = project.islands.iter_mut().find(|i| i.id == isl_id) {
+                    if !isl.clip_ids.contains(&cand_id) {
+                        isl.clip_ids.push(cand_id);
+                    }
+                    let new_end = target_end.max(isl.start_seconds + isl.duration_seconds);
+                    isl.duration_seconds = (new_end - isl.start_seconds).max(0.0);
+                }
+            }
+
+            attached_this_pass += 1;
+            total_attached += 1;
+        }
+
+        if attached_this_pass == 0 {
+            break;
+        }
+    }
+
+    total_attached
 }
 
 /// Prepare a synced project for export using all configured timeline cleanups
@@ -1449,12 +1592,21 @@ mod tests {
             .sync_project(&mut project, &decoder, &cancel, |_| {})
             .unwrap();
 
-        // 3 unique sources (zoom, cam_a, drone) -> 3 misses, 1 in-memory dedup hit for cam_a_dup
-        assert_eq!(metrics.cache_misses, 3);
+        // 2 audio-bearing unique sources (zoom, cam_a) -> 2 misses, 1 in-memory dedup hit for cam_a_dup.
+        // The 0-channel drone clip is fast-skipped with zero decode CPU!
+        assert_eq!(metrics.cache_misses, 2);
         assert_eq!(metrics.cache_hits, 1);
         assert_eq!(metrics.synced_clips, 3);
         assert_eq!(metrics.unmatched_clips, 1);
         assert_eq!(project.clips[3].status, SyncStatus::Unmatched);
+        assert!(
+            project.clips[3]
+                .sync_note
+                .as_deref()
+                .is_some_and(|msg| msg.contains("No audio track")),
+            "expected explicit no-audio diagnostic, got {:?}",
+            project.clips[3].sync_note
+        );
 
         let offset =
             project.clips[1].timeline_offset_seconds - project.clips[0].timeline_offset_seconds;
@@ -1722,5 +1874,56 @@ mod tests {
         assert!(rec_baked.drift_warning.is_none());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn spanned_continuations_stitch_seamlessly_across_three_parts() {
+        let mut project = Project::new("Spanned Ceremony", FrameRate::Fps23_976);
+        let t_rec = project.add_track("Zoom F6", TrackKind::ExternalAudio);
+
+        let mk = |name: &str, tc_sec: f64, dur: f64| sync_model::MediaMetadata {
+            path: PathBuf::from(format!("/Volumes/Zoom/{name}")),
+            file_size: 2_000_000_000,
+            sample_rate: 48_000,
+            channels: 2,
+            duration_seconds: dur,
+            frame_rate: None,
+            start_timecode: Some(sync_model::RationalTime::from_seconds_quantized(
+                tc_sec, 48_000,
+            )),
+            ..Default::default()
+        };
+
+        let c1 = project.add_clip(t_rec, "ZOOM0001_01.WAV", mk("ZOOM0001_01.WAV", 3600.0, 120.0), "h1".into());
+        let c2 = project.add_clip(t_rec, "ZOOM0001_02.WAV", mk("ZOOM0001_02.WAV", 3720.0, 120.0), "h2".into());
+        let c3 = project.add_clip(t_rec, "ZOOM0001_03.WAV", mk("ZOOM0001_03.WAV", 3840.02, 90.0), "h3".into());
+        let c_unrel = project.add_clip(t_rec, "ZOOM0002.WAV", mk("ZOOM0002.WAV", 7200.0, 60.0), "h4".into());
+
+        // Part 1 synced at timeline offset 10.0s in Island 0; Parts 2 & 3 were quiet/unmatched
+        project.clips[c1.0 as usize].timeline_offset_seconds = 10.0;
+        project.clips[c1.0 as usize].status = SyncStatus::Synced {
+            confidence: SyncConfidence::High,
+            z_score: 30.0,
+        };
+        project.clips[c1.0 as usize].island_id = Some(sync_model::IslandId(0));
+        project.clips[c2.0 as usize].status = SyncStatus::Unmatched;
+        project.clips[c3.0 as usize].status = SyncStatus::Unmatched;
+        project.clips[c_unrel.0 as usize].status = SyncStatus::Unmatched;
+        project.islands.push(sync_model::SyncIsland {
+            id: sync_model::IslandId(0),
+            name: "Group 1".into(),
+            clip_ids: vec![c1],
+            start_seconds: 10.0,
+            duration_seconds: 120.0,
+            estimated_wall_time_unix: None,
+        });
+
+        let attached = attach_spanned_continuations(&mut project);
+        assert_eq!(attached, 2, "Parts 2 and 3 should chain seamlessly onto Part 1");
+        assert!((project.clips[c2.0 as usize].timeline_offset_seconds - 130.0).abs() < 1e-6);
+        assert!((project.clips[c3.0 as usize].timeline_offset_seconds - 250.0).abs() < 1e-6);
+        assert_eq!(project.clips[c_unrel.0 as usize].status, SyncStatus::Unmatched);
+        assert_eq!(project.islands[0].clip_ids.len(), 3);
+        assert!((project.islands[0].duration_seconds - 330.0).abs() < 1e-6);
     }
 }

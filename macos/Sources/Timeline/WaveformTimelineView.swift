@@ -6,6 +6,15 @@ public enum TimelineClipContextAction: Sendable {
     case showInfo(UInt32)
     case revealInFinder(UInt32)
     case toggleLock(UInt32)
+    case removeClip(UInt32)
+}
+
+public enum TimelineTrackContextAction: Sendable {
+    case rename(trackId: UInt32, currentName: String)
+    case addMedia(trackId: UInt32)
+    case mergeInto(sourceTrackId: UInt32, targetTrackId: UInt32)
+    case toggleLock(trackId: UInt32)
+    case removeTrack(trackId: UInt32)
 }
 
 /// DaVinci Studio Flat Dark Metal Timeline Map + Synchronized AppKit Track Headers.
@@ -36,6 +45,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
     public let onViewportWidthChange: (CGFloat) -> Void
     public let onViewportSizeChange: (CGSize) -> Void
     public let onClipContextAction: (TimelineClipContextAction) -> Void
+    public let onTrackContextAction: (TimelineTrackContextAction) -> Void
+    public let onDropURLsOnTrack: ([URL], UInt32) -> Void
     public let onZoomToFit: () -> Void
     public let onToggleScratchMute: (UInt32) -> Void
     public let onToggleTrackLock: (UInt32) -> Void
@@ -59,6 +70,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
         onViewportWidthChange: @escaping (CGFloat) -> Void = { _ in },
         onViewportSizeChange: @escaping (CGSize) -> Void = { _ in },
         onClipContextAction: @escaping (TimelineClipContextAction) -> Void = { _ in },
+        onTrackContextAction: @escaping (TimelineTrackContextAction) -> Void = { _ in },
+        onDropURLsOnTrack: @escaping ([URL], UInt32) -> Void = { _, _ in },
         onZoomToFit: @escaping () -> Void = {},
         onToggleScratchMute: @escaping (UInt32) -> Void = { _ in },
         onToggleTrackLock: @escaping (UInt32) -> Void = { _ in }
@@ -81,6 +94,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
         self.onViewportWidthChange = onViewportWidthChange
         self.onViewportSizeChange = onViewportSizeChange
         self.onClipContextAction = onClipContextAction
+        self.onTrackContextAction = onTrackContextAction
+        self.onDropURLsOnTrack = onDropURLsOnTrack
         self.onZoomToFit = onZoomToFit
         self.onToggleScratchMute = onToggleScratchMute
         self.onToggleTrackLock = onToggleTrackLock
@@ -119,6 +134,8 @@ public struct WaveformTimelineView: NSViewRepresentable {
         canvas.onZoomToFit = onZoomToFit
         header.onToggleScratchMute = onToggleScratchMute
         header.onToggleTrackLock = onToggleTrackLock
+        header.onTrackContextAction = onTrackContextAction
+        header.onDropURLsOnTrack = onDropURLsOnTrack
         container.onViewportWidthChange = onViewportWidthChange
         container.onViewportSizeChange = onViewportSizeChange
 
@@ -519,12 +536,17 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
     )
 
     private var tooltipTag: NSView.ToolTipTag?
+    var onTrackContextAction: ((TimelineTrackContextAction) -> Void)?
+    var onDropURLsOnTrack: (([URL], UInt32) -> Void)?
+    private var contextMenuTrackId: UInt32?
+    private var dragHoverTrackId: UInt32?
 
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
+        registerForDraggedTypes([.fileURL])
     }
 
     required init?(coder: NSCoder) {
@@ -552,6 +574,143 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
         } else if let row = hitTestMuteButtonRow(at: pt) {
             onToggleScratchMute?(row.id)
         }
+    }
+
+    private func hitTestTrackRow(at pt: NSPoint) -> TimelineTrackRow? {
+        guard pt.y > TimelineLayout.rulerHeight else { return nil }
+        for row in rows {
+            let rowRect = CGRect(x: 0, y: row.y - scrollY, width: bounds.width, height: row.height)
+            if rowRect.contains(pt) {
+                return row
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Drag & Drop onto Specific Track Header (e.g. Card 2 -> Cam A)
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        return updateDragHover(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        return updateDragHover(sender)
+    }
+
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        if dragHoverTrackId != nil {
+            dragHoverTrackId = nil
+            needsDisplay = true
+        }
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let targetId = dragHoverTrackId
+        dragHoverTrackId = nil
+        needsDisplay = true
+        guard !isSyncing, let trackId = targetId else { return false }
+        let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [
+            .urlReadingFileURLsOnly: true
+        ]) as? [URL]) ?? []
+        guard !urls.isEmpty else { return false }
+        onDropURLsOnTrack?(urls, trackId)
+        return true
+    }
+
+    private func updateDragHover(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard !isSyncing else { return [] }
+        let pt = convert(sender.draggingLocation, from: nil)
+        let hovered = hitTestTrackRow(at: pt)?.id
+        if hovered != dragHoverTrackId {
+            dragHoverTrackId = hovered
+            needsDisplay = true
+        }
+        return hovered != nil ? .copy : []
+    }
+
+    // MARK: - Track Header Right-Click Context Menu
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        guard !isSyncing else { return nil }
+        let pt = convert(event.locationInWindow, from: nil)
+        guard let row = hitTestTrackRow(at: pt) else { return nil }
+        contextMenuTrackId = row.id
+
+        let menu = NSMenu()
+
+        let renameItem = NSMenuItem(title: "Rename Track...", action: #selector(ctxRenameTrack), keyEquivalent: "")
+        renameItem.target = self
+        menu.addItem(renameItem)
+
+        let addMediaItem = NSMenuItem(title: "Add Media to Track...", action: #selector(ctxAddMediaToTrack), keyEquivalent: "")
+        addMediaItem.target = self
+        menu.addItem(addMediaItem)
+
+        let mergeTargets = rows.filter { $0.id != row.id && $0.track.kind == row.track.kind }
+        if !mergeTargets.isEmpty {
+            let mergeParent = NSMenuItem(title: "Merge into Track", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for target in mergeTargets {
+                let item = NSMenuItem(
+                    title: "\(target.badgeLabel)  \(target.track.name)",
+                    action: #selector(ctxMergeTrack(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = NSNumber(value: target.id)
+                sub.addItem(item)
+            }
+            mergeParent.submenu = sub
+            menu.addItem(mergeParent)
+        }
+
+        menu.addItem(.separator())
+
+        let isLocked = lockedTrackIds.contains(row.id)
+        let lockItem = NSMenuItem(
+            title: isLocked ? "Unlock Track" : "Lock Track as Sync Anchor",
+            action: #selector(ctxToggleTrackLock),
+            keyEquivalent: ""
+        )
+        lockItem.target = self
+        menu.addItem(lockItem)
+
+        menu.addItem(.separator())
+
+        let removeItem = NSMenuItem(title: "Remove Track", action: #selector(ctxRemoveTrack), keyEquivalent: "")
+        removeItem.target = self
+        menu.addItem(removeItem)
+
+        return menu
+    }
+
+    @objc private func ctxRenameTrack() {
+        guard let tid = contextMenuTrackId,
+              let row = rows.first(where: { $0.id == tid })
+        else { return }
+        onTrackContextAction?(.rename(trackId: tid, currentName: row.track.name))
+    }
+
+    @objc private func ctxAddMediaToTrack() {
+        guard let tid = contextMenuTrackId else { return }
+        onTrackContextAction?(.addMedia(trackId: tid))
+    }
+
+    @objc private func ctxMergeTrack(_ sender: NSMenuItem) {
+        guard let srcTid = contextMenuTrackId,
+              let num = sender.representedObject as? NSNumber
+        else { return }
+        onTrackContextAction?(.mergeInto(sourceTrackId: srcTid, targetTrackId: num.uint32Value))
+    }
+
+    @objc private func ctxToggleTrackLock() {
+        guard let tid = contextMenuTrackId else { return }
+        onTrackContextAction?(.toggleLock(trackId: tid))
+    }
+
+    @objc private func ctxRemoveTrack() {
+        guard let tid = contextMenuTrackId else { return }
+        onTrackContextAction?(.removeTrack(trackId: tid))
     }
 
     func view(
@@ -637,6 +796,13 @@ final class ReadOnlyTrackHeaderNSView: NSView, NSViewToolTipOwner {
 
             ctx.setFillColor(DesignTokens.Colors.timelineHeaderRowNS.cgColor)
             ctx.fill(rowRect)
+            if dragHoverTrackId == row.id {
+                ctx.setFillColor(NSColor(calibratedRed: 0.176, green: 0.482, blue: 0.941, alpha: 0.24).cgColor)
+                ctx.fill(rowRect)
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.176, green: 0.482, blue: 0.941, alpha: 0.95).cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.stroke(rowRect.insetBy(dx: 1.0, dy: 1.0))
+            }
 
             // Bottom row divider
             ctx.setStrokeColor(DesignTokens.Colors.timelineLaneSeparatorNS.cgColor)
@@ -1223,9 +1389,21 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
         return nil
     }
 
-    // MARK: - Click Inspection & Context Menu
+    // MARK: - Click Inspection, Delete Key & Context Menu
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        // Delete (51) or Forward Delete (117) removes the selected clip cleanly
+        if (event.keyCode == 51 || event.keyCode == 117), let cid = selectedClipId {
+            onClipContextAction?(.removeClip(cid))
+            return
+        }
+        super.keyDown(with: event)
+    }
 
     override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
         let pt = convert(event.locationInWindow, from: nil)
         let vis = visibleRect
         if pt.y <= vis.minY + TimelineLayout.rulerHeight {
@@ -1260,6 +1438,12 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
             let revealItem = NSMenuItem(title: "Reveal in Finder", action: #selector(ctxRevealInFinder), keyEquivalent: "")
             revealItem.target = self
             menu.addItem(revealItem)
+
+            menu.addItem(.separator())
+
+            let removeItem = NSMenuItem(title: "Remove Clip", action: #selector(ctxRemoveClip), keyEquivalent: "")
+            removeItem.target = self
+            menu.addItem(removeItem)
         } else {
             let fitItem = NSMenuItem(title: "Fit Timeline to Window", action: #selector(ctxZoomToFit), keyEquivalent: "")
             fitItem.target = self
@@ -1281,6 +1465,11 @@ final class ReadOnlyTimelineCanvasNSView: NSView {
     @objc private func ctxRevealInFinder() {
         guard let cid = contextMenuClipId else { return }
         onClipContextAction?(.revealInFinder(cid))
+    }
+
+    @objc private func ctxRemoveClip() {
+        guard let cid = contextMenuClipId else { return }
+        onClipContextAction?(.removeClip(cid))
     }
 
     @objc private func ctxZoomToFit() {

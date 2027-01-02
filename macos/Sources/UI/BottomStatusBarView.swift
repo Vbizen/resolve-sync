@@ -26,8 +26,16 @@ struct BottomStatusBarView: View {
                     .font(DesignTokens.Typography.monoMetric)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                if progress.isImporting {
+                    Button("Cancel") {
+                        vm.cancelImport()
+                    }
+                    .buttonStyle(.plain)
+                    .font(DesignTokens.Typography.caption.weight(.semibold))
+                    .foregroundStyle(DesignTokens.Colors.stopRedAccent)
+                }
             } else if vm.snapshot.clips.isEmpty {
-                Text("Ready — XML, FCPXML, OTIO, or AAF")
+                Text("Ready — drop a timeline or camera folders")
                     .font(DesignTokens.Typography.caption)
                     .foregroundStyle(.secondary)
             } else {

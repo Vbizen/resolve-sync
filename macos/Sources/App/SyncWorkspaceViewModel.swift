@@ -497,6 +497,133 @@ public final class SyncWorkspaceViewModel {
             : "Unlocked '\(clip.name)'."
     }
 
+    // MARK: - Direct-Media Track & Clip Hygiene + Editable Timeline Properties
+
+    @ObservationIgnored private var userCustomizedTimelineMetadata = false
+
+    public var isDirectMediaProject: Bool {
+        snapshot.importedFormat == .directMedia && !snapshot.clips.isEmpty
+    }
+
+    public func renameTrack(trackId: UInt32, newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !progress.isSyncing, !trimmed.isEmpty else { return }
+        do {
+            try session.renameTrack(trackId: trackId, newName: trimmed)
+            snapshot = session.snapshot()
+            rebuildDerivedStats()
+            hasUnsavedChanges = true
+            scheduleBackgroundAutosave()
+            statusBanner = "Renamed track to '\(trimmed)'."
+        } catch {
+            statusBanner = "Unable to rename track: \(error.localizedDescription)"
+        }
+    }
+
+    public func mergeTrack(sourceTrackId: UInt32, into targetTrackId: UInt32) {
+        guard !progress.isSyncing, sourceTrackId != targetTrackId else { return }
+        let srcName = snapshot.tracks.first(where: { $0.id == sourceTrackId })?.name ?? "Track \(sourceTrackId + 1)"
+        let dstName = snapshot.tracks.first(where: { $0.id == targetTrackId })?.name ?? "Track \(targetTrackId + 1)"
+        if let beforeJson = try? session.serializeProjectJson() {
+            undoSyncProjectJson = beforeJson
+            canUndoSync = true
+        }
+        do {
+            try session.mergeTracks(sourceTrackId: sourceTrackId, targetTrackId: targetTrackId)
+            snapshot = session.snapshot()
+            if trackHeightPreset == .fillWindow {
+                applyFillWindowHeights()
+            } else {
+                rebuildDerivedStats()
+            }
+            hasUnsavedChanges = true
+            scheduleBackgroundAutosave()
+            statusBanner = "Merged '\(srcName)' into '\(dstName)'."
+        } catch {
+            statusBanner = "Unable to merge tracks: \(error.localizedDescription)"
+        }
+    }
+
+    public func removeTrack(trackId: UInt32) {
+        guard !progress.isSyncing else { return }
+        let trackName = snapshot.tracks.first(where: { $0.id == trackId })?.name ?? "Track \(trackId + 1)"
+        if let beforeJson = try? session.serializeProjectJson() {
+            undoSyncProjectJson = beforeJson
+            canUndoSync = true
+        }
+        do {
+            try session.deleteTrack(trackId: trackId)
+            if let sel = selectedClipId, !session.snapshot().clips.contains(where: { $0.id == sel }) {
+                selectedClipId = nil
+            }
+            snapshot = session.snapshot()
+            if snapshot.clips.isEmpty {
+                userCustomizedTimelineMetadata = false
+            }
+            if trackHeightPreset == .fillWindow {
+                applyFillWindowHeights()
+            } else {
+                rebuildDerivedStats()
+            }
+            hasUnsavedChanges = !snapshot.clips.isEmpty
+            scheduleBackgroundAutosave()
+            statusBanner = "Removed track '\(trackName)'."
+        } catch {
+            statusBanner = "Unable to remove track: \(error.localizedDescription)"
+        }
+    }
+
+    public func removeClip(clipId: UInt32) {
+        guard !progress.isSyncing,
+              let clip = snapshot.clips.first(where: { $0.id == clipId })
+        else { return }
+        if let beforeJson = try? session.serializeProjectJson() {
+            undoSyncProjectJson = beforeJson
+            canUndoSync = true
+        }
+        do {
+            try session.removeClip(clipId: clipId)
+            if selectedClipId == clipId {
+                selectedClipId = nil
+            }
+            snapshot = session.snapshot()
+            if snapshot.clips.isEmpty {
+                userCustomizedTimelineMetadata = false
+            }
+            rebuildDerivedStats()
+            hasUnsavedChanges = !snapshot.clips.isEmpty
+            scheduleBackgroundAutosave()
+            statusBanner = "Removed '\(clip.name)'."
+        } catch {
+            statusBanner = "Unable to remove clip: \(error.localizedDescription)"
+        }
+    }
+
+    public func updateTimelineMetadata(
+        width: UInt32,
+        height: UInt32,
+        fps: FfiFrameRate,
+        dropFrame: Bool,
+        startTimecodeSeconds: Double
+    ) {
+        guard !progress.isSyncing else { return }
+        userCustomizedTimelineMetadata = true
+        session.setTimelineMetadata(
+            width: width,
+            height: height,
+            fps: fps,
+            dropFrame: dropFrame,
+            startTimecodeSeconds: startTimecodeSeconds
+        )
+        snapshot = session.snapshot()
+        rebuildDerivedStats()
+        hasUnsavedChanges = true
+        scheduleBackgroundAutosave()
+        let fpsText = FrameRateFormatting.label(for: fps)
+        let dfText = dropFrame ? " DF" : ""
+        statusBanner = "Updated timeline to \(width)×\(height) · \(fpsText)\(dfText) fps."
+    }
+
     // MARK: - Background Atomic Autosave & Crash Recovery
 
     private func scheduleBackgroundAutosave() {
@@ -709,27 +836,198 @@ public final class SyncWorkspaceViewModel {
         clearAutosaveRecovery()
     }
 
-    // MARK: - Instant 4-Format Timeline Import (.otio, .fcpxml/.fcpxmld, .xml, .aaf, .syncproj)
+    // MARK: - Unified Import (Timelines + Direct Camera Folders & Loose Media Files)
 
     public func handleOpenedURL(_ url: URL) {
-        importTimelineURLs([url])
+        importDroppedOrPickedURLs([url])
     }
 
     public func importTimelineURLs(_ urls: [URL]) {
-        guard let url = urls.first(where: {
-            Self.supportedTimelineExtensions.contains($0.pathExtension.lowercased())
-        }) else {
-            statusBanner = "Drop or import a timeline file (.otio, .fcpxml, .fcpxmld, .xml, .aaf, or .syncproj)."
+        importDroppedOrPickedURLs(urls)
+    }
+
+    public func importDroppedOrPickedURLs(_ urls: [URL], targetTrackId: UInt32? = nil) {
+        guard !urls.isEmpty else { return }
+        guard !progress.isSyncing, !progress.isImporting else {
+            statusBanner = "Wait for the current operation to finish before importing."
             return
         }
 
-        let ext = url.pathExtension.lowercased()
-        if ext == "syncproj" {
-            openProjectAsync(from: url)
-            return
-        }
+        let targetTrack = targetTrackId.flatMap { tid in snapshot.tracks.first(where: { $0.id == tid }) }
+        let targetTrackName = targetTrack?.name
+        let targetTrackKind = targetTrack?.kind
+        let hasExistingClips = !snapshot.clips.isEmpty
+        let wasEmpty = snapshot.clips.isEmpty
+        let preserveManual = userCustomizedTimelineMetadata
+        let activeSession = session
+        let activeDecoder = decoder
+        let vmRef = WeakViewModelBox(self)
 
-        importTimeline(from: url)
+        importGeneration &+= 1
+        let gen = importGeneration
+        progress.isImporting = true
+        progress.progressText = "Scanning files..."
+        statusBanner = nil
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let plan = MediaIntakePlanner.plan(
+                urls: urls,
+                targetTrackId: targetTrackId,
+                targetTrackName: targetTrackName,
+                targetTrackKind: targetTrackKind
+            )
+
+            // 1) ResolveSync .syncproj project file
+            if let projURL = plan.projectURLs.first, plan.trackBatches.isEmpty {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.openProjectAsync(from: projURL)
+                    }
+                }
+                return
+            }
+
+            // 2) Timeline XML / FCPXML / OTIO / AAF
+            if let timelineURL = plan.timelineURLs.first, plan.trackBatches.isEmpty {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        if hasExistingClips {
+                            TimelinePanels.confirmReplaceWithTimeline(vm: vm, url: timelineURL)
+                        } else {
+                            vm.importTimeline(from: timelineURL)
+                        }
+                    }
+                }
+                return
+            }
+
+            // 3) Direct Media / Camera Folders / Loose Files
+            guard !plan.trackBatches.isEmpty else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.statusBanner = "No supported timeline or media files found in selection."
+                    }
+                }
+                return
+            }
+
+            let listener = ProgressForwarder { prog in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen, vm.progress.isImporting else { return }
+                        vm.progress.progressText = "Probing media (\(prog.completed)/\(prog.total))..."
+                    }
+                }
+            }
+
+            do {
+                if wasEmpty, let suggested = plan.suggestedProjectName, !suggested.isEmpty {
+                    activeSession.setProjectName(name: suggested)
+                }
+
+                let report = try activeSession.batchImportMediaTracks(
+                    batches: plan.trackBatches,
+                    decoder: activeDecoder,
+                    progress: listener,
+                    preserveManualTimelineSettings: preserveManual
+                )
+
+                let finalSnap = activeSession.snapshot()
+                let meta = Self.collectPostLoadMetadata(session: activeSession, snapshot: finalSnap)
+                let firstDirURL: URL? = urls.first.map { u in
+                    var isDir: ObjCBool = false
+                    if urls.count == 1,
+                       FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir),
+                       isDir.boolValue
+                    {
+                        return u
+                    }
+                    return u.deletingLastPathComponent()
+                }
+
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.snapshot = finalSnap
+                        vm.mipmaps = meta.mipmaps
+                        vm.offlineClipIds = meta.offlineClipIds
+                        vm.totalMediaBytes = meta.totalMediaBytes
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.hasUnsavedChanges = !finalSnap.clips.isEmpty
+                        vm.hasRecoverableAutosave = false
+
+                        if wasEmpty {
+                            vm.userCustomizedTimelineMetadata = false
+                            vm.currentProjectURL = nil
+                            vm.undoSyncProjectJson = nil
+                            vm.canUndoSync = false
+                            vm.exportConfig.prefill(
+                                from: firstDirURL,
+                                timelineName: finalSnap.name,
+                                importedFormat: finalSnap.importedFormat,
+                                importedFormatVersion: nil
+                            )
+                            if let dir = firstDirURL, FileManager.default.isWritableFile(atPath: dir.path) {
+                                vm.exportConfig.directoryURL = dir
+                            }
+                        }
+
+                        if vm.trackHeightPreset == .fillWindow {
+                            vm.applyFillWindowHeights()
+                        } else {
+                            vm.rebuildDerivedStats()
+                        }
+                        if wasEmpty {
+                            vm.zoomToFitTimeline()
+                        }
+                        vm.scheduleBackgroundAutosave()
+
+                        var notes: [String] = []
+                        if report.skippedDuplicates > 0 {
+                            notes.append("\(report.skippedDuplicates) duplicate(s) skipped")
+                        }
+                        if plan.skippedJunkCount > 0 {
+                            notes.append("\(plan.skippedJunkCount) proxy/non-media skipped")
+                        }
+                        if report.failedFiles > 0 {
+                            notes.append("\(report.failedFiles) unreadable")
+                        }
+                        let noteStr = notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))"
+
+                        if report.addedClips == 0 {
+                            vm.statusBanner = report.skippedDuplicates > 0
+                                ? "All \(report.skippedDuplicates) file(s) are already in this workspace."
+                                : "No playable media files could be added\(noteStr)."
+                        } else if let tName = targetTrackName {
+                            vm.statusBanner = "Added \(report.addedClips) clip(s) to '\(tName)'\(noteStr)."
+                        } else {
+                            let trackWord = finalSnap.tracks.count == 1 ? "track" : "tracks"
+                            vm.statusBanner = "Added \(report.addedClips) clip(s) across \(finalSnap.tracks.count) \(trackWord)\(noteStr) — click Synchronize."
+                        }
+                    }
+                }
+            } catch {
+                let message = error.localizedDescription
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.progress.isImporting = false
+                        vm.progress.progressText = "Ready"
+                        vm.statusBanner = "Media import stopped: \(message)"
+                    }
+                }
+            }
+        }
     }
 
     /// Instant (< 100 ms) timeline import for `.otio`, `.fcpxml`, `.fcpxmld`, `.xml`, and `.aaf`.
@@ -766,6 +1064,7 @@ public final class SyncWorkspaceViewModel {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let vm = vmRef.value, vm.importGeneration == gen else { return }
+                        vm.userCustomizedTimelineMetadata = false
                         vm.replaceSession(imported, snapshot: finalSnap, metadata: meta, projectURL: nil, sourceURL: url)
                         vm.undoSyncProjectJson = nil
                         vm.canUndoSync = false
@@ -796,7 +1095,7 @@ public final class SyncWorkspaceViewModel {
         }
     }
 
-    // MARK: - Sync Execution & Smart Re-Sync
+    // MARK: - Sync Execution & Smart Incremental / Re-Sync
 
     private static func formatDurationMs(_ ms: UInt64) -> String {
         if ms < 1000 { return "\(ms) ms" }
@@ -804,6 +1103,24 @@ public final class SyncWorkspaceViewModel {
     }
 
     public func runSync() {
+        // Auto-Incremental Sync: if clips were already synced and new camera/audio clips were
+        // dropped afterwards, lock existing verified clips as anchors and sync only the new clips!
+        if derived.hasCompletedSync && session.hasPendingClips() {
+            if let beforeJson = try? session.serializeProjectJson() {
+                undoSyncProjectJson = beforeJson
+                canUndoSync = true
+            }
+            let locked = session.lockVerifiedClips()
+            if locked > 0 {
+                snapshot = session.snapshot()
+                rebuildDerivedStats()
+                runSyncInternal(
+                    overrideMode: nil,
+                    bannerOverridePrefix: "Incremental Sync (kept \(locked) locked)"
+                )
+                return
+            }
+        }
         runSyncInternal(overrideMode: nil, bannerOverridePrefix: nil)
     }
 
@@ -946,6 +1263,15 @@ public final class SyncWorkspaceViewModel {
 
     public func cancelSync() {
         session.cancelSync()
+    }
+
+    public func cancelImport() {
+        guard progress.isImporting else { return }
+        importGeneration &+= 1
+        session.cancelSync()
+        progress.isImporting = false
+        progress.progressText = "Ready"
+        statusBanner = "Media import cancelled."
     }
 
     // MARK: - Disk Cache Management (2 GB Cap + User-Triggered Clear)

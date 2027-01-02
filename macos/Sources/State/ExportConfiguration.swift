@@ -197,7 +197,7 @@ public final class ExportConfiguration {
 
     public var resolvedSingleFormat: ExportFormat {
         if format == .auto {
-            return detectedSourceFormat ?? Self.loadLastSuccessfulFormat() ?? .otio
+            return detectedSourceFormat ?? Self.loadLastSuccessfulFormat() ?? .fcpxml
         }
         return format
     }

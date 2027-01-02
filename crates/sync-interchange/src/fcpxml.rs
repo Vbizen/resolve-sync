@@ -1917,6 +1917,7 @@ pub fn parse_fcpxml(xml: &str) -> Result<Project, InterchangeError> {
                 is_interlaced: false,
                 audio_stream_count: None,
                 channel_layout: None,
+                ..Default::default()
             };
             let cid: ClipId = project.add_clip(track_id, pl.name.clone(), meta, content_hash);
             let c = &mut project.clips[cid.0 as usize];

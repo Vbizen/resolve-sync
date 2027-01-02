@@ -85,6 +85,7 @@ public enum FFmpegFallback {
 
         var durationSec: Double = 0
         var timecodeTag: String? = nil
+        var cameraDeviceId: String? = nil
         if let fmt = json["format"] as? [String: Any] {
             if let durStr = fmt["duration"] as? String,
                let d = Double(durStr), d.isFinite, d > 0
@@ -93,11 +94,22 @@ public enum FFmpegFallback {
             }
             if let tags = fmt["tags"] as? [String: Any] {
                 timecodeTag = TimecodeParsers.extractTimecodeTag(from: tags)
+                for key in ["com.apple.quicktime.model", "model", "originator", "encoder"] {
+                    if let val = tags[key] as? String {
+                        let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !t.isEmpty && !t.lowercased().hasPrefix("lavf") {
+                            cameraDeviceId = t
+                            break
+                        }
+                    }
+                }
             }
         }
 
         var detectedFps: FfiFrameRate? = nil
         var isVfr = false
+        var videoWidth: UInt32? = nil
+        var videoHeight: UInt32? = nil
         var sampleRate: UInt32 = 48_000
         var totalChannels: Int = 0
         var sawAudioStream = false
@@ -132,6 +144,17 @@ public enum FFmpegFallback {
                             isVfr = true
                         }
                     }
+                    if var w = stream["width"] as? Int, var h = stream["height"] as? Int, w > 0, h > 0 {
+                        if let tags = stream["tags"] as? [String: Any],
+                           let rotStr = tags["rotate"] as? String,
+                           let rot = Int(rotStr),
+                           abs(rot) % 180 == 90
+                        {
+                            swap(&w, &h)
+                        }
+                        videoWidth = UInt32(w)
+                        videoHeight = UInt32(h)
+                    }
                 } else if codecType == "audio" {
                     sawAudioStream = true
                     if let srStr = stream["sample_rate"] as? String, let sr = UInt32(srStr), sr > 0 {
@@ -164,7 +187,10 @@ public enum FFmpegFallback {
             startTimecodeSeconds: startTcSeconds,
             creationTimestampUnix: creationUnix,
             audioLtcSeconds: nil,
-            isVfr: isVfr
+            isVfr: isVfr,
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            cameraDeviceId: cameraDeviceId
         )
     }
 

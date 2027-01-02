@@ -21,6 +21,9 @@ private struct AVAssetHeaderProbe: Sendable {
     let sampleRate: UInt32
     let channels: UInt16
     let creationTimestampUnix: Int64?
+    let videoWidth: UInt32?
+    let videoHeight: UInt32?
+    let cameraDeviceId: String?
 }
 
 private func runBlockingAsync<T: Sendable>(
@@ -369,9 +372,11 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     )
                 }
 
-                // Video frame rate & Variable Frame Rate (VFR) detection
+                // Video frame rate, display dimensions (with rotation), & VFR detection
                 var detectedFps: FfiFrameRate? = nil
                 var isVfr = false
+                var videoWidth: UInt32? = nil
+                var videoHeight: UInt32? = nil
                 let videoTracks = try await asset.loadTracks(withMediaType: .video)
                 if let videoTrack = videoTracks.first {
                     let nominal = Double(try await videoTrack.load(.nominalFrameRate))
@@ -384,6 +389,34 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                                 if maxInstantFps > nominal * 1.15 && (maxInstantFps - nominal) > 2.5 {
                                     isVfr = true
                                 }
+                            }
+                        }
+                    }
+                    if let rawSize = try? await videoTrack.load(.naturalSize),
+                       rawSize.width > 0, rawSize.height > 0
+                    {
+                        let transform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+                        let transformed = rawSize.applying(transform)
+                        let w = Int(abs(transformed.width).rounded())
+                        let h = Int(abs(transformed.height).rounded())
+                        if w > 0 && h > 0 {
+                            videoWidth = UInt32(w)
+                            videoHeight = UInt32(h)
+                        }
+                    }
+                }
+
+                // QuickTime / MP4 camera model metadata (iPhone, Canon, Panasonic, DJI, GoPro)
+                var cameraDeviceId: String? = nil
+                if let commonMeta = try? await asset.load(.commonMetadata) {
+                    for item in commonMeta {
+                        if item.commonKey == .commonKeyModel,
+                           let val = try? await item.load(.stringValue)
+                        {
+                            let t = val.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !t.isEmpty {
+                                cameraDeviceId = t
+                                break
                             }
                         }
                     }
@@ -435,7 +468,10 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     quickTimeTimecodeSeconds: qtTimecode,
                     sampleRate: sampleRate,
                     channels: channels,
-                    creationTimestampUnix: creationUnix
+                    creationTimestampUnix: creationUnix,
+                    videoWidth: videoWidth,
+                    videoHeight: videoHeight,
+                    cameraDeviceId: cameraDeviceId
                 )
             }
 
@@ -456,6 +492,8 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                     fallbackFps: avProbe.frameRate
                 )
             }
+            let cameraDeviceId = avProbe.cameraDeviceId
+                ?? TimecodeParsers.readSonyCameraDeviceId(url: url)
 
             return FfiMediaMetadata(
                 path: path,
@@ -467,7 +505,10 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
                 startTimecodeSeconds: startTcSeconds,
                 creationTimestampUnix: avProbe.creationTimestampUnix,
                 audioLtcSeconds: nil,
-                isVfr: avProbe.isVfr
+                isVfr: avProbe.isVfr,
+                videoWidth: avProbe.videoWidth,
+                videoHeight: avProbe.videoHeight,
+                cameraDeviceId: cameraDeviceId
             )
         } catch {
             if let ffprobe = resolveFFprobePath(),
@@ -586,6 +627,9 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
         let startTcSeconds: Double? = (ext == "wav" || ext == "bwf")
             ? TimecodeParsers.readBwfTimecodeSeconds(url: url, sampleRate: fileASBD.mSampleRate)
             : nil
+        let bwfOriginator: String? = (ext == "wav" || ext == "bwf")
+            ? TimecodeParsers.readBwfOriginator(url: url)
+            : nil
 
         return FfiMediaMetadata(
             path: path,
@@ -597,7 +641,10 @@ public final class AVFoundationMediaDecoder: ForeignMediaDecoder, @unchecked Sen
             startTimecodeSeconds: startTcSeconds,
             creationTimestampUnix: creationUnix,
             audioLtcSeconds: nil,
-            isVfr: false
+            isVfr: false,
+            videoWidth: nil,
+            videoHeight: nil,
+            cameraDeviceId: bwfOriginator
         )
     }
 

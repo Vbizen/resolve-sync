@@ -668,6 +668,19 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     
     func addTrack(name: String, kind: FfiTrackKind)  -> UInt32
     
+    /**
+     * High-speed batch direct-media import for whole-shoot camera folders and loose files:
+     * - Canonical-path deduplication (skips re-dropped files while preserving identical Sony
+     * filenames in distinct camera folders).
+     * - Persistent disk probe cache keyed by BLAKE3(`canonical_path|file_size|mtime_nanos`)
+     * so re-dropping 500+ raw files completes in `< 50 ms` with zero media re-reads.
+     * - Parallel probing via Rayon with cancellation support and live progress reporting.
+     * - Auto-infers smart base cinema/broadcast FPS, max display resolution, sample rate,
+     * and `01:00:00:00` start timecode for direct-media shoots, without disturbing existing
+     * synced/locked clip offsets when appending additional cameras later.
+     */
+    func batchImportMediaTracks(batches: [FfiMediaTrackBatch], decoder: ForeignMediaDecoder, progress: ForeignProgressListener?, preserveManualTimelineSettings: Bool) throws  -> FfiBatchImportReport
+    
     func cancelSync() 
     
     /**
@@ -704,6 +717,12 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func hasAmwaAafSdk()  -> Bool
     
     /**
+     * Returns true if the project contains any `Pending` clips (e.g., newly dropped Camera 4
+     * appended to an already-synchronized project, triggering Auto-Incremental Sync).
+     */
+    func hasPendingClips()  -> Bool
+    
+    /**
      * Lay out every track's clips side-by-side chronologically.
      */
     func layoutTracksChronologically(gapSeconds: Double) 
@@ -721,6 +740,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
      */
     func lockVerifiedClips()  -> UInt32
     
+    /**
+     * Merge all clips from `source_track_id` into `target_track_id` and remove `source_track_id`.
+     */
+    func mergeTracks(sourceTrackId: UInt32, targetTrackId: UInt32) throws 
+    
     func pruneCache(maxBytes: UInt64) throws  -> UInt64
     
     /**
@@ -737,6 +761,11 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
      * and refusing ambiguous ties instead of silently linking the wrong camera clip.
      */
     func relinkMediaFolder(folderPath: String) throws  -> UInt32
+    
+    /**
+     * Remove a single clip by ID and compact remaining clip/island references cleanly.
+     */
+    func removeClip(clipId: UInt32) throws 
     
     func renameTrack(trackId: UInt32, newName: String) throws 
     
@@ -768,6 +797,12 @@ public protocol SyncSessionProtocol: AnyObject, Sendable {
     func setTimecodeSyncPolicy(policy: FfiTimecodeSyncPolicy) 
     
     func setTimelineFps(fps: FfiFrameRate) 
+    
+    /**
+     * Update timeline resolution, frame rate, drop-frame flag, and start timecode
+     * (used by the clickable top-bar subtitle popover on direct-media shoots).
+     */
+    func setTimelineMetadata(width: UInt32, height: UInt32, fps: FfiFrameRate, dropFrame: Bool, startTimecodeSeconds: Double) 
     
     func setTrackClipsLocked(trackId: UInt32, locked: Bool) throws  -> UInt32
     
@@ -925,6 +960,30 @@ open func addTrack(name: String, kind: FfiTrackKind) -> UInt32  {
 })
 }
     
+    /**
+     * High-speed batch direct-media import for whole-shoot camera folders and loose files:
+     * - Canonical-path deduplication (skips re-dropped files while preserving identical Sony
+     * filenames in distinct camera folders).
+     * - Persistent disk probe cache keyed by BLAKE3(`canonical_path|file_size|mtime_nanos`)
+     * so re-dropping 500+ raw files completes in `< 50 ms` with zero media re-reads.
+     * - Parallel probing via Rayon with cancellation support and live progress reporting.
+     * - Auto-infers smart base cinema/broadcast FPS, max display resolution, sample rate,
+     * and `01:00:00:00` start timecode for direct-media shoots, without disturbing existing
+     * synced/locked clip offsets when appending additional cameras later.
+     */
+open func batchImportMediaTracks(batches: [FfiMediaTrackBatch], decoder: ForeignMediaDecoder, progress: ForeignProgressListener?, preserveManualTimelineSettings: Bool)throws  -> FfiBatchImportReport  {
+    return try  FfiConverterTypeFfiBatchImportReport_lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_batch_import_media_tracks(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeFfiMediaTrackBatch.lower(batches),
+        FfiConverterCallbackInterfaceForeignMediaDecoder_lower(decoder),
+        FfiConverterOptionCallbackInterfaceForeignProgressListener.lower(progress),
+        FfiConverterBool.lower(preserveManualTimelineSettings),uniffiCallStatus
+    )
+})
+}
+    
 open func cancelSync()  {try! rustCall() {
         uniffiCallStatus in
     uniffi_resolve_sync_core_fn_method_syncsession_cancel_sync(
@@ -1065,6 +1124,19 @@ open func hasAmwaAafSdk() -> Bool  {
 }
     
     /**
+     * Returns true if the project contains any `Pending` clips (e.g., newly dropped Camera 4
+     * appended to an already-synchronized project, triggering Auto-Incremental Sync).
+     */
+open func hasPendingClips() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_has_pending_clips(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
      * Lay out every track's clips side-by-side chronologically.
      */
 open func layoutTracksChronologically(gapSeconds: Double)  {try! rustCall() {
@@ -1112,6 +1184,19 @@ open func lockVerifiedClips() -> UInt32  {
 })
 }
     
+    /**
+     * Merge all clips from `source_track_id` into `target_track_id` and remove `source_track_id`.
+     */
+open func mergeTracks(sourceTrackId: UInt32, targetTrackId: UInt32)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_merge_tracks(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(sourceTrackId),
+        FfiConverterUInt32.lower(targetTrackId),uniffiCallStatus
+    )
+}
+}
+    
 open func pruneCache(maxBytes: UInt64)throws  -> UInt64  {
     return try  FfiConverterUInt64.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -1151,6 +1236,18 @@ open func relinkMediaFolder(folderPath: String)throws  -> UInt32  {
         FfiConverterString.lower(folderPath),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * Remove a single clip by ID and compact remaining clip/island references cleanly.
+     */
+open func removeClip(clipId: UInt32)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_remove_clip(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(clipId),uniffiCallStatus
+    )
+}
 }
     
 open func renameTrack(trackId: UInt32, newName: String)throws   {try rustCallWithError(FfiConverterTypeFfiError_lift) {
@@ -1286,6 +1383,23 @@ open func setTimelineFps(fps: FfiFrameRate)  {try! rustCall() {
 }
 }
     
+    /**
+     * Update timeline resolution, frame rate, drop-frame flag, and start timecode
+     * (used by the clickable top-bar subtitle popover on direct-media shoots).
+     */
+open func setTimelineMetadata(width: UInt32, height: UInt32, fps: FfiFrameRate, dropFrame: Bool, startTimecodeSeconds: Double)  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_resolve_sync_core_fn_method_syncsession_set_timeline_metadata(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt32.lower(width),
+        FfiConverterUInt32.lower(height),
+        FfiConverterTypeFfiFrameRate_lower(fps),
+        FfiConverterBool.lower(dropFrame),
+        FfiConverterDouble.lower(startTimecodeSeconds),uniffiCallStatus
+    )
+}
+}
+    
 open func setTrackClipsLocked(trackId: UInt32, locked: Bool)throws  -> UInt32  {
     return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeFfiError_lift) {
         uniffiCallStatus in
@@ -1394,6 +1508,72 @@ public func FfiConverterTypeSyncSession_lift(_ handle: UInt64) throws -> SyncSes
 }
 
 
+
+
+public struct FfiBatchImportReport: Equatable, Hashable {
+    public var addedClips: UInt32
+    public var skippedDuplicates: UInt32
+    public var failedFiles: UInt32
+    public var probeCacheHits: UInt32
+    public var tracksCreated: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(addedClips: UInt32, skippedDuplicates: UInt32, failedFiles: UInt32, probeCacheHits: UInt32, tracksCreated: UInt32) {
+        self.addedClips = addedClips
+        self.skippedDuplicates = skippedDuplicates
+        self.failedFiles = failedFiles
+        self.probeCacheHits = probeCacheHits
+        self.tracksCreated = tracksCreated
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiBatchImportReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiBatchImportReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiBatchImportReport {
+        return
+            try FfiBatchImportReport(
+                addedClips: FfiConverterUInt32.read(from: &buf), 
+                skippedDuplicates: FfiConverterUInt32.read(from: &buf), 
+                failedFiles: FfiConverterUInt32.read(from: &buf), 
+                probeCacheHits: FfiConverterUInt32.read(from: &buf), 
+                tracksCreated: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiBatchImportReport, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.addedClips, into: &buf)
+        FfiConverterUInt32.write(value.skippedDuplicates, into: &buf)
+        FfiConverterUInt32.write(value.failedFiles, into: &buf)
+        FfiConverterUInt32.write(value.probeCacheHits, into: &buf)
+        FfiConverterUInt32.write(value.tracksCreated, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiBatchImportReport_lift(_ buf: RustBuffer) throws -> FfiBatchImportReport {
+    return try FfiConverterTypeFfiBatchImportReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiBatchImportReport_lower(_ value: FfiBatchImportReport) -> RustBuffer {
+    return FfiConverterTypeFfiBatchImportReport.lower(value)
+}
 
 
 public struct FfiCachedPcm: Equatable, Hashable {
@@ -1933,10 +2113,13 @@ public struct FfiMediaMetadata: Equatable, Hashable {
     public var creationTimestampUnix: Int64?
     public var audioLtcSeconds: Double?
     public var isVfr: Bool
+    public var videoWidth: UInt32?
+    public var videoHeight: UInt32?
+    public var cameraDeviceId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(path: String, fileSize: UInt64, sampleRate: UInt32, channels: UInt16, durationSeconds: Double, frameRate: FfiFrameRate?, startTimecodeSeconds: Double?, creationTimestampUnix: Int64?, audioLtcSeconds: Double?, isVfr: Bool) {
+    public init(path: String, fileSize: UInt64, sampleRate: UInt32, channels: UInt16, durationSeconds: Double, frameRate: FfiFrameRate?, startTimecodeSeconds: Double?, creationTimestampUnix: Int64?, audioLtcSeconds: Double?, isVfr: Bool, videoWidth: UInt32?, videoHeight: UInt32?, cameraDeviceId: String?) {
         self.path = path
         self.fileSize = fileSize
         self.sampleRate = sampleRate
@@ -1947,6 +2130,9 @@ public struct FfiMediaMetadata: Equatable, Hashable {
         self.creationTimestampUnix = creationTimestampUnix
         self.audioLtcSeconds = audioLtcSeconds
         self.isVfr = isVfr
+        self.videoWidth = videoWidth
+        self.videoHeight = videoHeight
+        self.cameraDeviceId = cameraDeviceId
     }
 
     
@@ -1974,7 +2160,10 @@ public struct FfiConverterTypeFfiMediaMetadata: FfiConverterRustBuffer {
                 startTimecodeSeconds: FfiConverterOptionDouble.read(from: &buf), 
                 creationTimestampUnix: FfiConverterOptionInt64.read(from: &buf), 
                 audioLtcSeconds: FfiConverterOptionDouble.read(from: &buf), 
-                isVfr: FfiConverterBool.read(from: &buf)
+                isVfr: FfiConverterBool.read(from: &buf), 
+                videoWidth: FfiConverterOptionUInt32.read(from: &buf), 
+                videoHeight: FfiConverterOptionUInt32.read(from: &buf), 
+                cameraDeviceId: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1989,6 +2178,9 @@ public struct FfiConverterTypeFfiMediaMetadata: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.creationTimestampUnix, into: &buf)
         FfiConverterOptionDouble.write(value.audioLtcSeconds, into: &buf)
         FfiConverterBool.write(value.isVfr, into: &buf)
+        FfiConverterOptionUInt32.write(value.videoWidth, into: &buf)
+        FfiConverterOptionUInt32.write(value.videoHeight, into: &buf)
+        FfiConverterOptionString.write(value.cameraDeviceId, into: &buf)
     }
 }
 
@@ -2005,6 +2197,74 @@ public func FfiConverterTypeFfiMediaMetadata_lift(_ buf: RustBuffer) throws -> F
 #endif
 @Sendable public func FfiConverterTypeFfiMediaMetadata_lower(_ value: FfiMediaMetadata) -> RustBuffer {
     return FfiConverterTypeFfiMediaMetadata.lower(value)
+}
+
+
+public struct FfiMediaTrackBatch: Equatable, Hashable {
+    public var trackName: String
+    public var kind: FfiTrackKind
+    /**
+     * When set, appends files directly onto this existing track ID instead of creating a new track.
+     */
+    public var targetTrackId: UInt32?
+    public var filePaths: [String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(trackName: String, kind: FfiTrackKind, 
+        /**
+         * When set, appends files directly onto this existing track ID instead of creating a new track.
+         */targetTrackId: UInt32?, filePaths: [String]) {
+        self.trackName = trackName
+        self.kind = kind
+        self.targetTrackId = targetTrackId
+        self.filePaths = filePaths
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FfiMediaTrackBatch: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFfiMediaTrackBatch: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FfiMediaTrackBatch {
+        return
+            try FfiMediaTrackBatch(
+                trackName: FfiConverterString.read(from: &buf), 
+                kind: FfiConverterTypeFfiTrackKind.read(from: &buf), 
+                targetTrackId: FfiConverterOptionUInt32.read(from: &buf), 
+                filePaths: FfiConverterSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FfiMediaTrackBatch, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.trackName, into: &buf)
+        FfiConverterTypeFfiTrackKind.write(value.kind, into: &buf)
+        FfiConverterOptionUInt32.write(value.targetTrackId, into: &buf)
+        FfiConverterSequenceString.write(value.filePaths, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFfiMediaTrackBatch_lift(_ buf: RustBuffer) throws -> FfiMediaTrackBatch {
+    return try FfiConverterTypeFfiMediaTrackBatch.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+@Sendable public func FfiConverterTypeFfiMediaTrackBatch_lower(_ value: FfiMediaTrackBatch) -> RustBuffer {
+    return FfiConverterTypeFfiMediaTrackBatch.lower(value)
 }
 
 
@@ -4615,6 +4875,31 @@ fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]
+
+    public static func write(_ value: [String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterString.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [String]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeFfiClip: FfiConverterRustBuffer {
     typealias SwiftType = [FfiClip]
 
@@ -4632,6 +4917,31 @@ fileprivate struct FfiConverterSequenceTypeFfiClip: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeFfiClip.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFfiMediaTrackBatch: FfiConverterRustBuffer {
+    typealias SwiftType = [FfiMediaTrackBatch]
+
+    public static func write(_ value: [FfiMediaTrackBatch], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFfiMediaTrackBatch.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FfiMediaTrackBatch] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FfiMediaTrackBatch]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFfiMediaTrackBatch.read(from: &buf))
         }
         return seq
     }
@@ -4804,6 +5114,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_add_track() != 25231) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_batch_import_media_tracks() != 12714) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_cancel_sync() != 59257) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -4843,6 +5156,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_has_amwa_aaf_sdk() != 65) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_has_pending_clips() != 53118) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_layout_tracks_chronologically() != 19592) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -4855,6 +5171,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_resolve_sync_core_checksum_method_syncsession_lock_verified_clips() != 27699) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_merge_tracks() != 59636) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_prune_cache() != 2657) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -4862,6 +5181,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_relink_media_folder() != 65437) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_remove_clip() != 12892) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_rename_track() != 16930) {
@@ -4904,6 +5226,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_timeline_fps() != 54675) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_resolve_sync_core_checksum_method_syncsession_set_timeline_metadata() != 52743) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_resolve_sync_core_checksum_method_syncsession_set_track_clips_locked() != 63158) {

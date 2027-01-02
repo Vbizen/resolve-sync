@@ -653,6 +653,7 @@ pub fn parse_otio(json_str: &str) -> Result<Project, InterchangeError> {
                     is_interlaced: false,
                     audio_stream_count: None,
                     channel_layout: None,
+                    ..Default::default()
                 };
                 let cid = project.add_clip(tid, pc.name, meta, content_hash);
                 let c = &mut project.clips[cid.0 as usize];

@@ -442,6 +442,7 @@ pub fn project_from_aaf_import_json(json_str: &str) -> Result<Project, Interchan
                     is_interlaced: false,
                     audio_stream_count: None,
                     channel_layout: None,
+                    ..Default::default()
                 };
                 let cid = project.add_clip(tid, pc.name, meta, hash);
                 let c = &mut project.clips[cid.0 as usize];

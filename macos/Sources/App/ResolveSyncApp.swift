@@ -32,7 +32,7 @@ struct ResolveSyncApp: App {
             }
 
             CommandGroup(replacing: .newItem) {
-                Button("Import Timeline...") {
+                Button("Import Timeline or Media...") {
                     TimelinePanels.openTimeline(vm: vm)
                 }
                 .keyboardShortcut("i", modifiers: [.command])

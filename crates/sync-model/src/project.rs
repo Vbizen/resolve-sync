@@ -123,6 +123,16 @@ pub struct MediaMetadata {
     pub audio_stream_count: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_layout: Option<String>,
+    /// Encoded display video width (accounting for QuickTime rotation transform, e.g. 1080 for 9:16 portrait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_width: Option<u32>,
+    /// Encoded display video height (accounting for QuickTime rotation transform, e.g. 1920 for 9:16 portrait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_height: Option<u32>,
+    /// Embedded camera/recorder device identifier (e.g. Sony model+serial, QuickTime model, BWF Originator)
+    /// used to auto-separate loose multi-camera drops without folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_device_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -548,6 +558,207 @@ impl Project {
         }
         self.islands = kept_islands;
         true
+    }
+
+    /// Merge all clips from `source_index` into `target_index`, removing `source_index`
+    /// while compacting remaining track IDs cleanly. Ideal for combining Card 1 + Card 2
+    /// from the same camera into a single track.
+    pub fn merge_tracks(&mut self, source_index: usize, target_index: usize) -> bool {
+        if source_index >= self.tracks.len()
+            || target_index >= self.tracks.len()
+            || source_index == target_index
+        {
+            return false;
+        }
+        let source_tid = TrackId(source_index as u32);
+        let target_tid = TrackId(target_index as u32);
+        for clip in &mut self.clips {
+            if clip.track_id == source_tid {
+                clip.track_id = target_tid;
+            }
+        }
+        self.tracks.remove(source_index);
+        for (idx, track) in self.tracks.iter_mut().enumerate() {
+            track.id = TrackId(idx as u32);
+        }
+        for clip in &mut self.clips {
+            if clip.track_id.0 as usize > source_index {
+                clip.track_id = TrackId(clip.track_id.0 - 1);
+            }
+        }
+        if self.islands.is_empty() {
+            self.layout_tracks_chronologically(0.5);
+        }
+        true
+    }
+
+    /// Remove a single clip by index, compacting remaining clip IDs and remapping
+    /// drift warning references and islands cleanly.
+    pub fn remove_clip(&mut self, clip_index: usize) -> bool {
+        if clip_index >= self.clips.len() {
+            return false;
+        }
+        let mut old_to_new: Vec<Option<ClipId>> = vec![None; self.clips.len()];
+        let mut kept_clips: Vec<Clip> = Vec::with_capacity(self.clips.len().saturating_sub(1));
+        for (old_idx, mut clip) in self.clips.drain(..).enumerate() {
+            if old_idx == clip_index {
+                continue;
+            }
+            let new_id = ClipId(kept_clips.len() as u32);
+            clip.id = new_id;
+            old_to_new[old_idx] = Some(new_id);
+            kept_clips.push(clip);
+        }
+        for clip in &mut kept_clips {
+            if let Some(ref mut dw) = clip.drift_warning {
+                let old_ref = dw.reference_clip_id.0 as usize;
+                if let Some(Some(new_ref)) = old_to_new.get(old_ref) {
+                    dw.reference_clip_id = *new_ref;
+                } else {
+                    clip.drift_warning = None;
+                }
+            }
+        }
+        self.clips = kept_clips;
+
+        let mut kept_islands: Vec<SyncIsland> = Vec::with_capacity(self.islands.len());
+        for mut isl in self.islands.drain(..) {
+            isl.clip_ids = isl
+                .clip_ids
+                .into_iter()
+                .filter_map(|cid| old_to_new.get(cid.0 as usize).copied().flatten())
+                .collect();
+            if !isl.clip_ids.is_empty() {
+                let new_isl_id = IslandId(kept_islands.len() as u32);
+                isl.id = new_isl_id;
+                for &cid in &isl.clip_ids {
+                    if let Some(c) = self.clips.get_mut(cid.0 as usize) {
+                        c.island_id = Some(new_isl_id);
+                    }
+                }
+                kept_islands.push(isl);
+            }
+        }
+        self.islands = kept_islands;
+        true
+    }
+
+    /// Infer smart timeline FPS, resolution, sample rate, start timecode (`01:00:00:00`),
+    /// and per-clip mixed-FPS retiming classification for direct-media shoots (no XML).
+    ///
+    /// - Prefers base cinema/broadcast frame rates (`23.976`, `24`, `25`, `29.97`, `30`) over
+    ///   HFR (`50`/`59.94`/`60`/`100`/`119.88`/`120`) whenever any base-rate camera is present.
+    /// - Picks the highest display resolution across camera clips (respecting portrait 9:16).
+    /// - Classifies mixed-FPS clips as `MixedRateNormalSpeed` (100% real-time speed) so audio
+    ///   stays locked across mixed-FPS cameras and external recorders.
+    pub fn infer_direct_media_timeline_defaults(&mut self, preserve_manual_settings: bool) {
+        let camera_track_ids: std::collections::HashSet<TrackId> = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Camera)
+            .map(|t| t.id)
+            .collect();
+
+        if !preserve_manual_settings {
+            let mut base_counts: std::collections::HashMap<FrameRate, usize> =
+                std::collections::HashMap::new();
+            let mut all_counts: std::collections::HashMap<FrameRate, usize> =
+                std::collections::HashMap::new();
+            let mut best_res: Option<(u32, u32)> = None;
+            let mut best_sr: u32 = 0;
+
+            for clip in &self.clips {
+                if clip.media.sample_rate > best_sr {
+                    best_sr = clip.media.sample_rate;
+                }
+                if camera_track_ids.contains(&clip.track_id) {
+                    if let Some(fps) = clip.media.frame_rate {
+                        *all_counts.entry(fps).or_insert(0) += 1;
+                        let is_base = matches!(
+                            fps,
+                            FrameRate::Fps23_976
+                                | FrameRate::Fps24
+                                | FrameRate::Fps25
+                                | FrameRate::Fps29_97
+                                | FrameRate::Fps30
+                        );
+                        if is_base {
+                            *base_counts.entry(fps).or_insert(0) += 1;
+                        }
+                    }
+                    if let (Some(w), Some(h)) = (clip.media.video_width, clip.media.video_height) {
+                        if w > 0 && h > 0 {
+                            let area = u64::from(w) * u64::from(h);
+                            let cur_area = best_res
+                                .map(|(cw, ch)| u64::from(cw) * u64::from(ch))
+                                .unwrap_or(0);
+                            if area > cur_area {
+                                best_res = Some((w, h));
+                            }
+                        }
+                    }
+                }
+            }
+
+            let pick_winner = |map: &std::collections::HashMap<FrameRate, usize>| -> Option<FrameRate> {
+                map.iter()
+                    .max_by(|(fa, ca), (fb, cb)| {
+                        ca.cmp(cb).then_with(|| {
+                            // Deterministic tie-break: prefer lower/cinema rate (e.g. 23.976 < 24 < 29.97 < 30)
+                            fb.as_f64()
+                                .partial_cmp(&fa.as_f64())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                    })
+                    .map(|(&fps, _)| fps)
+            };
+
+            if let Some(fps) = pick_winner(&base_counts).or_else(|| pick_winner(&all_counts)) {
+                self.timeline_fps = fps;
+            }
+            if let Some((w, h)) = best_res {
+                self.timeline_metadata.width = Some(w);
+                self.timeline_metadata.height = Some(h);
+            } else if self.timeline_metadata.width.is_none() {
+                self.timeline_metadata.width = Some(1920);
+                self.timeline_metadata.height = Some(1080);
+            }
+            self.timeline_metadata.audio_sample_rate =
+                Some(if best_sr > 0 { best_sr } else { 48_000 });
+            if self.timeline_metadata.start_timecode_seconds.is_none() {
+                self.timeline_metadata.start_timecode_seconds = Some(3600.0);
+            }
+            if self.timeline_metadata.drop_frame.is_none() {
+                self.timeline_metadata.drop_frame = Some(false);
+            }
+            self.timeline_metadata.imported_format = Some(ImportedTimelineFormat::DirectMedia);
+            if self.timeline_metadata.metadata_source.is_none() {
+                self.timeline_metadata.metadata_source = Some("Direct Media".into());
+            }
+        }
+
+        // Classify mixed-FPS, VFR, and silent HFR clips for accurate downstream interchange
+        let tl_fps = self.timeline_fps;
+        for clip in &mut self.clips {
+            if !camera_track_ids.contains(&clip.track_id) {
+                continue;
+            }
+            if clip.media.is_vfr {
+                clip.retiming_kind = RetimingKind::VariableFrameRate;
+                clip.playback_speed_percent = Some(100.0);
+            } else if let Some(src_fps) = clip.media.frame_rate {
+                if clip.media.channels == 0 && src_fps.as_f64() > 48.5 {
+                    clip.retiming_kind = RetimingKind::HighSpeedNoAudio;
+                    clip.playback_speed_percent = Some(100.0);
+                } else if src_fps != tl_fps {
+                    clip.retiming_kind = RetimingKind::MixedRateNormalSpeed;
+                    clip.playback_speed_percent = Some(100.0);
+                } else {
+                    clip.retiming_kind = RetimingKind::Normal;
+                    clip.playback_speed_percent = Some(100.0);
+                }
+            }
+        }
     }
 
     /// Lay out every track's clips side-by-side in chronological order (creation timestamp,

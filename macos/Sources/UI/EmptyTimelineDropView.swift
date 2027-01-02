@@ -14,10 +14,10 @@ struct EmptyTimelineDropView: View {
                     .foregroundStyle(DesignTokens.Colors.syncAccent)
                     .accessibilityHidden(true)
 
-                Text("Drop a timeline to begin")
+                Text("Drop a timeline or camera folders to begin")
                     .font(DesignTokens.Typography.title)
 
-                Text("XML, FCPXML, OTIO or AAF")
+                Text("XML, FCPXML, OTIO, AAF — or camera folders & media files")
                     .font(DesignTokens.Typography.control)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -25,24 +25,25 @@ struct EmptyTimelineDropView: View {
 
                 HStack(spacing: DesignTokens.Space.sm) {
                     formatBadge(".xml")
-                    formatBadge(".fcpxml / .fcpxmld")
+                    formatBadge(".fcpxml")
                     formatBadge(".otio")
                     formatBadge(".aaf")
+                    formatBadge("MP4 · MOV · MXF · WAV")
                 }
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Supported formats: XML, FCPXML, OpenTimelineIO, and Linked-Media AAF")
+                .accessibilityLabel("Supported formats: XML, FCPXML, OpenTimelineIO, Linked-Media AAF, or camera folders and media files")
 
                 Button {
                     TimelinePanels.openTimeline(vm: vm)
                 } label: {
-                    Label("Import Timeline...", systemImage: "square.and.arrow.down")
+                    Label("Import Timeline or Media...", systemImage: "square.and.arrow.down")
                         .padding(.horizontal, DesignTokens.Space.xs)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(DesignTokens.Colors.syncAccent)
                 .controlSize(.large)
-                .accessibilityLabel("Import Timeline")
-                .accessibilityHint("Choose a timeline file in OTIO, FCPXML, XML, AAF, or ResolveSync project format")
+                .accessibilityLabel("Import Timeline or Media")
+                .accessibilityHint("Choose a timeline file or camera folders and media files")
                 .padding(.top, DesignTokens.Space.xs)
 
                 if !vm.recentProjectURLs.isEmpty {

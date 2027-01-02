@@ -18,6 +18,25 @@ public enum TimelinePanels {
         return types
     }()
 
+    private static let unifiedImportContentTypes: [UTType] = {
+        var types: [UTType] = timelineContentTypes
+        types.append(contentsOf: [.folder, .movie, .video, .audio, .mpeg4Movie, .quickTimeMovie, .wav, .aiff, .mp3])
+        for ext in AVFoundationMediaDecoder.supportedExtensions {
+            if let ut = UTType(filenameExtension: ext), !types.contains(ut) {
+                types.append(ut)
+            }
+        }
+        return types
+    }()
+
+    private static func presentOpenPanelURLs(_ panel: NSOpenPanel) async -> [URL] {
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
+            let response = await panel.beginSheetModal(for: window)
+            return response == .OK ? panel.urls : []
+        }
+        return panel.runModal() == .OK ? panel.urls : []
+    }
+
     private static func presentPanel(_ panel: NSSavePanel) async -> URL? {
         if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
             let response = await panel.beginSheetModal(for: window)
@@ -29,14 +48,82 @@ public enum TimelinePanels {
     public static func openTimeline(vm: SyncWorkspaceViewModel) {
         Task { @MainActor in
             let panel = NSOpenPanel()
-            panel.title = "Import Timeline"
-            panel.message = "Choose a timeline file (.otio, .fcpxml, .fcpxmld, .xml, .aaf) or ResolveSync project (.syncproj)."
-            panel.allowedContentTypes = timelineContentTypes
+            panel.title = "Import Timeline or Media"
+            panel.message = "Choose a timeline (.otio, .fcpxml, .fcpxmld, .xml, .aaf, .syncproj) OR camera folders & media files."
+            panel.allowedContentTypes = unifiedImportContentTypes
             panel.canChooseFiles = true
-            panel.canChooseDirectories = false
-            panel.allowsMultipleSelection = false
-            if let url = await presentPanel(panel) {
-                vm.importTimelineURLs([url])
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = true
+            let urls = await presentOpenPanelURLs(panel)
+            if !urls.isEmpty {
+                vm.importDroppedOrPickedURLs(urls)
+            }
+        }
+    }
+
+    public static func addMediaToTrack(vm: SyncWorkspaceViewModel, trackId: UInt32) {
+        Task { @MainActor in
+            let trackName = vm.snapshot.tracks.first(where: { $0.id == trackId })?.name ?? "Track \(trackId + 1)"
+            let panel = NSOpenPanel()
+            panel.title = "Add Media to \(trackName)"
+            panel.message = "Select camera folders or media files to append to \(trackName)."
+            panel.allowedContentTypes = unifiedImportContentTypes
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = true
+            panel.allowsMultipleSelection = true
+            let urls = await presentOpenPanelURLs(panel)
+            if !urls.isEmpty {
+                vm.importDroppedOrPickedURLs(urls, targetTrackId: trackId)
+            }
+        }
+    }
+
+    public static func promptRenameTrack(vm: SyncWorkspaceViewModel, trackId: UInt32, currentName: String) {
+        Task { @MainActor in
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = "Rename Track"
+            alert.informativeText = "Enter a name for this camera or audio recorder track."
+            alert.addButton(withTitle: "Rename")
+            alert.addButton(withTitle: "Cancel")
+
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+            field.stringValue = currentName
+            alert.accessoryView = field
+            alert.window.initialFirstResponder = field
+
+            let response: NSApplication.ModalResponse
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
+                response = await alert.beginSheetModal(for: window)
+            } else {
+                response = alert.runModal()
+            }
+            if response == .alertFirstButtonReturn {
+                let nextName = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !nextName.isEmpty {
+                    vm.renameTrack(trackId: trackId, newName: nextName)
+                }
+            }
+        }
+    }
+
+    public static func confirmReplaceWithTimeline(vm: SyncWorkspaceViewModel, url: URL) {
+        Task { @MainActor in
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Replace current workspace with \"\(url.lastPathComponent)\"?"
+            alert.informativeText = "Opening a new timeline file will replace the currently loaded tracks and clips."
+            alert.addButton(withTitle: "Open Timeline")
+            alert.addButton(withTitle: "Cancel")
+
+            let response: NSApplication.ModalResponse
+            if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.attachedSheet == nil {
+                response = await alert.beginSheetModal(for: window)
+            } else {
+                response = alert.runModal()
+            }
+            if response == .alertFirstButtonReturn {
+                vm.importTimeline(from: url)
             }
         }
     }
